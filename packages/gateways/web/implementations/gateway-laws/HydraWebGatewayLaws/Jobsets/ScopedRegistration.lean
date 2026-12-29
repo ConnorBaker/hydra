@@ -291,16 +291,28 @@ namespace HydraWebGateway.ManagedWarm
 open Hydra.Controller.JobsetRunRegistry Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open ScheduledConfig (RangePin)
 
-/-- False for the current portfolio check (executable witness below). The same
-journal namespace or realization history must not reuse an invocation. -/
+/-- Shared journal or realization histories must not reuse an invocation. -/
 public def PortfolioSeparated : Prop :=
   ∀ (a b : Member) (pa pb : RangePin) (x y : Assignment),
     validPortfolioMembers #[a, b] →
-    (a.config.rule.authority = b.config.rule.authority ∨
+    ((∃ id ∈ a.journals, id ∈ b.journals) ∨
       a.config.destination.ledgerHistory = b.config.destination.ledgerHistory) →
     a.config.evaluator.invocationRange = some pa → b.config.evaluator.invocationRange = some pb →
     pa.assignment = .ok x → pb.assignment = .ok y →
     Disjoint (Set.Icc x.allocation.first x.allocation.last) (Set.Icc y.allocation.first y.allocation.last)
+
+public theorem portfolio_separated : PortfolioSeparated := by
+  intro a b p q x y valid shared ha hb hx hy
+  have pair := List.pairwise_pair.mp (of_decide_eq_true (Bool.and_eq_true_iff.mp valid).2)
+  simp only [compatible, ha, hb, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+    Bool.or_eq_false_iff, beq_eq_false_iff_ne] at pair
+  apply (RangePin.apart_disjoint hx hy _).2.2
+  apply pair.2.resolve_left
+  rintro ⟨separate, different, _⟩
+  rcases shared with ⟨id, left, right⟩ | same
+  · have common := List.any_eq_true.mpr ⟨id, left, List.contains_iff_mem.mpr right⟩
+    exact Bool.false_ne_true (separate.symm.trans common)
+  · exact different same
 
 -- Isolate the actual preflight, not subsequent service opening or provisioning.
 #guard Id.run do
@@ -316,8 +328,22 @@ public def PortfolioSeparated : Prop :=
     let c : Config := ⟨history label (some p), history "shared" none, "wire", "scope",
       ⟨"worker", 0, 1, #[]⟩, ⟨"shared", "profile", ["ci"], "out", "store", "store", #[]⟩, none⟩
     ⟨"p", label, { registry := .postgres none (.target c.evaluator.registry) }, c, false, none, true, none⟩
-  let accepts (p : RangePin) := validPortfolioMembers #[member "a" a, member "b" p]
-  return !accepts a && accepts b && accepts swapped && disjointRanges (member "a" a) (member "b" swapped) &&
+  let pair (m : Member) := validPortfolioMembers #[member "a" a, m]
+  let crossed := member "b" swapped
+  let journalOnly := {crossed with config.destination := history "other" none, config.wireHistory := "other"}
+  let authority (ch : Char) := "hydra-journal-v1:" ++ String.ofList (List.replicate 64 ch)
+  let .ok peer := Hydra.Evaluator.JournalAuthority.parse (authority 'a') | return false
+  let .ok extra := Hydra.Evaluator.JournalAuthority.parse (authority 'b') | return false
+  let left := {member "a" a with successor := some ⟨peer, none⟩}
+  let right := {journalOnly with config.rule.authority := authority 'c', successor := some ⟨peer, none⟩}
+  let separated := {right with successor := some ⟨extra, none⟩}
+  let accepts (x y : Member) := validPortfolioMembers #[x, y]
+  return !accepts left right && !accepts right left && accepts left separated &&
+    accepts left {right with config.evaluator.invocationRange := some b} &&
+    !accepts left {separated with config.rule.authority := peer.val} &&
+    !accepts {left with config.rule.authority := extra.val} separated &&
+    !pair (member "b" a) && pair (member "b" b) && !pair crossed && !pair journalOnly &&
+    !pair {crossed with config.rule.authority := "other"} && pair {journalOnly with config.rule.authority := "other"} &&
     interval a == some (1, 10) && interval b == some (11, 20) && interval swapped == interval a
 
 /-- Misplaced mode flags are configuration errors, before any history opens. -/

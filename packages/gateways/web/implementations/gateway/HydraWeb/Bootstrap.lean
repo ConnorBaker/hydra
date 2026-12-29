@@ -7,7 +7,6 @@ import HydraDeliveryNix.NamedDelivery.Publication.Managed
 import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryRpc.NamedDelivery.Archive
 import HydraFoundation.Cli
-import HydraFoundation.Distinct
 import HydraFoundationIo.Async
 import HydraNixExecution.NativeResult
 import HydraPlacementRpc.Grpc
@@ -27,6 +26,7 @@ import HydraWeb.Runtime.NamedPublication
 import HydraWeb.Runtime.Notifications
 import HydraWebLocal.Command
 import HydraWorker.ReservationScope.Core
+import Std.Data.HashSet.Basic
 
 open Lean Hydra.Web Std.Async
 
@@ -581,59 +581,39 @@ def Member.read (json : Json) : IO Member := do
     | some spec => some <$> HydraWebGateway.NamedPublication.openConfig spec (some remote)
   return ⟨project, jobset, remote, config, holds, publication, grouped, successor⟩
 
-private def sameDestination (a b : Member) : Bool :=
-  a.grouped && b.grouped &&
-    a.config.destination.ledgerHistory == b.config.destination.ledgerHistory &&
-    a.config.destination.evaluationOrigin == b.config.destination.evaluationOrigin &&
-    a.config.destination.realizationOrigin == b.config.destination.realizationOrigin &&
-    a.config.destination.pool == b.config.destination.pool &&
-    a.config.destination.resourceLimits == b.config.destination.resourceLimits &&
-    a.config.wireHistory == b.config.wireHistory &&
-    a.config.scope == b.config.scope
+open ScheduledConfig JobsetRunRegistry
 
-private def disjointRanges (a b : Member) : Bool :=
-  match a.config.evaluator.invocationRange, b.config.evaluator.invocationRange with
-  | some ra, some rb =>
-    ra.owner != rb.owner && ra.ranges.map (fun r => (r.first, r.last)) == rb.ranges.map (fun r => (r.first, r.last)) &&
-      ra.assignment.isOk && rb.assignment.isOk
-  | _, _ => false
+-- Journal identity, not the presence of a live route, determines the
+-- namespace. The same history can serve either role on another lane.
+private def Member.journals (m : Member) : List String :=
+  m.config.rule.authority :: m.successor.toList.map (·.id.val)
 
-private def validPortfolioMembers (members : Array Member) : Bool := Id.run do
-  let evalIds := members.map (·.config.evaluator.ledgerHistory)
-  if !evalIds.allDistinct then return false
-  let evalOrigins := members.flatMap fun m =>
-    #[m.config.evaluator.evaluationOrigin, m.config.evaluator.realizationOrigin]
-  if !evalOrigins.allDistinct then return false
-  for m in members do
-    if evalIds.contains m.config.destination.ledgerHistory then return false
-    if evalOrigins.contains m.config.destination.evaluationOrigin ||
-        evalOrigins.contains m.config.destination.realizationOrigin then return false
-  for i in [:members.size] do
-    for j in [i + 1 : members.size] do
-      let some a := members[i]? | continue
-      let some b := members[j]? | continue
-      if a.config.rule.authority == b.config.rule.authority && !disjointRanges a b then
-        return false
-      let sharesDest :=
-        a.config.destination.ledgerHistory == b.config.destination.ledgerHistory ||
-        a.config.destination.evaluationOrigin == b.config.destination.evaluationOrigin ||
-        a.config.destination.realizationOrigin == b.config.destination.realizationOrigin ||
-        a.config.wireHistory == b.config.wireHistory
-      if sharesDest then
-        let sameBudget := match a.config.evaluationGroupBudget, b.config.evaluationGroupBudget with
-          | none, none => true
-          | some pa, some pb => pa.equiv pb
-          | _, _ => false
-        if !(sameDestination a b && disjointRanges a b && sameBudget) then return false
-  return true
+private def compatible (a b : Member × Thunk (Option (Array InvocationRange × InvocationRange))) : Bool :=
+  let l := a.1.config; let r := b.1.config
+  let x := l.destination; let y := r.destination
+  let shared := x.ledgerHistory == y.ledgerHistory || (x.evaluationOrigin == y.evaluationOrigin ||
+    x.realizationOrigin == y.realizationOrigin || l.wireHistory == r.wireHistory)
+  (!shared || a.1.grouped && b.1.grouped && l.sameDestination r &&
+    l.evaluationGroupBudget.toList.isEqv r.evaluationGroupBudget.toList GroupEvaluationBudget.Policy.equiv) &&
+    (!(a.1.journals.any b.1.journals.contains || shared) || RangePin.apart a.2 b.2)
+
+private def validPortfolioMembers (members : Array Member) : Bool :=
+  let ids := Std.HashSet.ofArray (members.map (·.config.evaluator.ledgerHistory))
+  let origins := Std.HashSet.ofArray (members.flatMap fun m =>
+    #[m.config.evaluator.evaluationOrigin, m.config.evaluator.realizationOrigin])
+  let routes := members.toList.map fun m => (m, RangePin.check m.config.evaluator.invocationRange)
+  ids.size == members.size && origins.size == 2 * members.size &&
+    members.all (fun m => let d := m.config.destination
+      !ids.contains d.ledgerHistory && !origins.contains d.evaluationOrigin && !origins.contains d.realizationOrigin) &&
+    decide (routes.Pairwise fun a b => compatible a b)
 
 def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Scoped.Portfolio := do
   validateJobsets jobs
   unless !jobs.isEmpty && jobs.size == members.size && validPortfolioMembers members do
     throw (IO.userError "managed jobset routes require distinct protected histories and exact scope coverage")
+  let byScope := members.groupByKey fun m => (m.project, m.jobset)
   let routes ← jobs.mapM fun job => do
-    let #[member] := members.filter fun member =>
-        member.project == job.project && member.jobset == job.name
+    let some #[member] := byScope[(job.project, job.name)]?
       | throw (IO.userError s!"expected one managed route for {job.project}/{job.name}")
     return (job, member)
   let lanes ← routes.mapM fun (job, member) => do

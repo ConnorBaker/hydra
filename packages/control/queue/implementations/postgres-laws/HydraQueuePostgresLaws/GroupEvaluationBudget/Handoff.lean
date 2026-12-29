@@ -51,7 +51,7 @@ public structure Invocation where
   submitted : World
 
 public def Invocation.sql (i : Invocation) : String :=
-  takeoverStatement i.link i.intent i.receipt i.mode i.evidence i.guard i.limits i.demand
+  takeoverStatement i.link i.intent i.receipt i.mode i.evidence i.guard i.limits i.demand (some i.q.token)
 
 /-- The caller attests the prefix at this invocation, including the chosen
 retirement evidence. This check links the original and successor grant, exact
@@ -80,8 +80,8 @@ public def Issued (i : Invocation) (result : TakeoverResult) (reply : String) (u
   i.Prepared ∧ i.q.predecessor = result.predecessor ∧
     e.id = ⟨i.link.evaluator.config.pin.identity, result.key.request, result.key.generation, result.successor⟩ ∧
     i.intent.frontier = result.frontier ∧ i.mode = result.mode ∧
-    i.link.tx i.sql false i.submitted = .ok reply u ∧ ∃ v,
-      completeTakeoverSwapWith i.svc.session i.policy i.q.fromId e.id 1 e.claimant e.demand u = .ok () v ∧
+    i.link.tx i.sql false i.submitted = .ok reply u ∧ ∃ status v,
+      completeTakeoverSwapWith i.svc.session i.policy i.q.fromId e.id 1 e.claimant e.demand u = .ok status v ∧
       parsePgBool "invalid takeover cursor seed confirmation" reply v = .ok result.seededCursor t
 
 /-- The original trigger and the evidence resolver from *this* pooled visit.
@@ -150,23 +150,23 @@ public theorem issued {l scope placement} {original target : JournalAuthority.Id
       intent, receipt, target, retireMode, retireEvBytes, guard, limits, demand, _, _⟩,
       seededReply, _, ?_, rfl, rfl, rfl,
       ⟨⟨_, ‹_›⟩, ‹_›, ‹_›, ‹_›, rfl, rfl, _, _, _, _, ‹_›, ‹_›, ‹_›, ?_⟩,
-      rfl, ?_, rfl, rfl, ‹_›, _, ?_, ‹_›⟩
+      rfl, ?_, rfl, rfl, ‹_›, ‹Finalization›, _, ?_, ‹_›⟩
     · unfold Attribution Resolved
       dsimp only
       have absent : existingSucc = "absent" := by simpa only [bne_iff_ne, not_not] using h_6
       first
       | exact ⟨rfl, rfl, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nextWork,
           h, h_2, h_3, h_4, h_5, absent, h_7, (by rw [ite_eq_left h_8]; exact ⟨_, _, h_9, mt beq_iff_eq.mpr h_10⟩),
-          h_11, h_12, h_13, h_14, h_15, h_16, h_17, h_25, _, h_18⟩
+          h_11, h_12, h_13, h_14, h_15, h_16, h_17, ‹_›, _, h_18⟩
       | exact ⟨rfl, rfl, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nextWork,
           h, h_2, h_3, h_4, h_5, absent, h_7, (by rw [ite_eq_right h_8]),
-          h_9, h_10, h_11, h_12, h_13, h_14, h_15, h_23, _, h_16⟩
+          h_9, h_10, h_11, h_12, h_13, h_14, h_15, ‹_›, _, h_16⟩
     · dsimp only [Stage.fromId]; rwa [← same]
     · simp only [succGid, grantId, keyOk, opOk, intent, key, c]
     · dsimp only [Stage.fromId]; rwa [← same]
 
 /-- The hub is one takeover invocation. `q` indexes the *logical* interaction;
-only the stage request transmits the caller token. It is not a claim that
+the stage request and lane veto check share the caller token. It is not a claim that
 all three participants observe one SQL transaction, or even know the token. -/
 public inductive Role where | coordinator | managed | lane
   deriving DecidableEq
@@ -275,6 +275,49 @@ public theorem fresh_projects {l scope placement} {original target : JournalAuth
     fun store => ?_, fun _ _ _ run => dialogue.residual run⟩
   obtain ⟨final, run, _, done⟩ := dialogue.trace (accepted i.q i.sql reply) store
   exact ⟨final, run, done⟩
+
+/-- Both replies refer to the same lane, pair and token. No inference from
+an uncommitted INSERT or client-side failure to an absent local grant. -/
+public def CheckedVeto (ledger : Hydra.Sql.WriteTx) (pred succ : GrantId) (tok : String)
+    (s t : World) : Prop :=
+  ∃ a b c, checkSwapPair pred succ s = .ok () a ∧ checkStageToken tok a = .ok () b ∧
+    ledger.exec (revokeSql pred succ tok) b = .ok "fenced" c ∧
+    ledger.query (observeVetoSql pred succ tok) c = .ok "absent" t
+
+private theorem vetoed {ledger pred succ tok s t ok}
+    (h : fenceAbsent ledger pred succ tok s = .ok (some ok) t) :
+    CheckedVeto ledger pred succ tok s t := by
+  apply Triple.of_ok h
+  unfold fenceAbsent
+  vcgen
+  all_goals subst_vars
+  all_goals try contradiction
+  simp only [beq_iff_eq] at *
+  subst_vars
+  exact ⟨_, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
+
+/-- Characterize the **actual** success or failure of cancellation. The
+managed call, even if it loses its own reply, follows a confirmed veto and
+fresh negative observation. Otherwise no managed call is issued. -/
+public def VetoOrder (session : Hydra.Sql.Session) (ledger : Hydra.Sql.WriteTx)
+    (pred succ : GrantId) (tok : String) (s : World) : Prop :=
+    let result := cancelTakeoverSwap session ledger pred succ tok s
+    (∃ err t, fenceAbsent ledger pred succ tok s = .error err t ∧ result = .error err t) ∨
+    (∃ t, fenceAbsent ledger pred succ tok s = .ok none t ∧ result = .ok () t) ∨
+    ∃ t, CheckedVeto ledger pred succ tok s t ∧
+      result = relinquish session (ledger := ledger) (predId := pred) (succId := succ) (stageToken := tok) .absent t
+
+public theorem cancel_order (session : Hydra.Sql.Session) (ledger : Hydra.Sql.WriteTx)
+    (pred succ : GrantId) (tok : String) (s : World) :
+    VetoOrder session ledger pred succ tok s := by
+  unfold VetoOrder
+  simp only [cancelTakeoverSwap, EIO.bind_eq]
+  cases h : fenceAbsent ledger pred succ tok s with
+  | error err t => exact .inl ⟨_, _, rfl, rfl⟩
+  | ok answer t =>
+    cases answer with
+    | none => exact .inr (.inl ⟨_, rfl, EIO.pure_eq () _⟩)
+    | some ok => cases ok; exact .inr (.inr ⟨_, vetoed h, rfl⟩)
 
 /-- A snapshot at the managed effect, not an earlier absence check. The
 named lease is still active under this exact predecessor. Missing or

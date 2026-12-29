@@ -39,14 +39,7 @@ on an existing evaluator ledger that already has `report_successors`. Creates
 public def installRetirement (l : Transfer grouped) : IO Unit := do
   discard <| verified l
   Hydra.Sql.checkReply l.tx s!"
-    CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
-      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
-      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
-      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
-      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
-      PRIMARY KEY (request_id, generation),
-      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (ifMissing := true)}
+    {retirementSchema}
     SELECT 'installed'" "installed" "unconfirmed predecessor retirement installation"
 
 /-- Idempotently install `abandoned_evaluations` and its immutability trigger
@@ -501,11 +494,26 @@ private def deriveTakeoverSuccessor (link : Transfer grouped) (scope : String) (
   decodeAutoSuccessorReply nextOpStr tokHex
     "invalid deterministic takeover token" "expected 32-byte deterministic takeover token"
 
+/-- Administrative recovery after a caller disappears. Authenticate the
+original trigger and assignment before fencing exactly one lease. No Start,
+new grant, automatic settlement, or cancellation of the other callers. -/
+public def revokeSuccessorLease (l : GroupLink) (scope : String) (placement : EvaluationEnrollment.Placement)
+    (original : JournalAuthority.Id) (trigger : ByteArray) (operation : UInt64) (token : String)
+    (svc : Hydra.Sql.Postgres.Service) : IO Unit := do
+  let link ← verifiedGroup l
+  let t ← Reconcile.groupTrigger link scope trigger placement
+  let g ← Reconcile.originalGrant link t original placement.claimant
+  let history := link.evaluator.config.pin.identity
+  let pred := GroupEvaluationBudget.Postgres.grantId history g.call
+  GroupEvaluationBudget.Postgres.cancelTakeoverSwap svc.session
+    (Hydra.Sql.Transaction.toWrite link.tx) pred {pred with operation} token
+  GroupEvaluationBudget.Postgres.reconcileRequest svc.session link.tx history g.call.key
+
 -- The local atomic replacement. Keep the exact statement available to the
 -- proof of which staged proposal the coordinator submits on this lane.
 private def takeoverStatement (link : GroupLink) (intent : Intent) (receipt : Receipt)
     (retireMode : String) (retireEvBytes : ByteArray) (guard : String)
-    (limits : Array ResourceReservation.Limit) (demand : String) : String :=
+    (limits : Array ResourceReservation.Limit) (demand : String) (lease : Option String) : String :=
   let (g, page, nextCall) := (receipt.original, receipt.retained, receipt.successor)
   let (key, pred, nextOp, frontier) := (g.call.key, g.call.operation, intent.operation, intent.frontier)
   let parent := PostgresSql.parentKey key
@@ -515,6 +523,7 @@ private def takeoverStatement (link : GroupLink) (intent : Intent) (receipt : Re
   let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
   let nextDescSql := Hydra.Sql.Postgres.sqlBytes nextCall.request.descriptor.toUTF8
   s!"{ResourceReservedPostgres.lock}
+    {lease.elim "" (GroupEvaluationBudget.Postgres.permitSwap key pred nextOp)}
     DO $takeover$
     DECLARE
       demand bigint[] := {demand};
@@ -685,13 +694,15 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
         throw (IO.userError "group evaluation budget saturated for takeover swap")
       pure (some (gSvc, policy, gd, tok))
   let seededReply ← try
-    link.tx (takeoverStatement link intent receipt retireMode retireEvBytes guard limits demand) false
+    link.tx (takeoverStatement link intent receipt retireMode retireEvBytes guard limits demand
+      (stageToken?.map fun (_, _, _, tok) => tok)) false
   catch err =>
     if let some (gSvc, _, _, tok) := stageToken? then
-      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gSvc.session lro predGid succGid tok).toBaseIO
+      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gSvc.session
+        (Hydra.Sql.Transaction.toWrite link.tx) predGid succGid tok).toBaseIO
     throw err
   if let some (gSvc, policy, groupDemand, _) := stageToken? then
-    GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gSvc.session policy predGid succGid 1
+    discard <| GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gSvc.session policy predGid succGid 1
       nextCall.request.claimant groupDemand
   let seeded ← parsePgBool "invalid takeover cursor seed confirmation" seededReply
   return ⟨key, pred, nextOp, frontier, seeded, true, true, retireMode⟩

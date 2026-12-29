@@ -262,34 +262,27 @@ def State.enrollLane (s : State) (lane : LaneSpec) : Except String State := do
 inductive AcquireResult where
   | granted (state : State) (replayed : Bool)
   | saturated
+  | retired
   | unknownLane
   | conflicting
   deriving BEq, DecidableEq
-
-/-- Insert or replace an entry in `grants` by `GrantId`. -/
-def upsertEntry (grants : Array HoldEntry) (entry : HoldEntry) : Array HoldEntry :=
-  match grants.findFinIdx? (·.id == entry.id) with
-  | some i => grants.set i entry
-  | none => grants.push entry
 
 private def HoldEntry.sameAssignment (a b : HoldEntry) : Bool :=
   a.assignment == b.assignment && a.claimant == b.claimant && a.demand == b.demand
 
 /-- Acquire a hold in the shared group budget. Replaying an already-held
-identical `GrantId` is idempotent and does not double-charge. -/
-def State.acquire (s : State) (entry : HoldEntry) : AcquireResult := Id.run do
-  unless s.lanes.any (·.ledgerHistory == entry.id.ledgerHistory) do return .unknownLane
-  let grant := { entry with held := true }
-  let grants ← match s.grants.findFinIdx? (·.id == entry.id) with
-    | none => pure (s.grants.push grant)
-    | some i =>
-      let existing := s.grants[i]
-      if existing.held then
-        return if existing.sameAssignment entry && existing.swappingFrom == entry.swappingFrom then
-          .granted s true else .conflicting
-      pure (s.grants.set i grant)
-  let candidate := { s with grants }
-  return if candidate.fitsPolicy then .granted candidate false else .saturated
+identical `GrantId` is idempotent. A retained inactive comparison can
+never grant again. A fenced, never-issued reservation is removed instead. -/
+def State.acquire (s : State) (entry : HoldEntry) : AcquireResult :=
+  if !s.lanes.any (·.ledgerHistory == entry.id.ledgerHistory) then .unknownLane
+  else match s.findGrant? entry.id with
+  | some old =>
+    if !old.held then .retired
+    else if old.sameAssignment entry && old.swappingFrom == entry.swappingFrom then .granted s true
+    else .conflicting
+  | none =>
+    let candidate := {s with grants := s.grants.push {entry with held := true}}
+    if candidate.fitsPolicy then .granted candidate false else .saturated
 
 /-- Result of staging an atomic takeover swap. -/
 inductive SwapResult where

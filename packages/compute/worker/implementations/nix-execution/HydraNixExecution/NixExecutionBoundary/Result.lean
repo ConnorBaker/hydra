@@ -12,9 +12,7 @@ namespace Hydra.Agent.NixExecutionBoundary.Result
 
 open Hydra.Agent.ExecutionAuthority (NixSelection)
 open Hydra.Protocol.WorkerControl (Evidence)
-open Hydra.Protocol.WorkerControl.ColdResult (Readback Request)
 open Hydra.Store.Realization (Bundle)
-open Hydra.WorkerExecution (Phase)
 
 /-- The original Nix derivation document and build report retained together. -/
 public structure Payload where
@@ -24,12 +22,12 @@ public structure Payload where
   report : String
 
 /-- Interpret the original result under this exact Nix work selection. -/
-public def Payload.interpret (payload : Payload) (selection : NixSelection) : Option Bundle :=
-  (Agent.interpretRealization selection.target selection.storeDir selection.job selection.output
-    payload.derivation payload.report).toOption
+public def Payload.interpret (payload : Payload) (selection : NixSelection) : Except String Bundle :=
+  Agent.interpretRealization selection.target selection.storeDir selection.job selection.output
+    payload.derivation payload.report
 
 /-- Project the historical, single-output evidence carried by the worker. -/
 public def Payload.check (payload : Payload) (selection : NixSelection) : Option Evidence :=
-  (payload.interpret selection).bind NativeResult.evidenceOf
+  (payload.interpret selection).toOption.bind NativeResult.evidenceOf
 
 end Hydra.Agent.NixExecutionBoundary.Result

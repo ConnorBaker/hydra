@@ -107,8 +107,12 @@ Given the ordered outage observations, both gateways cover each of three registr
 An absent evaluator route can produce an error without a transport call. To count as the offline observation, require a unique route and the assigned producer’s first page request, with the same transport error through the reader and inspection. The deployment still owes wire attribution.
 :::
 
-:::definition "protected-gateway-observations" (parent := "recovery-reads") (uses := "gateway-outage-projection") (tags := "open-obligation") (lean := "Hydra.Web.Jobsets.NativeAttribution.OutageReads, Hydra.Web.Jobsets.NativeAttribution.ProtectedAcceptances, HydraWebGateway.ManagedWarm.GroupedReadRefinement, HydraWebGateway.ManagedWarm.PortfolioSeparated")
-*Open.* Prove the read and commit audits complete. Check all twelve occurrences, including exact worker evidence. Identical range endpoints do not ensure identical owners. Swapped owner manifests can pass the portfolio check and select the same interval. Do not infer two successful installations from this validator counterexample.
+:::theorem "shared-invocation-owners" (parent := "recovery-reads") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledConfig.RangePin.apart_disjoint, HydraWebGateway.ManagedWarm.portfolio_separated")
+For two successfully assigned pins the shared check requires one ordered owner manifest, distinct owners and disjoint inclusive ranges. Gateway preflight separates a pair sharing a configured journal (original or successor in either role) or destination. The shared scheduler uses the same check even without a pooled budget. Equal endpoints with crossed owners are not sufficient.
+:::
+
+:::definition "protected-gateway-observations" (parent := "recovery-reads") (uses := "gateway-outage-projection, shared-invocation-owners") (tags := "open-obligation") (lean := "Hydra.Web.Jobsets.NativeAttribution.OutageReads, Hydra.Web.Jobsets.NativeAttribution.ProtectedAcceptances, HydraWebGateway.ManagedWarm.GroupedReadRefinement")
+*Open.* Prove the read and commit audits complete. Check all twelve occurrences, including exact worker evidence. Preflight does not prove that two services installed the checked manifest or retained their original databases.
 :::
 
 :::theorem "strict-assignment-bracket" (parent := "recovery-reads") (uses := "managed-warm-selection-recovery") (lean := "Hydra.Controller.SchedulerPostgresHost.GroupFleet.bracketed, Hydra.Controller.SchedulerPostgresHost.Group.laterGeneration, Hydra.Controller.SchedulerPostgresHost.Group.obligations_perm, Hydra.Controller.SchedulerPostgresHost.Group.journal_erased")
@@ -157,12 +161,24 @@ Removing the sole token can uncover the successor. Given faithful writer cuts an
 One managed commit may have a finite internal explanation without any intermediate admission opportunity. Keep all active lease rows, not just charges. Given the actual removal audit, derive a safe continuation from independent pending-writer and local facts or a surviving lease. Deleting both tokens is not equivalent to cancelling one.
 :::
 
-:::definition "managed-writer-correspondence" (parent := "recovery-coverage") (uses := "managed-coverage-limits") (tags := "open-obligation") (lean := "Hydra.Controller.GroupEvaluationBudget.Postgres.WriterCuts, Hydra.Controller.GroupEvaluationBudget.Postgres.Pending, Hydra.Controller.GroupEvaluationBudget.Postgres.Handoff.AfterLoss, Hydra.Controller.GroupEvaluationBudget.Postgres.Repair")
-*Open.* Require every actual commit and late effect to project to an allowed step or a managed-only batch. Managed fit and pairing are separate obligations. A stale reconciliation can restore a fifth shared charge while only four local holds remain. A cancellation before a local commit is visible can leave equal counts covering different operations. Neither schedule demonstrates five physical starts.
+:::theorem "retiring-billing-batches" (parent := "recovery-coverage") (uses := "billing-commit-granularity") (lean := "Hydra.Controller.GroupEvaluationBudget.acquire_retired, Hydra.Controller.GroupEvaluationBudget.Cut.retirement, Hydra.Controller.GroupEvaluationBudget.Cut.retirement_pressure, Hydra.Controller.GroupEvaluationBudget.Cut.leases_preserve")
+A retained inactive comparison cannot grant again. For ordinary retired keys with no remaining rights and matched swap finalizations, derive the exact surviving rows and coverage from the initial cut. With pairing, no resource sum or effective lane count increases. Changing only tokens preserves both. Restoration of a missing legacy row and cancellation are not retirement batches.
+:::
+
+:::theorem "checked-lease-revocation" (parent := "recovery-coverage") (uses := "lease-removal-continuations") (lean := "Hydra.Controller.GroupEvaluationBudget.Postgres.Handoff.cancel_order")
+The cancellation continuation receives the same writer, predecessor, successor and token. Its managed call follows both the veto reply and a separate observation of that veto with no local comparison, including when the managed reply fails. This proves call order, not durability or exclusion.
+:::
+
+:::definition "managed-writer-correspondence" (parent := "recovery-coverage") (uses := "managed-coverage-limits, retiring-billing-batches, checked-lease-revocation") (tags := "open-obligation") (lean := "Hydra.Controller.GroupEvaluationBudget.Postgres.WriterCuts, Hydra.Controller.GroupEvaluationBudget.Postgres.Pending, Hydra.Controller.GroupEvaluationBudget.Postgres.Handoff.AfterLoss, Hydra.Controller.GroupEvaluationBudget.Postgres.Repair")
+*Open.* Require every actual commit and late effect to project to an allowed step or a managed-only batch. Managed fit and pairing are separate obligations. Check released comparisons, missing legacy successors, terminal absences and immutable vetoes across writer replacement. The former stale fifth charge and equal counts covering different keys are regression controls, not evidence about physical Starts.
 :::
 
 :::definition "managed-billing-actions" (parent := "recovery-coverage") (uses := "managed-writer-correspondence") (tags := "open-obligation") (lean := "Hydra.Controller.GroupEvaluationBudget.Postgres.Acquisition, Hydra.Controller.GroupEvaluationBudget.Postgres.Staging, Hydra.Controller.GroupEvaluationBudget.Postgres.Cancellation, Hydra.Controller.GroupEvaluationBudget.Postgres.Completion")
-*Open.* The database adapter must preserve canonical demand, caller leases and exact predecessor and successor identity, including on error. A failed local transaction reply does not establish rollback. The typed safe continuation is a specification of the adapter, not a runtime fence.
+*Open.* The database adapter must preserve canonical demand, caller leases and exact predecessor and successor identity, including on error. A failed local transaction reply does not establish rollback. Prove that every possible submitter uses the correct locked lane, sees a committed veto, and keeps its permission until exclusion or definitive completion.
+:::
+
+:::definition "funded-lease-observations" (parent := "recovery-coverage") (uses := "managed-billing-actions, checked-lease-revocation") (lean := "Hydra.Controller.GroupEvaluationBudget.Cut.LeaseChange, Hydra.Controller.GroupEvaluationBudget.Postgres.Funded, Hydra.Controller.GroupEvaluationBudget.Postgres.Handoff.CheckedVeto, Hydra.Controller.GroupEvaluationBudget.Postgres.Handoff.VetoOrder")
+The funded caller needs a separately billed successor, not a swap. Require its token on acquisition and retain the exact comparison even after release. A fenced withdrawal preserves other callers; the last withdrawal needs an idle key. These definitions refine the open writer checks above. A visible token alone does not prove permission.
 :::
 
 :::theorem "roster-coverage-boundary" (parent := "recovery-coverage") (uses := "scheduler-progress, group-evaluation-budget") (lean := "Hydra.Controller.DurableQueue.PagePosition.even_roster_misses, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.unfiltered, Hydra.Scheduler.Snapshot.plan_all_singletons, Hydra.Controller.DurableQueue.HeldRound.scheduled")

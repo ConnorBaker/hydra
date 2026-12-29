@@ -114,7 +114,10 @@ private def exercise (root : System.FilePath) : IO Unit := do
   IO.FS.writeFile terminal (receipt.setObjVal! "result" (.str failure)).compress
   require (← recoverFailure identity handle) "the exact joined command failure could not be recovered"
   require ((← recover identity handle).isNone) "a joined command failure supplied a successful output"
+  require (!(← recoverFailure identity otherClaimant)) "another claimant recovered the joined failure"
+  require (!(← recoverFailure { identity with occurrence := "other" } handle)) "stale occurrence recovered failure"
 
+  let failed ← IO.ofExcept (Json.parse failure)
   let success ← IO.ofExcept (Json.parse (transcript work report))
   let mixed := ((success.setObjVal! "version" (toJson (1 : Nat))).setObjVal! "exitCode" (toJson (9 : Nat))).compress
   for (label, payload) in [
@@ -122,6 +125,8 @@ private def exercise (root : System.FilePath) : IO Unit := do
     ("an invalid retained transcript", "{"),
     ("a report for another derivation", transcript work (report.replace "selected.drv" "other.drv")),
     ("a report for another output path", transcript work (report.replace "expected" "other")),
+    ("an unsupported failure version", (failed.setObjVal! "version" (toJson 2)).compress),
+    ("a failure with an extra field", (failed.setObjVal! "message" (.str "other")).compress),
     ("a payload mixing success and failure", mixed)] do
     IO.FS.writeFile terminal (receipt.setObjVal! "result" (.str payload)).compress
     require ((← recover identity handle).isNone) s!"recovered success from {label}"

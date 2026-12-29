@@ -135,6 +135,19 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     Successor.Settlement.installRetirement link
     IO.println "installed"
     return
+  | .successors (.revokeLease trigger operation token) =>
+    unless c.evaluationGroupBudget.isSome do throw (IO.userError "missing evaluation group budget")
+    Successor.Settlement.revokeSuccessorLease link env.scope c.evaluationPlacement env.id
+      trigger.toUTF8 operation token env.groupService
+    IO.println "reconciled"
+    return
+  | .successors .upgradeDrained =>
+    let some policy := c.evaluationGroupBudget | throw (IO.userError "missing evaluation group budget")
+    discard <| verifiedGroup link
+    let count ← GroupEvaluationBudget.Postgres.upgradeDrained env.groupService.session
+      env.e.writer policy env.e.config.pin.identity
+    IO.println s!"upgraded {count}"
+    return
   | .successors (.settleGroup token) =>
     let (_, target, host, port, deadline, limit) ← resolveSuccessorEndpoint env.hooks env.json env.id
     let replacement := env.hooks.makeProtected target c.evaluationPlacement.claimant host port deadline limit

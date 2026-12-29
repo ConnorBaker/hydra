@@ -121,7 +121,7 @@ private def replay (boundary : ExecutionBoundary.Boundary) (client : Nix.Client)
       let some name := (System.FilePath.mk path).fileName | return none
       let doc := r#"{"version":4,"derivations":{"selected.drv":{"version":4,"system":"fixture","outputs":{"dev":{"path":"EXPECTED"}},"inputs":{"drvs":{},"srcs":[]}}}}"#
       let payload : NixExecutionBoundary.Result.Payload := ⟨doc.replace "EXPECTED" name, report⟩
-      return payload.interpret ⟨client, client, "/nix/store", ⟨drv, #[("dev", some path)]⟩, "dev"⟩ }
+      return (payload.interpret ⟨client, client, "/nix/store", ⟨drv, #[("dev", some path)]⟩, "dev"⟩).toOption }
 
 private def checkRetirement {id : NamedRealizationConsumer.Identity}
     (ledger : NamedRealizationConsumer.Ledger id)

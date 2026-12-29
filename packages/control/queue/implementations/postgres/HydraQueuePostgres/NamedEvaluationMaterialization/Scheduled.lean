@@ -359,18 +359,35 @@ end ScheduledObservation
 
 namespace ScheduledConfig
 
-open Lean
+open Lean JobsetRunRegistry
 open Hydra.Sql.Postgres (ServiceTarget)
 
 /-- Pinned invocation range assignment for a trigger source registry participating
 in a shared evaluator journal or shared realization fleet. -/
 public structure RangePin where
   owner : String
-  ranges : Array JobsetRunRegistry.InvocationRange
+  ranges : Array InvocationRange
   deriving BEq, DecidableEq, FromJson, ToJson
 
-public def RangePin.assignment (pin : RangePin) : Except String JobsetRunRegistry.Assignment := do
-  return ⟨← JobsetRunRegistry.Allocation.reserve pin.owner pin.ranges, none⟩
+public def RangePin.assignment (pin : RangePin) : Except String Assignment := do
+  return ⟨← Allocation.reserve pin.owner pin.ranges, none⟩
+
+/-- Cache just the selected owner and bounds with their typed plan, and only force shared pins. -/
+public def RangePin.check (pin : Option RangePin) :=
+  Thunk.mk fun _ => pin.bind fun p => p.assignment.toOption.map fun x =>
+    (p.ranges, InvocationRange.mk p.owner x.allocation.first x.allocation.last)
+
+public def RangePin.apart (a b : Thunk (Option (Array InvocationRange × InvocationRange))) : Bool :=
+  match a.get, b.get with
+  | some (p, u), some (q, v) => decide (p = q ∧ u.Apart v)
+  | _, _ => false
+
+public theorem RangePin.apart_disjoint {p q : RangePin} {x y : Assignment}
+    (hx : p.assignment = .ok x) (hy : q.assignment = .ok y) (ok : apart (check p) (check q)) :
+    p.ranges = q.ranges ∧ p.owner ≠ q.owner ∧
+    Disjoint (Set.Icc x.allocation.first x.allocation.last) (Set.Icc y.allocation.first y.allocation.last) := by
+  simp only [apart, check, Thunk.get, Option.bind_some, hx, hy, Except.toOption, Option.map_some, decide_eq_true_eq] at ok
+  exact ⟨ok.1, ok.2.1, ok.2.disjoint⟩
 
 public structure History where
   registry : ServiceTarget
@@ -393,6 +410,13 @@ public structure Config where
   rule : NamedEvaluationMaterialization.Rule
   evaluationGroupBudget : Option Hydra.Controller.GroupEvaluationBudget.Policy := none
   deriving FromJson, ToJson
+
+/-- The same protected destination policy. A scheduler also requires identical service targets. -/
+public def Config.sameDestination (a b : Config) : Bool :=
+  let x := a.destination; let y := b.destination
+  x.ledgerHistory == y.ledgerHistory && x.evaluationOrigin == y.evaluationOrigin &&
+    x.realizationOrigin == y.realizationOrigin && x.pool == y.pool && x.resourceLimits == y.resourceLimits &&
+    a.wireHistory == b.wireHistory && a.scope == b.scope
 
 /-- Caller-supplied diagnostic phrasing for grouped `ScheduledConfig` schema validation. -/
 public structure RefusalStyle where

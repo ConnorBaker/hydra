@@ -346,8 +346,8 @@ public theorem ninth_after_release (s : State) (next : HoldEntry) (released : Gr
       (rows : ∀ e ∈ r.grants, e.id ≠ next.id ∧ e.swappingFrom = none ∧ chargeFor e.demand name = 1) :
       r.acquire next = if r.grants.countP HoldEntry.held + 1 ≤ 8 then
         .granted { r with grants := r.grants.push { next with held := true } } false else .saturated := by
-    have free : r.grants.findFinIdx? (·.id == next.id) = none := by
-      simp only [Array.findFinIdx?_eq_none_iff, beq_iff_eq]; exact fun e h => (rows e h).1
+    have free : r.findGrant? next.id = none := by
+      simp only [State.findGrant?, Array.find?_eq_none, beq_iff_eq]; exact fun e h => (rows e h).1
     have fit := unit_fits {r with grants := r.grants.push {next with held := true}} name 8
       (by simp [policy, limits]) (by simp [policy, uncapped]) (by
         intro e he; rcases Array.mem_push.mp he with h|rfl

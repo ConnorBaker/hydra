@@ -162,6 +162,17 @@ public def Acquisition (cut : Nat → Cut) (index : World → Nat) (session : Se
     SafeDrop cut i j e.id ∧ (reply = .ok true →
       ∃ n, i ≤ n ∧ n ≤ j ∧ ∃ g ∈ (cut n).group.grants, g.held ∧ Billed e g)
 
+/-- **Open**: unlike discounted staging, this independently funded
+successor must be billed as an ordinary hold. Join the caller at the actual
+managed cut; retain confirmed assignment rows even after release. -/
+public def Funded (cut : Nat → Cut) (index : World → Nat) (session : Session) (policy : Policy)
+    (id : GrantId) (claimant : UInt64) (charges : Array ResourceReservation.Charge)
+    (token : String) (start : World) : Prop :=
+  Across index (acquireSuccessor session policy id claimant charges token) start fun i j reply =>
+    SafeDrop cut i j id ∧ (reply = .ok true → ∃ n, i ≤ n ∧ n ≤ j ∧ ∃ g ∈ (cut n).group.grants,
+      g.held ∧ Billed ⟨id, 1, claimant, charges, true, none, #[token]⟩ g ∧
+      g.swappingFrom = none ∧ token ∈ g.stageTokens)
+
 /-- **Open**: a successful stage retains this caller's token on the correct
 successor and leaves any other pending writer covered. A lost response does
 not imply that the stage did not happen. -/
@@ -176,18 +187,23 @@ public def Staging (cut : Nat → Cut) (index : World → Nat) (session : Sessio
 also applies to all other pending leases if the cancelling caller timed out.
 `ledger` must belong to the exact protected lane. -/
 public def Cancellation (cut : Nat → Cut) (index : World → Nat) (session : Session)
-    (ledger : Tx) (pred succ : GrantId) (tok : String) (start : World) : Prop :=
+    (ledger : Hydra.Sql.WriteTx) (pred succ : GrantId) (tok : String) (start : World) : Prop :=
   Across index (cancelTakeoverSwap session ledger pred succ tok) start fun i j _ =>
     SafeDrop cut i j succ ∧ SafeDrop cut i j pred
 
 /-- **Open**: finalization must not release a locally possible predecessor;
-on a confirmed response a matching, finalized successor was held. -/
+an active receipt observes the matching held successor. Historical
+confirmation must find both rows retired without a fresh debit. -/
 public def Completion (cut : Nat → Cut) (index : World → Nat) (session : Session)
     (policy : Policy) (pred : GrantId) (e : HoldEntry) (start : World) : Prop :=
   Across index (completeTakeoverSwapWith session policy pred e.id e.assignment e.claimant e.demand)
-    start fun i j reply => SafeDrop cut i j pred ∧ (reply = .ok () →
+    start fun i j reply => SafeDrop cut i j pred ∧ (∀ status, reply = .ok status →
       ∃ n, i ≤ n ∧ n ≤ j ∧ (cut n).idle pred ∧ ∃ g ∈ (cut n).group.grants,
-        g.held ∧ Billed e g ∧ g.swappingFrom = none ∧ g.stageTokens.isEmpty)
+        Billed e g ∧ g.swappingFrom = none ∧ g.stageTokens.isEmpty ∧
+        match status with
+        | .active => g.held = true
+        | .retired => g.held = false ∧ (cut n).idle e.id ∧
+          ∃ p ∈ (cut n).group.grants, p.id = pred ∧ p.held = false)
 
 /-- **Open**: one local statement for both sets of rows does not make that
 snapshot current at the later managed write. No stale resurrection past the

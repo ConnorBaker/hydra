@@ -39,7 +39,7 @@ public theorem acquire_preserves_fitsPolicy {s t : State} {entry : HoldEntry} {r
     (h : s.acquire entry = .granted t replayed) :
     (replayed = true → t = s) ∧ (replayed = false → t.fitsPolicy = true) := by
   unfold State.acquire at h
-  split at h <;> grind
+  grind
 
 /-- Replaying an already-held identical grant on an enrolled lane is idempotent,
 preserves lane attribution, and never double-charges the budget. -/
@@ -52,10 +52,13 @@ public theorem acquire_idempotent_held {s : State} {entry e : HoldEntry}
     (hdemand : e.demand = entry.demand)
     (hswap : e.swappingFrom = entry.swappingFrom) :
     s.acquire entry = .granted s true := by
-  rw [State.findGrant?, Array.find?_eq_map_findFinIdx?_getElem, Option.map_eq_some_iff] at hfind
-  obtain ⟨i, hi, rfl⟩ := hfind
-  simp [State.acquire, henrolled, hi, HoldEntry.sameAssignment]
-  grind
+  simp [State.acquire, henrolled, hfind, hheld, HoldEntry.sameAssignment, hassign, hclaim, hdemand, hswap]
+
+/-- Inactive rows never regain authority, even when every resource fits. -/
+public theorem acquire_retired {s : State} {entry old : HoldEntry}
+    (lane : s.lanes.any (·.ledgerHistory == entry.id.ledgerHistory))
+    (row : s.findGrant? entry.id = some old) (done : old.held = false) :
+    s.acquire entry = .retired := by simp [State.acquire, lane, row, done]
 
 /-- `beginSwap` leaves the state unchanged on exact replay (without a new
 stage token) and guarantees `fitsPolicy = true` on any newly staged atomic

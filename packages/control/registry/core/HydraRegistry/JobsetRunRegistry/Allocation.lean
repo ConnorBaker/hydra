@@ -23,11 +23,21 @@ public structure InvocationRange where
   last : Nat
   deriving BEq, DecidableEq, FromJson, ToJson
 
-/-- Different entries have distinct authorities and disjoint closed intervals. -/
+/-- Distinct owners and disjoint closed intervals, within a plan or across selected assignments. -/
+@[expose] public def InvocationRange.Apart (a b : InvocationRange) : Prop :=
+  a.authority ≠ b.authority ∧ (a.last < b.first ∨ b.last < a.first)
+
+public instance (a b : InvocationRange) : Decidable (a.Apart b) := by
+  unfold InvocationRange.Apart; infer_instance
+
+public theorem InvocationRange.Apart.disjoint {a b : InvocationRange} (h : a.Apart b) :
+    Disjoint (Set.Icc a.first a.last) (Set.Icc b.first b.last) := by
+  have := h.2
+  simp only [Set.disjoint_left, Set.mem_Icc]; omega
+
+/-- Every pair of distinct entries must be apart. -/
 @[expose] public def Separate (ranges : Array InvocationRange) : Prop :=
-  ∀ i j : Fin ranges.size, i ≠ j →
-    ranges[i].authority ≠ ranges[j].authority ∧
-      (ranges[i].last < ranges[j].first ∨ ranges[j].last < ranges[i].first)
+  ∀ i j : Fin ranges.size, i ≠ j → ranges[i].Apart ranges[j]
 
 public instance (ranges : Array InvocationRange) : Decidable (Separate ranges) := by
   unfold Separate
@@ -92,19 +102,12 @@ public theorem Allocation.reserve_owner {authority : String} {ranges : Array Inv
       allocation.first = ranges[i].first ∧ allocation.last = ranges[i].last := by
   have checked := fields_of_reserve checked
   unfold checkedFields at checked
-  split at checked
-  · contradiction
-  split at checked
-  · contradiction
-  split at checked
-  · contradiction
+  iterate 3 split at checked <;> try contradiction
   rename_i selected found
-  obtain ⟨i, bound, same⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
-  have fields := Except.ok.inj checked
-  simp only [Prod.mk.injEq] at fields
-  subst selected
+  obtain ⟨i, bound, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
+  simp only [Except.ok.injEq, Prod.mk.injEq] at checked
   have identified := Array.find?_some found
-  exact ⟨⟨i, bound⟩, eq_of_beq identified, fields.1.symm, fields.2.1.symm⟩
+  exact ⟨⟨i, bound⟩, eq_of_beq identified, checked.1.symm, checked.2.1.symm⟩
 
 /-- Under the same checked manifest, erasing the registry index from
 a key in the owner's inclusive range never conflates two distinct qualified keys.
@@ -116,16 +119,13 @@ public theorem Allocation.reserve_key_injective {authority : String} {ranges : A
       Set.Ico ranges[i].first (ranges[i].last + 1))) := by
   have separated : Separate ranges := by
     by_contra denied
-    have checked := fields_of_reserve checked
-    simp [checkedFields, denied] at checked
+    have fields := fields_of_reserve checked
+    simp only [checkedFields, denied, not_false_eq_true, ↓reduceIte] at fields
+    contradiction
   apply (Hydra.Evaluation.InvocationNamespace.key_injective_iff _).mpr
   intro i _ j _ different
-  apply Set.disjoint_left.mpr
-  intro key left right
-  obtain ⟨a, b⟩ := Set.mem_Ico.mp left
-  obtain ⟨c, d⟩ := Set.mem_Ico.mp right
-  have apart := (separated i j different).2
-  omega
+  simpa only [Set.disjoint_left, Set.mem_Ico, Set.mem_Icc, Nat.lt_succ_iff] using
+    (separated i j different).disjoint
 
 /-- Two different owners cannot issue a common invocation from their
 returned intervals when both opened under the same manifest. -/
@@ -133,18 +133,13 @@ public theorem Allocation.reserve_disjoint {ranges : Array InvocationRange} {a b
     {left right : Allocation} (one : Allocation.reserve a ranges = .ok left)
     (two : Allocation.reserve b ranges = .ok right) (different : a ≠ b) :
     Disjoint (Set.Icc left.first left.last) (Set.Icc right.first right.last) := by
-  obtain ⟨i, leftOwner, l, h⟩ := Allocation.reserve_owner one
-  obtain ⟨j, rightOwner, m, n⟩ := Allocation.reserve_owner two
-  apply Set.disjoint_left.mpr
-  intro id inLeft inRight
-  obtain ⟨a, b⟩ := Set.mem_Icc.mp inLeft
-  obtain ⟨c, d⟩ := Set.mem_Icc.mp inRight
-  have equal := Allocation.reserve_key_injective one
-    (a₁ := ⟨i, ⟨id, Set.mem_Ico.mpr ⟨by omega, by omega⟩⟩⟩)
-    (a₂ := ⟨j, ⟨id, Set.mem_Ico.mpr ⟨by omega, by omega⟩⟩⟩) rfl
-  have same : i = j := congrArg Sigma.fst equal
-  subst j
-  exact different (leftOwner.symm.trans rightOwner)
+  obtain ⟨i, hi, l, h⟩ := Allocation.reserve_owner one
+  obtain ⟨j, hj, m, n⟩ := Allocation.reserve_owner two
+  have ne : i ≠ j := by rintro rfl; exact different (hi.symm.trans hj)
+  have disjoint := (Hydra.Evaluation.InvocationNamespace.key_injective_iff _).mp (reserve_key_injective one)
+  rw [l, h, m, n]
+  simpa only [Set.disjoint_left, Set.mem_Ico, Set.mem_Icc, Nat.lt_succ_iff] using
+    disjoint (Set.mem_univ i) (Set.mem_univ j) ne
 
 /-- A gateway scope has one registration owner. The evaluator authority is
 separate and can be shared across owners. -/

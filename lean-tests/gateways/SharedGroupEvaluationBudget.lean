@@ -56,13 +56,14 @@ private def releaseLocal (tx : Transaction) (req gen op : UInt64) : IO Unit := d
   check (reply == "ok") s!"failed local release for ({req}, {gen}, {op})"
 
 private def atomicLocalSwap (tx : Transaction) (limits : Array ResourceReservation.Limit)
-    (req gen predOp succOp claimant : UInt64) (units : Nat) : IO Unit := do
+    (req gen predOp succOp claimant : UInt64) (units : Nat) (lease : Option String := none) : IO Unit := do
   let table := ResourceReservedPostgres.table
   let desc ← mkDesc units
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits desc)
   let descSql := Hydra.Sql.Postgres.sqlUtf8Bytes desc
   let reply ← tx s!"
     {ResourceReservedPostgres.lock}
+    {lease.elim "" (permitSwap ⟨req, gen⟩ predOp succOp)}
     UPDATE {table}.slot_grants SET held = false
       WHERE request_id = {req} AND generation = {gen} AND operation = {predOp} AND held;
     DO $sw$
@@ -114,6 +115,255 @@ private def insertTrigger (sourceTx : Transaction) (project jobset token : Strin
     SELECT 'ok'" false
   check (reply == "ok") s!"failed to insert trigger {inv}"
 
+-- Commit cuts, not simulated timeouts. The fixture writer uses precisely the
+-- pool lock and the permission test that precede the production exchange.
+private def writerCuts (managed : Sql.Session) (readManaged a b : Transaction) (lane : Sql.Session)
+    (hist peer : String) (policy : Policy) (limits : Array ResourceReservation.Limit) : IO Unit := do
+  let table := ResourceReservedPostgres.table
+  let primary (n : UInt64) : GrantId := ⟨hist, n, 0, 0⟩
+  let secondary (n : UInt64) := {primary n with operation := 1}
+  let sync : IO Nat := reconcileLane managed a hist
+  let stage (n : UInt64) (token : String) (units := 1) : IO Unit := do
+    check (← beginTakeoverSwap managed policy (primary n) (secondary n) 1 3 (cpu units) token) "stage refused"
+  let grant (n : UInt64) : IO Unit := do
+    check (← acquireHold managed policy (primary n) 0 3 (cpu 1)) "primary refused"
+    grantLocal a limits n 0 0 3 1
+  let cancel (n : UInt64) (token : String) :=
+    cancelTakeoverSwap managed (Sql.Transaction.toWrite a) (primary n) (secondary n) token
+  let snapshot : IO Snapshot := do IO.ofExcept (fromJson? (← inspect readManaged #[]))
+  let charged (label : String) (wantLocal wantGroup : Nat) : IO Unit := do
+    let sum (tx : Transaction) := tx s!"SELECT coalesce(sum(charges[1]),0) FROM {table}.slot_grants WHERE held" true
+    let actual := (← sum a).toNat! + (← sum b).toNat!
+    let shared := chargeFor (← snapshot).usedUnits "cpu"
+    IO.println s!"{label}: local={actual} shared={shared} limit=4"
+    check (actual == wantLocal && shared == wantGroup) label
+  let staged (n : UInt64) (units : Nat) (tokens : Array String) : IO Unit := do
+    let rows := (← snapshot).heldGrants
+    check (rows.contains ⟨secondary n, 1, 3, cpu units, true, some 0, tokens⟩ &&
+      rows.contains ⟨primary n, 0, 3, cpu 1, true, none, #[]⟩) "lost caller, binding or pairing"
+  let finished (n : UInt64) (units : Nat) : IO Unit := do
+    let rows := (← snapshot).heldGrants
+    check (rows.contains ⟨secondary n, 1, 3, cpu units, true, none, #[]⟩ &&
+      !rows.any (·.id == primary n)) "missing successor or revived predecessor"
+  -- Stale positive rows must not be copied back, even when they would fit.
+  for full in [true, false] do
+    let n : UInt64 := if full then 20 else 30
+    for i in [:4] do grant (n + i.toUInt64)
+    releaseLocal a (n+3) 0 0
+    let paused : Transaction := fun sql ro => do
+      let old ← a sql ro
+      check (sql.contains "'localHeld'" && sql.contains "'checks'" && ro) "one lane cut required"
+      check ((← sync) == 1) "release other primary"
+      stage n "caller"
+      atomicLocalSwap a limits n 0 0 1 3 1 (some "caller")
+      check ((← completeTakeoverSwapWith managed policy (primary n) (secondary n) 1 3 (cpu 1)) == .active) "expected active successor"
+      if full then
+        check (← acquireHold managed policy ⟨peer, 1020, 0, 0⟩ 0 3 (cpu 1)) "peer refused"
+        grantLocal b limits 1020 0 0 3 1
+      return old
+    check ((← reconcileLane managed paused hist) == 0) "stale release reported twice"
+    let used := if full then 4 else 3
+    charged s!"stale repair {n}" used used
+    finished n 1
+    check (!(← acquireHold managed policy (primary n) 0 3 (cpu 1))) "late acquire resurrected primary"
+    if full then
+      releaseLocal b 1020 0 0
+      discard <| reconcileLane managed b peer
+    releaseLocal a n 0 1
+    releaseLocal a (n+1) 0 0
+    releaseLocal a (n+2) 0 0
+    check ((← sync) == 3) "stale fixture cleanup"
+    check ((← completeTakeoverSwapWith managed policy (primary n) (secondary n) 1 3 (cpu 1)) == .retired)
+      "late completion of retired pair"
+    expectFail "changed historical tuple" <|
+      completeTakeoverSwapWith managed policy (primary n) (secondary n) 1 99 (cpu 1)
+  -- Lost client reply before server commit. One unit models the actual
+  -- successor constructor; two units stress the lower-level adapter only.
+  for (n, units, other) in [(24, 1, false), (25, 2, false), (26, 2, true)] do
+    grant n
+    for j in [:4-units] do grant (n*10+j.toUInt64)
+    stage n "last" units
+    if other then stage n "other" units
+    let tokens := if other then #["last", "other"] else #["last"]
+    lane.withWrite fun tx => do
+      let inside : Transaction := fun sql _ => do tx.execSql sql; return "swapped"
+      atomicLocalSwap inside limits n 0 0 1 3 units (some "last")
+      expectFail "unresolved transaction" (cancel n "last")
+      staged n units tokens
+      charged s!"unresolved {n}" (5-units) 4
+    check ((← a s!"SELECT held FROM {table}.slot_grants WHERE request_id={n} AND operation=1" true) == "t")
+      "late commit missing"
+    staged n units tokens
+    cancel n "last"
+    staged n units tokens
+    check (!(← acquireHold managed policy ⟨peer, 1021, 0, 0⟩ 0 3 (cpu 1))) "competing fifth unit"
+    charged s!"late commit {n} before repair" 4 4
+    discard <| sync
+    check ((← sync) == 0) "repeat repair"
+    finished n units
+    charged s!"late commit {n} replay" 4 4
+    releaseLocal a n 0 1
+    for j in [:4-units] do releaseLocal a (n*10+j.toUInt64) 0 0
+    discard <| sync
+  grant 40
+  stage 40 "lost"
+  stage 40 "survivor"
+  expectFail "wrong lane" <| cancelTakeoverSwap managed (Sql.Transaction.toWrite b) (primary 40) (secondary 40) "lost"
+  expectFail "crossed predecessor" <| cancelTakeoverSwap managed (Sql.Transaction.toWrite a)
+    {primary 40 with ledgerHistory := peer} (secondary 40) "lost"
+  expectFail "wrong ledger snapshot" <| reconcileLane managed b hist
+  releaseHold managed a (secondary 40) true
+  staged 40 1 #["lost", "survivor"]
+  -- A client that returns the INSERT result without a commit must not
+  -- move managed state. Nor may a lost answer after a committed veto.
+  let cut (writer : Transaction) := cancelTakeoverSwap managed (Sql.Transaction.toWrite writer)
+    (primary 40) (secondary 40) "lost"
+  expectFail "uncommitted veto" <| cut fun sql ro =>
+    if sql.contains "INSERT INTO" then pure "fenced" else a sql ro
+  expectFail "lost veto reply" <| cut fun sql ro => do
+    discard <| a sql ro
+    throw (IO.userError "lost veto reply")
+  staged 40 1 #["lost", "survivor"]
+  cancel 40 "lost"
+  cancel 40 "lost"
+  staged 40 1 #["survivor"]
+  expectFail "immutable veto" <| a s!"DELETE FROM {table}.takeover_vetoes; SELECT 'deleted'" false
+  expectFail "delayed revoked submission" <| atomicLocalSwap a limits 40 0 0 1 3 1 (some "lost")
+  cancel 40 "survivor"
+  expectFail "delayed last submission" <| atomicLocalSwap a limits 40 0 0 1 3 1 (some "survivor")
+  stage 40 "fresh"
+  atomicLocalSwap a limits 40 0 0 1 3 1 (some "fresh")
+  discard <| sync
+  finished 40 1
+  releaseLocal a 40 0 1
+  discard <| sync
+  -- A key-scoped release must not silently service an unrelated request.
+  grant 44
+  grant 45
+  releaseLocal a 45 0 0
+  releaseHold managed a (primary 44)
+  charged "held neighbor untouched" 1 2
+  releaseLocal a 44 0 0
+  releaseHold managed a (primary 44)
+  charged "unrelated release deferred" 0 1
+  check ((← snapshot).heldGrants.map (·.id) == #[primary 45]) "wrong single release"
+  check ((← sync) == 1) "lane scan skipped remaining release"
+  -- Request and operation both match; the generation does not.
+  grant 46
+  let later := {primary 46 with generation := 1}
+  check (← acquireHold managed policy later 0 3 (cpu 1)) "later generation"
+  grantLocal a limits 46 1 0 3 1
+  releaseLocal a 46 1 0
+  releaseLocal a 46 0 0
+  reconcileRequest managed a hist ⟨46,0⟩
+  check ((← snapshot).heldGrants.map (·.id) == #[later]) "crossed generation release"
+  releaseHold managed a later
+  charged "released later generation" 0 0
+  -- Name equality alone is not coverage. Simulate a crossed local tuple.
+  check (← acquireHold managed policy (primary 41) 0 3 (cpu 1)) "crossed primary"
+  grantLocal a limits 41 0 0 99 1
+  expectFail "wrong active claimant" sync
+  releaseLocal a 41 0 0
+  discard <| sync
+  for n in [42, 43] do check (← acquireHold managed policy (primary n) 0 3 (cpu 1)) "absent ordinary"
+  releaseHold managed a (primary 42) true
+  charged "key-scoped cleanup" 0 1
+  check (← acquireHold managed policy (primary 42) 0 3 (cpu 1)) "unissued retry"
+  grantLocal a limits 42 0 0 3 1
+  releaseLocal a 42 0 0
+  discard <| reconcileLane managed a hist true
+  -- An ordinary successor funds both rows. An interrupted grant must not
+  -- strand the deterministic takeover key or let a late ordinary writer use it.
+  grant 50
+  for caller in ["res1", "res2", "res1"] do
+    check (← acquireSuccessor managed policy (secondary 50) 3 (cpu 1) caller) "ordinary reservation"
+  charged "separate funding" 1 2
+  expectFail "mixed unleased caller" (acquireHold managed policy (secondary 50) 1 3 (cpu 1))
+  expectFail "premature discounted swap" (stage 50 "discount")
+  cancel 50 "res1"
+  let some row := (← snapshot).heldGrants.find? (·.id == secondary 50) | throw (IO.userError "missing ordinary")
+  check (row.stageTokens == #["res2"] && row.swappingFrom.isNone) "lost ordinary peer"
+  cancel 50 "res2"
+  stage 50 "discount"
+  expectFail "delayed ordinary submission" <| atomicLocalSwap a limits 50 0 0 1 3 1 (some "res1")
+  atomicLocalSwap a limits 50 0 0 1 3 1 (some "discount")
+  releaseLocal a 50 0 1
+  check ((← sync) == 2) "late release of both assignments"
+  grant 51
+  check (← acquireSuccessor managed policy (secondary 51) 3 (cpu 1) "funded") "separate successor"
+  grantLocalSuccessor a limits 51 0 1 3 1
+  cancel 51 "funded"
+  discard <| sync
+  charged "committed ordinary" 2 2
+  check ((← snapshot).heldGrants.all (·.stageTokens.isEmpty)) "stale tokens after reservation"
+  releaseLocal a 51 0 0
+  releaseLocal a 51 0 1
+  discard <| sync
+  -- Local release after confirmation was sampled does not invalidate the
+  -- durable comparison. The stale visit clears metadata, not the debit.
+  grant 52
+  check (← acquireSuccessor managed policy (secondary 52) 3 (cpu 1) "settling") "funded stage"
+  grantLocalSuccessor a limits 52 0 1 3 1
+  let settling : Transaction := fun sql ro => do
+    let reply ← a sql ro
+    releaseLocal a 52 0 1
+    return reply
+  check ((← reconcileLane managed settling hist) == 0) "stale confirmation released a charge"
+  check ((← snapshot).heldGrants.contains ⟨secondary 52, 1, 3, cpu 1, true, none, #[]⟩) "confirmation lost debit"
+  check ((← sync) == 1) "fresh release not recovered"
+  releaseLocal a 52 0 0
+  discard <| sync
+  -- Simulate pre-upgrade quiescent cleanup (inactive, no comparison), a
+  -- tokenless stage and the last released comparison across a page boundary.
+  grant 60
+  stage 60 "legacy"
+  managed.withWrite fun tx => do
+    tx.execSql s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = ARRAY[]::text[] WHERE request_id=60;
+      INSERT INTO {table}.group_evaluation_grants
+      (ledger_history,request_id,generation,operation,assignment,claimant,demand,held)
+      SELECT ledger_history,k,0,0,0,claimant,demand,false FROM {table}.group_evaluation_grants,
+        generate_series(600,728) k WHERE request_id=60 AND operation=0"
+  expectFail "wrong upgrade pin" (upgradeDrained managed b policy hist)
+  check ((← upgradeDrained managed a policy hist) == 130) "legacy page or stage not reclaimed"
+  check ((← upgradeDrained managed a policy hist) == 0) "upgrade not idempotent"
+  check (!(← acquireHold managed policy (secondary 51) 1 3 (cpu 1))) "upgrade erased retirement"
+  check (← acquireHold managed policy (primary 728) 0 3 (cpu 1)) "legacy retry blocked"
+  charged "drained upgrade" 1 2
+  releaseLocal a 60 0 0
+  discard <| reconcileLane managed a hist true
+  charged "writer cuts clean" 0 0
+  -- Upgrade must not claim success merely because every key matches. Two
+  -- independent ledgers can fit locally yet exceed the common global limit.
+  for k in [70,71,72,73] do grant k
+  grantLocal b limits 1070 0 0 3 1
+  managed.withWrite fun tx => do
+    tx.execParams s!"INSERT INTO {table}.group_evaluation_grants
+      (ledger_history,request_id,generation,operation,assignment,claimant,demand,held)
+      SELECT $1,1070,0,0,0,claimant,demand,true FROM {table}.group_evaluation_grants
+      WHERE request_id=70 AND operation=0" #[.text peer]
+  let over := upgradeDrained managed b policy peer
+  charged "pre-upgrade excess" 5 5
+  Hydra.TestSupport.rejectWith over (·.toString.contains "hydra_group_budget_saturated") "overfull upgrade passed"
+  charged "post-refusal evidence" 5 5
+  releaseLocal b 1070 0 0
+  check ((← over) == 0) "upgrade after genuine release"
+  charged "upgrade rechecked" 4 4
+  for k in [70,71,72,73] do releaseLocal a k 0 0
+  discard <| sync
+  charged "post-upgrade clean" 0 0
+
+private def legacyLane (managedSess : Sql.Session) (ledgerC : Transaction) (policy : Policy)
+    (histC : String) (limits : Array ResourceReservation.Limit) : IO Unit := do
+  -- Neither a veto table nor the managed token column existed on this schema.
+  managedSess.withWrite fun tx => tx.execSql s!"ALTER TABLE {ResourceReservedPostgres.table}.group_evaluation_grants DROP COLUMN stage_tokens"
+  check ((← ledgerC s!"SELECT to_regclass('{ResourceReservedPostgres.table}.takeover_vetoes') IS NULL" true) == "t")
+    "legacy lane already provisioned"
+  check ((← upgradeDrained managedSess ledgerC policy histC) == 0) "upgrade changed a held primary"
+  let oldPrimary : GrantId := ⟨histC, 2001, 0, 0⟩
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerC) oldPrimary {oldPrimary with operation := 2} "old"
+  Hydra.TestSupport.rejectWith (atomicLocalSwap ledgerC limits 2001 0 0 2 3 1 (some "old"))
+    (·.toString.contains "revoked or unconfirmed takeover permission") "legacy lane lacks a veto"
+
 private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let target (name : String) : ServiceTarget := ⟨name, services⟩
   let txOf (name : String) : Transaction := (target name |>.connection psql).transaction
@@ -154,6 +404,10 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let (histC, origC, allocC, specC) ← initLane sourceC ledgerC ranges "lane-c" "demo" "c" limits
   discard <| ResourceReservedPostgres.openWith managed "warm" limits
   discard <| ResourceReservedPostgres.openWith managedFair "warm" limits
+
+  for tx in [ledgerA, ledgerB] do
+    for _ in [:2] do
+      check ((← tx s!"{installVetoes} SELECT 'installed'" false) == "installed") "lane veto schema"
 
   -- Verify initial pool absence check.
   check (!(← hasGroupPool managed)) "expected no group pool before setup"
@@ -336,6 +590,8 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check ((← readUsedCpu snapReopen) == 4 && (← readAvailableCpu snapReopen) == 0)
     "expected 4/4 after reopening handles"
 
+  legacyLane managedSess ledgerC policy histC limits
+
   -- Atomic takeover swap at 4/4 saturation: b/1002 op 0 -> op 1 (cpu:1 -> max(1,1) = 1).
   let predId : GrantId := ⟨histB, 1002, 0, 0⟩
   let succId : GrantId := ⟨histB, 1002, 0, 1⟩
@@ -347,22 +603,23 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check ((← readUsedCpu snapSwap) == 4 && (← readAvailableCpu snapSwap) == 0)
     "expected effective demand 4/4 during swap"
   -- Cancel when local takeover did NOT commit -> leaves pred held, clears succ.
-  cancelTakeoverSwap managedSess roLedgerB predId succId "stage-1"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerB) predId succId "stage-1"
   check ((← readUsedCpu (← inspect managedRo readers)) == 4) "expected 4/4 after swap cancel"
   -- Oversized swap (cpu: 2 replacing cpu: 1 at 4/4) must saturate without changing DB.
   check (!(← beginTakeoverSwap managedSess policy predId succId 1 3 (cpu 2) "stage-oversize")) "expected oversized swap saturated"
-  -- Concurrent takeover cancel race 1: stage twice, cancel deletes succId before
-  -- Caller 2 commits locally, then recover via completeTakeoverSwapWith.
+  -- Legacy gap recovery 1–3 deliberately bypass permitSwap after the old
+  -- cancellation. These are pre-upgrade states, not legal new submissions.
+  -- Case 1: restore a missing successor via completeTakeoverSwapWith.
   check (← beginTakeoverSwap managedSess policy predId succId 1 3 (cpu 1) "race1-tok") "expected takeover swap re-staged"
   check (← beginTakeoverSwap managedSess policy predId succId 1 3 (cpu 1) "race1-tok") "expected takeover swap re-staged replay"
-  cancelTakeoverSwap managedSess roLedgerB predId succId "race1-tok"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerB) predId succId "race1-tok"
   atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
-  completeTakeoverSwapWith managedSess policy predId succId 1 3 (cpu 1)
+  check ((← completeTakeoverSwapWith managedSess policy predId succId 1 3 (cpu 1)) == .active) "completed swap"
   -- Complete takeover swap with mismatched tuple must fail.
   expectFail "conflicting completeTakeoverSwapWith tuple" <|
     completeTakeoverSwapWith managedSess policy predId succId 1 99 (cpu 1)
   -- Idempotent replay of both completeTakeoverSwapWith and completeTakeoverSwap.
-  completeTakeoverSwapWith managedSess policy predId succId 1 3 (cpu 1)
+  check ((← completeTakeoverSwapWith managedSess policy predId succId 1 3 (cpu 1)) == .active) "completed swap"
   completeTakeoverSwap managedSess predId succId
   let snapAfterSwap ← inspect managedRo readers
   let parsedAfterSwap : Snapshot ← IO.ofExcept (fromJson? snapAfterSwap)
@@ -374,13 +631,13 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check (!(← acquireHold managedSess policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 still saturated after race 1"
   check (!(← acquireHold managedSess policy ⟨histB, 1003, 0, 0⟩ 0 3 (cpu 1))) "expected b/1003 still saturated after race 1"
 
-  -- Concurrent takeover cancel race 2: stage twice, cancel deletes succId, Caller 2
+  -- Legacy gap recovery 2: stage twice, cancel deletes succId, Caller 2
   -- commits locally, recover via reconcileLane (must upsert succId and release predId).
   let cPred : GrantId := ⟨histC, 2001, 0, 0⟩
   let cSucc : GrantId := ⟨histC, 2001, 0, 1⟩
   check (← beginTakeoverSwap managedSess policy cPred cSucc 1 3 (cpu 1) "race2-tok") "expected c/2001 swap staged"
   check (← beginTakeoverSwap managedSess policy cPred cSucc 1 3 (cpu 1) "race2-tok") "expected c/2001 swap staged replay"
-  cancelTakeoverSwap managedSess roLedgerC cPred cSucc "race2-tok"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerC) cPred cSucc "race2-tok"
   atomicLocalSwap ledgerC limits 2001 0 0 1 3 1
   discard <| reconcileLane managedSess roLedgerC histC
   let parsedRace2 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
@@ -391,7 +648,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
     "expected 4/4 with cSucc held after reconcileLane race 2"
   check (!(← acquireHold managedSess policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 still saturated after race 2"
 
-  -- Concurrent takeover cancel race 3: releaseHold on unheld pred with locally-held
+  -- Legacy gap recovery 3: releaseHold on unheld pred with locally-held
   -- succ on same (req, gen) delegates to reconcileLane and preserves 4/4 coverage.
   releaseLocal ledgerB 1001 0 0
   check ((← reconcileLane managedSess roLedgerB histB) == 1) "expected b/1001/0 released"
@@ -400,7 +657,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check (← acquireHold managedSess policy bPred5 0 3 (cpu 1)) "expected b/1005/0 acquire"
   grantLocal ledgerB limits 1005 0 0 3 1
   check (← beginTakeoverSwap managedSess policy bPred5 bSucc5 1 3 (cpu 1) "race3-tok") "expected b/1005 swap staged"
-  cancelTakeoverSwap managedSess roLedgerB bPred5 bSucc5 "race3-tok"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerB) bPred5 bSucc5 "race3-tok"
   atomicLocalSwap ledgerB limits 1005 0 0 1 3 1
   releaseHold managedSess roLedgerB bPred5
   let parsedRace3 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
@@ -451,7 +708,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let tokCountBoth ← managedRo s!"SELECT COALESCE(array_length(stage_tokens, 1), 0)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
   check (tokCountBoth == "2") s!"h15 expected 2 distinct stage_tokens, got {tokCountBoth}"
   -- Caller 1 fails locally and cancels its lease before Caller 2 commits locally.
-  cancelTakeoverSwap managedSess roLedgerA h15Pred h15Succ "caller-1"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerA) h15Pred h15Succ "caller-1"
   let succStateAfterC1 ← managedRo s!"SELECT json_build_object('held', held, 'swappingFrom', swapping_from, 'tokens', stage_tokens)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
   let succObj ← IO.ofExcept (Json.parse succStateAfterC1)
   check ((succObj.getObjValAs? Bool "held").toOption == some true &&
@@ -480,10 +737,10 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let h15Succ2 : GrantId := ⟨histA, 11, 0, 1⟩
   check (← beginTakeoverSwap managedSess policy h15Pred2 h15Succ2 1 3 (cpu 1) "solo-1") "h15 solo-1 staged"
   check (← beginTakeoverSwap managedSess policy h15Pred2 h15Succ2 1 3 (cpu 1) "solo-2") "h15 solo-2 staged"
-  cancelTakeoverSwap managedSess roLedgerA h15Pred2 h15Succ2 "solo-1"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerA) h15Pred2 h15Succ2 "solo-1"
   check ((← managedRo s!"SELECT count(*)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 11 AND generation = 0 AND operation = 1 AND held" true) == "1")
     "h15 expected solo-2 to keep succ2 held"
-  cancelTakeoverSwap managedSess roLedgerA h15Pred2 h15Succ2 "solo-2"
+  cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerA) h15Pred2 h15Succ2 "solo-2"
   check ((← managedRo s!"SELECT count(*)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 11 AND generation = 0 AND operation = 1" true) == "0")
     "h15 expected succ2 deleted after last stage token cancelled"
   -- Settle H15 grants cleanly.
@@ -495,6 +752,8 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let parsedH15Final : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
   check (chargeFor parsedH15Final.usedUnits "cpu" == 0 && parsedH15Final.heldGrants.isEmpty)
     "h15 expected 0 residual holds after cleanup"
+
+  writerCuts managedSess managedRo ledgerA ledgerB (sessOf "ledger_a") histA histB policy limits
 
   -- Pure Policy.equiv check (limit reordering invariant).
   let p1 : Policy := { pool := "p", resourceLimits := #[⟨"mem", 2⟩, ⟨"cpu", 4⟩], maxPerLane := some 2 }

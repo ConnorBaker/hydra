@@ -12,6 +12,7 @@ import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionApi.AuthorizedCompletion
 import HydraEvaluation.IetsJournal.Reader
 import HydraQueuePostgres.Cursor
+import HydraFoundation.Hex
 
 /-! Reserve, visit, discover, and auto-route assignment-one successors when
 an evaluation producer retains only an unrelated open prefix. -/
@@ -54,6 +55,18 @@ private def verified (l : Transfer grouped) : IO (Transfer grouped) :=
   | false, link => do link.verify; ScheduledObservation.verifyTransfer link; return link
   | true, link => verifiedGroup link
 
+private def retirementSchema : String :=
+  s!"
+    CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
+      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
+      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
+      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
+      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
+      PRIMARY KEY (request_id, generation),
+      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (ifMissing := true)}
+    {GroupEvaluationBudget.Postgres.installVetoes}"
+
 /-- Install on the protected evaluator ledger before allowing explicit
 replacement. Provisions `predecessor_retirements` and its immutability
 trigger upfront alongside `report_successors`. -/
@@ -66,14 +79,7 @@ public def install (l : Transfer grouped) : IO Unit := do
       FOREIGN KEY (request_id, generation, predecessor) REFERENCES {table}.report_cursor (request_id, generation, operation),
       FOREIGN KEY (request_id, generation, successor) REFERENCES {table}.recoverable_grants (request_id, generation, operation));
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_successor" "report_successors" "immutable successor receipt" (idempotent := false)}
-    CREATE TABLE {table}.predecessor_retirements (
-      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
-      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
-      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
-      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
-      PRIMARY KEY (request_id, generation),
-      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (idempotent := false) (createFunction := false)}
+    {retirementSchema}
     SELECT 'installed'" "installed" "unconfirmed successor installation"
 
 private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : Except String (Descriptor × GrantCall) := do
@@ -143,10 +149,11 @@ private def recordedWith (l : Transfer grouped) (evidenceLink : Transfer grouped
 private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool := recordedWith l l i r
 
 private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
-    (inventory : ResourceReservedPostgres.TurnoverGuard) : Tx := fun sql ro => do
+    (inventory : ResourceReservedPostgres.TurnoverGuard) (lease : Option String) : Tx := fun sql ro => do
   let (g, address, successor) := (r.original, parent r, r.successor.operation)
   let rows := r.retained.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
   l.tx s!"{ResourceReservedPostgres.lock} {inventory.lock}
+    {lease.elim "" (GroupEvaluationBudget.Postgres.permitSwap g.call.key g.call.operation successor)}
     DO $request$ BEGIN
       PERFORM FROM {table}.recoverable_requests WHERE {address} AND state = 'pending' AND winning_operation = {g.call.operation} FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'inactive predecessor'; END IF;
@@ -183,17 +190,25 @@ private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work
   if ← (Hydra.Sql.nonEmptyLines snapshot).anyM (collides call work) then
     throw (IO.userError "successor identity already allocated")
   let c := l.evaluator.config
-  if let some policy := groupBudget then
-    let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
-    discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session (fun sql _ => l.evaluator.writer sql true) c.pin.identity
-    let acquired ← GroupEvaluationBudget.Postgres.acquireHold gSvc.session policy
-      (GroupEvaluationBudget.Postgres.grantId c.pin.identity call) 1 call.request.claimant
-      (← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call))
-    unless acquired do throw (IO.userError "group evaluation budget saturated for successor reservation")
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
-  let .grant (.recorded (.granted 1)) ← ResourceReservedPostgres.grant
-      (guarded l i r guard (unchanged snapshot)) limits call.key call.operation call.request
-    | throw (IO.userError "unconfirmed successor reservation")
+  let submit (token : Option String) : IO Unit := do
+    let .grant (.recorded (.granted 1)) ← ResourceReservedPostgres.grant
+        (guarded l i r guard (unchanged snapshot) token) limits call.key call.operation call.request
+      | throw (IO.userError "unconfirmed successor reservation")
+  let some policy := groupBudget | return ← submit none
+  let svc ← GroupEvaluationBudget.Postgres.requireService groupService
+  let pred := GroupEvaluationBudget.Postgres.grantId c.pin.identity r.original.call
+  let succ := GroupEvaluationBudget.Postgres.grantId c.pin.identity call
+  let token ← Hydra.Hex.randomHex 32
+  discard <| GroupEvaluationBudget.Postgres.reconcileLane svc.session (fun sql _ => l.evaluator.writer sql true) c.pin.identity
+  unless ← GroupEvaluationBudget.Postgres.acquireSuccessor svc.session policy succ call.request.claimant
+      (← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call)) token do
+    throw (IO.userError "group evaluation budget saturated for successor reservation")
+  try submit (some token)
+  catch err =>
+    discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap svc.session
+      (Hydra.Sql.Transaction.toWrite l.tx) pred succ token).toBaseIO
+    throw err
 
 /-- Reserve or recover the first successor without contacting the lost
 producer. The protected destination checks freshness on first use. Exact

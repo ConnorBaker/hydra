@@ -252,6 +252,7 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     throw (IO.userError "predecessor retirement installation requires the reconciler settlement entrypoint")
   | .disposeAbandoned .. =>
     throw (IO.userError "abandoned evaluation disposal requires the reconciler settlement entrypoint")
+  | .revokeLease .. | .upgradeDrained => throw (IO.userError "expected grouped budget recovery")
   | .takeoverGroup .. =>
     throw (IO.userError "grouped evaluation takeover requires the reconciler settlement entrypoint")
 

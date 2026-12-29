@@ -53,6 +53,8 @@ private def usage := String.intercalate "\n" [
   "       hydra-evaluation-reconciler-postgres (--resume-grouped-successor | --select-grouped-successor | --repair-grouped-successor | --auto-route-successor | --settle-grouped-successor) CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
   "       hydra-evaluation-reconciler-postgres (--retire-grouped-predecessor | --dispose-abandoned-evaluation | --takeover-grouped-evaluation) CONFIG TRIGGER (--predecessor-quiescent | --journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
+  "       hydra-evaluation-reconciler-postgres --revoke-successor-lease CONFIG TRIGGER SUCCESSOR STAGE_TOKEN",
+  "       hydra-evaluation-reconciler-postgres --upgrade-group-budget CONFIG --writers-drained",
   "       hydra-evaluation-reconciler-postgres --inspect-group-evaluation-budget CONFIG [PEER_CONFIG ...]",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
@@ -68,7 +70,7 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   let knownFlags := ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
     "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
     "--settle-grouped-successor", "--retire-grouped-predecessor", "--dispose-abandoned-evaluation",
-    "--takeover-grouped-evaluation", "--recover-selection", "--inspect-group-evaluation-budget",
+    "--revoke-successor-lease", "--upgrade-group-budget", "--takeover-grouped-evaluation", "--recover-selection", "--inspect-group-evaluation-budget",
     "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"]
   match args with
   | [psql, "--retry-evaluation", config, request] => .ok (.retry psql config request .retry)
@@ -90,6 +92,11 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
     parseEvidence "--journal-fenced" rest >>= fun ev => withToken psql path token (.successors <| .disposeAbandoned · ev)
   | psql :: "--takeover-grouped-evaluation" :: path :: token :: rest =>
     parseEvidence "--journal-fenced" rest >>= fun ev => withToken psql path token (.successors <| .takeoverGroup · ev)
+  | [psql, "--revoke-successor-lease", path, trigger, operation, lease] => do
+    let some op := Sql.parseCanonicalUInt64 operation | Hydra.Cli.failUsage usage
+    if lease.trimAscii.isEmpty then Hydra.Cli.failUsage usage
+    withToken psql path trigger (fun t => .successors (.revokeLease t op lease))
+  | [psql, "--upgrade-group-budget", path, "--writers-drained"] => .ok (.reconcile psql path (.successors .upgradeDrained))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
   | psql :: "--inspect-group-evaluation-budget" :: path :: peerPaths => .ok (.inspectGroupBudget psql path peerPaths)
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)

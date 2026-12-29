@@ -307,6 +307,7 @@ structure SharedGroupConfig where
 def SharedGroupConfig.ofSingle (c : GroupConfig) : SharedGroupConfig :=
   { c with lanes := #[⟨c.project, c.jobset, c.managedWarmQueue⟩] }
 
+open Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledConfig in
 def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except String Unit := do
   unless c.lanes.size ≥ minLanes &&
       validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch &&
@@ -329,38 +330,23 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
     let q := lane.managedWarmQueue
     let d := q.destination
     unless !lane.project.isEmpty && !lane.jobset.isEmpty &&
-        d.ledgerHistory == fd.ledgerHistory && d.evaluationOrigin == fd.evaluationOrigin &&
-        d.realizationOrigin == fd.realizationOrigin && d.pool == fd.pool &&
-        d.resourceLimits == fd.resourceLimits && d.registry == fd.registry &&
-        d.ledger == fd.ledger &&
-        q.wireHistory == fq.wireHistory && q.scope == fq.scope do
+        q.sameDestination fq && d.registry == fd.registry && d.ledger == fd.ledger do
       throw (if minLanes == 1 then "invalid grouped managed configuration"
         else "shared grouped lanes must bind to the exact same destination fleet and route order")
     validateGroupQueue c.routes q
-    if let some policy := q.evaluationGroupBudget then
-      unless !policy.pool.trimAscii.isEmpty && policy.maxPerLane.all (· > 0) &&
-          q.evaluator.invocationRange.isSome do
-        throw "invalid evaluationGroupBudget policy or missing invocationRange"
     if anyBudget then
-      match fq.evaluationGroupBudget, q.evaluationGroupBudget with
-      | some firstPol, some lanePol =>
-        unless firstPol.equiv lanePol do
-          throw "shared grouped lanes must specify equivalent evaluationGroupBudget policies"
-      | _, _ =>
-        throw "all shared grouped lanes must specify evaluationGroupBudget when enabled"
-  if anyBudget && minLanes ≥ 2 then
-    for i in [:c.lanes.size] do
-      for j in [i + 1 : c.lanes.size] do
-        let some a := c.lanes[i]? | continue
-        let some b := c.lanes[j]? | continue
-        match a.managedWarmQueue.evaluator.invocationRange, b.managedWarmQueue.evaluator.invocationRange with
-        | some ra, some rb =>
-          unless ra.owner != rb.owner &&
-              ra.ranges.map (fun r => (r.first, r.last)) == rb.ranges.map (fun r => (r.first, r.last)) &&
-              ra.assignment.isOk && rb.assignment.isOk do
-            throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
-        | _, _ =>
-          throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
+      let some policy := q.evaluationGroupBudget
+        | throw "all shared grouped lanes must specify evaluationGroupBudget when enabled"
+      unless !policy.pool.trimAscii.isEmpty && policy.maxPerLane.all (· > 0) && q.evaluator.invocationRange.isSome do
+        throw "invalid evaluationGroupBudget policy or missing invocationRange"
+      unless fq.evaluationGroupBudget.any (·.equiv policy) do
+        throw "shared grouped lanes must specify equivalent evaluationGroupBudget policies"
+  -- Invocation ownership is shared even when capacity is not.
+  if minLanes ≥ 2 then
+    let pins := c.lanes.toList.map fun l => RangePin.check l.managedWarmQueue.evaluator.invocationRange
+    unless decide (pins.Pairwise fun a b => RangePin.apart a b) do
+      throw (if anyBudget then "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
+        else "shared grouped lanes require disjoint invocation ranges")
 
 def routeArraySchema (unsupported : String → String) : Hydra.Config.SchemaObj Unit :=
   Hydra.Config.SchemaObj.fieldWith "routes"

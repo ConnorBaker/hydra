@@ -8,7 +8,6 @@ public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraWorker.NamedAuthority.ManagedAdmission
 public import HydraNixExecution.LaunchDescriptor
-import all HydraNixExecution.NixExecutionBoundary.Retained
 
 /-!
 A Linux execution boundary for a prepared local Nix store. The worker hands an
@@ -197,6 +196,18 @@ public structure LedgerOperations (Ledger : Type) where
     Bool → IO ClaimObservation
   executorOptions : Ledger → Array String
 
+private def Transcript.retain (transcript : Transcript) (selected : NixSelection)
+    (directory : System.FilePath) (identity : Recovery.ExecutionIdentity) (protect : Bool) :
+    IO (Except IO.Error String × Option String) := do
+  match transcript.interpret selected with
+  | .error why => return (.error (IO.userError why), none)
+  | .ok bundle =>
+    if protect then
+      let some evidence := NativeResult.evidenceOf bundle
+        | throw (IO.userError "expected a single protected output")
+      OutputRoot.check directory identity evidence.outputName evidence.outputPath selected.target
+    return (.ok transcript.report, some (transcript.encode protect))
+
 /-- Entry point for the trusted detached executor. It verifies the exact
 durable claim before entering the separate local gate. The retry disposition
 is available only before admission. Ambiguous executor or manager failure
@@ -238,20 +249,10 @@ public def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
     let outLink ← nixStore.mapM fun _ => OutputRoot.reserve config.directory claim.identity
     let observed ← config.joinBuild handoff.identity installable (.ofDeclaration captured.observation.declaration) outLink manager
     if observed.exitCode != 0 then
-      let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
       return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),
-        some (toJson failure).compress)
-    let report := observed.report
-    match Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-        captured.json report with
-    | .error why => return (.error (IO.userError why), none)
-    | .ok bundle =>
-      if outLink.isSome then
-        let #[(name, path)] := bundle.outputs
-          | throw (IO.userError "expected a single protected output")
-        OutputRoot.check config.directory claim.identity name path selected.target
-      let transcript : Transcript := ⟨handoff.work, captured.json, report⟩
-      return (.ok report, some (transcript.encode outLink.isSome)))
+        some (handoff.work.failureRecord observed.exitCode))
+    let transcript : Transcript := ⟨⟨captured.json, observed.report⟩, handoff.work⟩
+    transcript.retain selected config.directory claim.identity outLink.isSome)
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
 
@@ -265,17 +266,10 @@ public def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
   let adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle :=
     boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
   let recoverResult := recoverJoined boundary resolve protectOutput
-  let recoverJoinedFailure := fun expected (handle : Control.DispatchHandle) => do
-    unless expected = adapter.identity handle do return false
-    discard boundary.ledger
-    let some encoded ← boundary.recoverResult handle | return false
-    let some (.joinedFailure failure) := decodeRetained encoded protectOutput | return false
-    let selected ← resolve handle.dispatch.descriptor
-    return supports selected && decide (failure.work = Work.ofSelection selected)
   return { adapter with
     pinLedger := ops.pin config.launches boundary
     recoverResult := some recoverResult
-    recoverJoinedFailure := some recoverJoinedFailure
+    recoverJoinedFailure := some (recoverFailure boundary resolve)
     execute := fun expected handle => do
       let selected ← resolve handle.dispatch.descriptor
       unless supports selected do

@@ -111,6 +111,8 @@ inductive SuccessorAction where
   | installSelection
   | install
   | installRetirement
+  | revokeLease (trigger : String) (operation : UInt64) (token : String)
+  | upgradeDrained
   | reserve (file : System.FilePath)
   | visit (file : System.FilePath)
   | autoRoute (token : String)
@@ -241,13 +243,15 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
             if obj.contains "managedSuccessorPolling" then
               .fail "managedSuccessorPolling has been removed; use managedSuccessorPolicy: { repair, autoSelect, autoSettle }"
             else match command with
-            | .successors _ => .ok #["managedSuccessor"]
-            | .install | .visit .scan | .visit .poll =>
+            | .successors .upgradeDrained | .successors (.revokeLease ..) | .install | .visit .scan | .visit .poll =>
               match obj.get? "managedSuccessorPolicy" with
-              | none => .ok #[]
+              | none => match command with
+                | .successors _ => .ok #["managedSuccessor"]
+                | _ => .ok #[]
               | some v =>
                 (Hydra.Config.Validate.ofExcept (fromJson? (α := SuccessorPolicy) v)).andThen fun _ =>
                   .ok #["managedSuccessorPolicy", "managedSuccessor"]
+            | .successors _ => .ok #["managedSuccessor"]
             | _ => .ok #[]
           extraCheck.andThen fun extra =>
             let schema : Hydra.Config.SchemaObj Unit :=

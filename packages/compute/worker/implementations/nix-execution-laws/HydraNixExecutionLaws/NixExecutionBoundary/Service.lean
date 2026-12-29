@@ -10,6 +10,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorkerLaws.RemoteExecution
 public import HydraFoundationProof.WP
 import all HydraNixExecution.NixExecutionBoundary.Core
+import all HydraNixExecution.NixExecutionBoundary.Retained
 import all HydraNixExecution.NixExecutionBoundary.Admitted
 import all HydraNixExecution.ExecutionAuthority
 import all HydraNixExecutionRecovery.Boundary
@@ -46,14 +47,7 @@ private theorem openExecution_ok {config : Configuration} {resolve : String → 
       adapter = { dir.managed (Output := Store.Realization.Bundle) fun _ =>
           throw (IO.userError "managed Nix requires a detached executor") with
         pinLedger := pin, recoverResult := some (recoverJoined dir resolve protect)
-        recoverJoinedFailure := some fun expected (handle : Handle UInt64 UInt64 String) => do
-          unless expected = (dir.managed (Output := Store.Realization.Bundle) fun _ =>
-            throw (IO.userError "managed Nix requires a detached executor")).identity handle do return false
-          discard dir.ledger
-          let some encoded ← dir.recoverResult handle | return false
-          let some (.joinedFailure failure) := decodeRetained encoded protect | return false
-          (fun selected => supports selected && decide (failure.work = Work.ofSelection selected)) <$>
-            resolve handle.dispatch.descriptor
+        recoverJoinedFailure := some (recoverFailure dir resolve)
         execute := exec } := by
   (apply Triple.of_ok opened; unfold openExecution openExecutionFor openExecutionWith; vcgen)
   subst_vars; exact ⟨_, _, _, _, ‹Boundary.reopen _ _ = _›, rfl⟩
@@ -356,7 +350,7 @@ private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : Exec
     handoff.origin = origin ∧ binding = handoff.handle ∧ dir.requireLedger origin b = .ok () c ∧
     ops.observe config.launches binding origin rooted e = .ok (.observed (some claim)) g ∧
     claim.identity = dir.identity binding ∧ DecisionTarget dir binding g path k ∧ entry dir binding path k ∧
-    let transcript : Transcript := ⟨handoff.work, derivation, report⟩
+    let transcript : Transcript := ⟨⟨derivation, report⟩, handoff.work⟩
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
 /-- Specialize the managed join to the configured recovery provider. -/
@@ -392,28 +386,12 @@ private theorem runRetaining_ok {Output : Type} {dir : Boundary} {binding : Disp
       writeRecord (path.withExtension "quiescence") (toJson (⟨2, dir.name, binding.admission, retained⟩ : JoinedRecord)).compress w = .ok () t := by
   (apply Triple.of_ok ok; unfold Boundary.runRetaining; vcgen) <;> simp_all
   subst_vars; exact ⟨_, _, ‹_›, _, ‹_›, _, _, ‹_›, _, EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩, ‹_›⟩
-private theorem interpret_ok {claim : Recovery.ManagedPermission}
-    {config : ExecutionConfig Ledger} {selected : ExecutionAuthority.NixSelection}
-    {handoff : Handoff Ledger} {capturedJson report : String} {outLink : Option System.FilePath}
-    {observed : CommandExit} {retained : Option String} {r s : World}
-    (ok : (match Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-        capturedJson observed.report with
-      | .error why => pure (Except.error (IO.userError why), none)
-      | .ok bundle => do
-        if outLink.isSome then
-          let #[(name, path)] := bundle.outputs | throw (IO.userError "expected a single protected output")
-          OutputRoot.check config.directory claim.identity name path selected.target
-        let transcript : Transcript := ⟨handoff.work, capturedJson, observed.report⟩
-        return (.ok observed.report, some (transcript.encode outLink.isSome)) :
-        IO (Except IO.Error String × Option String)) r = .ok (.ok report, retained) s) :
-    observed.report = report ∧ retained = some (Transcript.encode ⟨handoff.work, capturedJson, report⟩ outLink.isSome) := by
-  generalize Agent.interpretRealization _ _ _ _ _ _ = answer at ok
-  rcases answer with _ | ⟨_, _, _, _, ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩⟩ <;> try cases (EIO.pure_ok ok).1
-  all_goals
-    cases enabled : outLink.isSome <;> rw [enabled] at ok
-    · obtain ⟨hrep, hret⟩ := Prod.mk.inj (EIO.pure_ok ok).1; cases Except.ok.inj hrep; exact ⟨rfl, hret.symm⟩
-    · first | exact (EIO.throw_bind_ok_absurd ok).elim |
-        (obtain ⟨_, _, _, done⟩ := EIO.bind_ok ok; obtain ⟨hrep, hret⟩ := Prod.mk.inj (EIO.pure_ok done).1; cases Except.ok.inj hrep; exact ⟨rfl, hret.symm⟩)
+private theorem interpret_ok {transcript : Transcript} {selected directory identity protect report retained}
+    {r s : World}
+    (ok : transcript.retain selected directory identity protect r = .ok (.ok report, retained) s) :
+    transcript.report = report ∧ retained = some (transcript.encode protect) := by
+  apply Triple.of_ok ok; unfold Transcript.retain; vcgen <;>
+    simp_all only [Prod.mk.injEq, Except.ok.injEq, reduceCtorEq, false_and]
 
 private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     {request report : String} {s t : World} {ops : LedgerOperations Ledger} {manager : ProcessManager}
@@ -452,7 +430,7 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     rename_i zero
     have linkMode : outLink.isSome = nixStore.isSome := by
       first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl) | exact (EIO.pure_ok linkRead).1 ▸ rfl
-    obtain ⟨hrep, rfl⟩ := interpret_ok actionOk; subst hrep
+    obtain ⟨hrep, rfl⟩ := interpret_ok actionOk; subst report
     exact ⟨_, _, handoff.handle, _, _, outLink, observed, u, v'', _, _,
       boundary, reopened, eq_of_beq sameScope,
       ⟨json, handoff, _, _, path, _, _, _, k, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
@@ -538,37 +516,32 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
   refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, same, ?_⟩
   rw [← same]; exact ⟨issue.recorded, allowed, used⟩
 end
-/-- Canonical encoding for a resolved selection and supplied code. The binding
-comes from the protected lookup outside these bytes. -/
-public def failureRecord (selected : NixSelection) (code : Nat) : String :=
-  (toJson (⟨1, .ofSelection selected, code⟩ : JoinedFailure)).compress
-private theorem decoded_failure {encoded : String} {protectedOutput : Bool} {failure : JoinedFailure}
-    (decoded : decodeRetained encoded protectedOutput = some (.joinedFailure failure)) :
-    (toJson failure).compress = encoded ∧ failure.version = 1 ∧ failure.exitCode ≠ 0 ∧ failure.exitCode < UInt32.size := by
-  unfold decodeRetained at decoded
-  obtain ⟨_, _, rest⟩ := Option.bind_eq_some_iff.mp (by simpa [Option.bind_eq_bind] using decoded)
-  split at rest; case' h_1 => split at rest; case isTrue => cases rest
-  all_goals
-    obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest; split at branch; case isFalse => cases branch
-    rename_i accepted; cases branch; simpa [and_assoc] using accepted
+private theorem decoded_failure {encoded : String} {f : JoinedFailure} {work : Work}
+    (accepted : f.validate encoded = some work) :
+    (toJson f).compress = encoded ∧ f.work = work ∧ f.version = 1 ∧ f.exitCode ≠ 0 ∧ f.exitCode < UInt32.size := by
+  unfold JoinedFailure.validate at accepted
+  split at accepted; case isFalse => cases accepted
+  rename_i checks; obtain ⟨version, nonzero, size, canonical⟩ := checks
+  cases accepted; cases f; dsimp only at version; subst_vars
+  exact ⟨rfl, rfl, rfl, nonzero, size⟩
 /-- An affirmative failure callback comes from the exact protected binding
 and matches the work fields of the freshly resolved local selection. This
-identifies the read
-and its nonzero exit code without asserting truth of the stored record. -/
+identifies the read and its nonzero exit code without asserting truth of the stored record. -/
 private theorem joined_failure_of_open {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {adapter : Adapter} {a b s t : World} {id : ExecutionIdentity} {h : DispatchHandle} {recover}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (installed : adapter.recoverJoinedFailure = some recover) (ok : recover id h s = .ok true t) :
     ∃ dir u v w x selected code,
       Boundary.reopen config.directory u = .ok dir b ∧ id = dir.identity h ∧
-      dir.ledger s = .ok v w ∧ dir.recoverResult h w = .ok (some (failureRecord selected code)) x ∧
+      dir.ledger s = .ok v w ∧ dir.recoverResult h w = .ok (some ((Work.ofSelection selected).failureRecord code)) x ∧
       resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size := by
-  obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; cases installed; apply Triple.of_ok ok; vcgen
-  obtain ⟨_, _, nonzero, size⟩ := decoded_failure ‹decodeRetained _ protect = some (.joinedFailure _)›
-  simp_all only [Bool.and_eq_true, decide_eq_true_eq]
-  obtain ⟨localStore, matching⟩ := ‹supports _ = true ∧ _›
-  cases ‹JoinedFailure›; simp only at matching; subst_vars
-  exact ⟨dir, u, _, _, _, _, _, reopened, rfl, ‹_›, ‹_›, ‹_›, localStore, nonzero, size⟩
+  obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; cases installed
+  apply Triple.of_ok ok; unfold recoverFailure recoverChecked; vcgen <;> try contradiction
+  obtain ⟨canonical, rfl, version, nonzero, size⟩ := decoded_failure ‹JoinedFailure.validate _ _ = some _›
+  obtain ⟨_, checked⟩ := Option.isSome_iff_exists.mp ‹Option.isSome _ = true›
+  obtain ⟨_, matching, _⟩ := (Hydra.Protocol.WorkerControl.ColdResult.Request.checkTranscript_exact _ _ _ _).mp checked
+  cases ‹JoinedFailure›; dsimp only at matching version; subst_vars
+  exact ⟨dir, u, _, _, _, _, _, reopened, rfl, ‹_›, ‹_›, ‹_›, ‹_›, nonzero, size⟩
 end
 end Hydra.Agent.NixExecutionBoundary
 namespace Hydra.Agent.ExecutionAuthority.Worker
@@ -588,7 +561,7 @@ public theorem FailureReceipt.nix {config : Configuration} {resolve : String →
     ∃ dir u permission v origin w x selected code y receipt,
       Boundary.reopen config.directory u = .ok dir b ∧ journal.read h s = .ok (some permission) v ∧
       permission.identity = dir.identity h ∧ dir.ledger v = .ok origin w ∧
-      dir.recoverResult h w = .ok (some (failureRecord selected code)) x ∧
+      dir.recoverResult h w = .ok (some ((Work.ofSelection selected).failureRecord code)) x ∧
       resolve h.dispatch.descriptor x = .ok selected y ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size ∧
       worker.Guard h .failed receipt y t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted) := by
   obtain ⟨p, v, recover, y, receipt, read, identity, installed, positive, call, status⟩ := accepted

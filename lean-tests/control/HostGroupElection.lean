@@ -1,6 +1,7 @@
 import HydraCompletionApi.ResourceReservation.Json
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
+import HydraElasticitySchedulerPostgres.GroupFleet.Config
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
@@ -95,6 +96,33 @@ private def mkRouteServer (fleet : WarmPool.Postgres.Config) (claimant : UInt64)
   let authority : Agent.Grpc.RouteAuthority := ⟨pure (fleet.wireHistory, some fleet.scope), claimant⟩
   let server := Agent.Grpc.RouteCheck.registerInstance Grpc.Server.empty (some fleet.wireHistory) authority actor
   return server.handlerFor
+
+-- Exercise the scheduler's own shared-plan gate, not just the gateway.
+open Hydra.Controller.JobsetRunRegistry SchedulerPostgresHost.GroupFleet
+  NamedEvaluationMaterialization.Postgres in
+#guard Id.run do
+  let lane (name owner a b : String) : SharedLaneConfig :=
+    let hist (id : String) pin : ScheduledConfig.History :=
+      let t := Sql.Postgres.ServiceTarget.mk id "/services"
+      ⟨t,t,id ++ "-eval",id ++ "-build",id,"pool",#[⟨"cpu",1⟩],none,pin⟩
+    let rule : NamedEvaluationMaterialization.Rule := ⟨"hydra-journal-v1:" ++ String.ofList (List.replicate 64 'a'),
+      "lane-" ++ name, ["early"], "out", "local", "/nix/store", #[⟨"local", "worker-a", 81, 19, "ci", "local", #[⟨"cpu",1⟩]⟩]⟩
+    ⟨"demo", name, ⟨hist name (some ⟨owner, #[⟨a,1,10⟩,⟨b,11,20⟩]⟩), hist "managed" none, "wire", "scope",
+      ⟨"eval",3,4,#[⟨"cpu",1⟩]⟩, rule, some ⟨"shared", #[⟨"cpu",2⟩], none⟩⟩⟩
+  let valid (x y : SharedLaneConfig) := (validateSharedGroupCore {
+    groupedManaged := true
+    lanes := #[x,y]
+    routes := #[⟨19, "localhost", 5003, none⟩]
+    admissionBatch := 4
+    realizationBatch := 4 } 2).isOk
+  let x := lane "first" "A" "A" "B"
+  let y := lane "second" "B" "A" "B"
+  let crossed := lane "second" "B" "B" "A"
+  let drift := lane "second" "B" "C" "B"
+  let free (m : SharedLaneConfig) := {m with managedWarmQueue.evaluationGroupBudget := none}
+  let missing := {free y with managedWarmQueue.evaluator.invocationRange := none}
+  return valid x y && !valid x crossed && !valid x drift && valid (free x) (free y) &&
+    !valid (free x) (free crossed) && !valid (free x) (free drift) && !valid (free x) missing
 
 private def firstRealization : UInt64 := 9223372036854775808
 private def lastRealization : UInt64 := 9223372036854776808

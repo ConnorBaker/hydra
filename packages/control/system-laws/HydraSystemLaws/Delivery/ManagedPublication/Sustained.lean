@@ -83,8 +83,8 @@ variable {original target : JournalAuthority.Id} {ε : Type}
 
 /-- **Open**, external-fence schedule. Both production callers reach the same
 staged operation in a shared pool, with distinct leases. The losing lane
-write fails. The successful lane commit intervenes between the cancellation
-read and the managed token removal. Lose the winner's caller reply, restart
+write fails. The successful lane commit intervenes between the confirmed veto
+readback and the managed token removal. Lose the winner's caller reply, restart
 and recover the exact transfer without issuing a second grant. The peer
 tries to acquire a fresh unit immediately after the removal. -/
 public def ContestedTakeover (original : JournalAuthority.Id) (c : Roster.Group.Config)
@@ -99,7 +99,7 @@ public def ContestedTakeover (original : JournalAuthority.Id) (c : Roster.Group.
     trigger.token (.termination proof) (some NamedPlacement.encodeOffer) (some budget) (some svc)
   let origin := Handoff.Attribution c.link c.scope trigger.token c.placement noneHere replacement decode quiet
     (.termination proof)
-  let localRead : Sql.Postgres.Transaction := fun sql _ => loser.link.evaluator.writer sql true
+  let laneWriter := Sql.Transaction.toWrite loser.link.tx
   let e := winner.receipt.original.call
   lane.ledgerHistory = c.link.evaluator.config.pin.identity ∧ c.link.destination.writer = svc.transaction ∧ trigger.scope = c.scope ∧
   winner.intent.trigger = trigger ∧ winner.intent = loser.intent ∧ winner.receipt = loser.receipt ∧
@@ -117,8 +117,8 @@ public def ContestedTakeover (original : JournalAuthority.Id) (c : Roster.Group.
     Handoff.Lease winner (cut both) row ∧ Handoff.Lease loser (cut both) row ∧
     takeover (atEvent b) = .error err (atEvent cancelled) ∧ loser.Prepared ∧
     loser.link.tx loser.sql false loser.submitted = .error err (atEvent failed) ∧
-    readLocalGrantStatus localRead loser.q.hold.id (atEvent failed) = .ok "absent" (atEvent read) ∧
-    cancelTakeoverSwap svc.session localRead
+    fenceAbsent laneWriter loser.q.fromId loser.q.hold.id loser.q.token (atEvent failed) = .ok (some .absent) (atEvent read) ∧
+    cancelTakeoverSwap svc.session laneWriter
       loser.q.fromId loser.q.hold.id loser.q.token (atEvent failed) = .ok () (atEvent cancelled) ∧
     (∀ g ∈ (cut read).ledger, g.id ≠ winner.q.hold.id) ∧
     (∃ g ∈ (cut applied).ledger, g.held ∧ Billed winner.q.hold g) ∧

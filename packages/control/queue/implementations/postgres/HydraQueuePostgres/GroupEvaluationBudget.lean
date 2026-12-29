@@ -20,8 +20,8 @@ state into Lean, applying the verified pure transitions from
 `Hydra.Controller.GroupEvaluationBudget.State`, and writing parameterized
 `INSERT`/`UPDATE`/`DELETE` statements. The intended coverage
 condition is not implied by a read of the source evaluator
-ledger alone. A stale repair or still-committing transfer requires separate
-writer coordination. See `HydraQueuePostgresLaws.GroupEvaluationBudget`. -/
+ledger alone. Retire only on monotone evidence; fence a caller at the
+lane before relinquishing its managed lease. See `HydraQueuePostgresLaws.GroupEvaluationBudget`. -/
 
 namespace Hydra.Controller.GroupEvaluationBudget.Postgres
 
@@ -143,19 +143,22 @@ private def validateGrantInput (policy : Policy) (ledgerHistory : String) (deman
   return ({ policy with resourceLimits := limits.entries }, sorted)
 
 private def lockPoolRow (tx : ConnTx) : IO (Array (Option String)) := do
+  tx.execSql "SET LOCAL row_security = off"
   let some row ← tx.queryOneRow? s!"
     SELECT wire_history, scope, pool, resource_limits::text, max_per_lane::text
     FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE"
     | throw (IO.userError "missing group evaluation budget pool")
   return row
 
+private def poolPolicy (row : Array (Option String)) : IO Policy := do
+  return ⟨← parseRequiredCell row 2 "pool",
+    ← Hydra.Config.parseJsonIO (← parseRequiredCell row 3 "resource_limits"),
+    ← row[4]?.join.mapM (Hydra.Sql.parseNatIO "invalid max_per_lane")⟩
+
 private def lockPoolAndCheck (tx : ConnTx) (policy : Policy)
     (binding? : Option (String × String) := none) : IO Unit := do
   let row ← lockPoolRow tx
-  let dbPool ← parseRequiredCell row 2 "pool"
-  let dbLimits ← Hydra.Config.parseJsonIO (← parseRequiredCell row 3 "resource_limits")
-  let dbMaxLane ← row[4]?.join.mapM (Hydra.Sql.parseNatIO "invalid max_per_lane")
-  let dbPolicy : Policy := ⟨dbPool, dbLimits, dbMaxLane⟩
+  let dbPolicy ← poolPolicy row
   match binding? with
   | some (wireHistory, scope) =>
     let dbWire ← parseRequiredCell row 0 "wire_history"
@@ -222,21 +225,15 @@ private def loadGrant? (tx : ConnTx) (id : GrantId) : IO (Option HoldEntry) := d
     (grantKeyParams id)
   row.mapM decodeHoldRow
 
-private def upsertGrant (tx : ConnTx) (id : GrantId) (assignment : Nat) (claimant : UInt64)
-    (demand : Array Charge) (swappingFrom : Option UInt64) (stageTokens : Array String)
-    (onlyIfUnheld : Bool := false) : IO Unit := do
-  let cond := if onlyIfUnheld then s!"WHERE NOT {table}.group_evaluation_grants.held" else ""
+-- A retained inactive key is a tombstone, not a vacancy. A never-issued
+-- reservation, in contrast, can be deleted under a definitive fence.
+private def insertGrant (tx : ConnTx) (e : HoldEntry) : IO Unit := do
   tx.execParams s!"
     INSERT INTO {table}.group_evaluation_grants
       (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
-    VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5::bigint, $6::numeric, $7::jsonb, true, $8::numeric, $9)
-    ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
-      SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
-          demand = EXCLUDED.demand, held = true, swapping_from = EXCLUDED.swapping_from,
-          stage_tokens = EXCLUDED.stage_tokens
-      {cond}"
-    (grantKeyParams id ++ #[.text (toString assignment), .text (toString claimant),
-      .text (toJson demand).compress, optTextParam swappingFrom, .textArray stageTokens])
+    VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5::bigint, $6::numeric, $7::jsonb, true, $8::numeric, $9)"
+    (grantKeyParams e.id ++ #[.text (toString e.assignment), .text (toString e.claimant),
+      .text (toJson e.demand).compress, optTextParam e.swappingFrom, .textArray e.stageTokens])
 
 private def loadLockedState (tx : ConnTx) (policy : Policy) (targets : Array GrantId) :
     IO State := do
@@ -411,21 +408,46 @@ public def requireService (service? : Option Hydra.Sql.Postgres.Service) : IO Hy
   | some s => pure s
   | none => throw (IO.userError "group evaluation budget requires an interactive SQL session")
 
+private def saveTokens (tx : ConnTx) (id : GrantId) (tokens : Array String) : IO Unit :=
+  tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5 WHERE {grantKeyWhere}"
+    (grantKeyParams id ++ #[.textArray tokens])
+
 /-- Acquire a hold in the shared group budget via pure `State.acquire`.
 Returns `true` if granted or idempotently replayed; returns `false` if
-saturated (leaving DB untouched). Throws on unknown lane, mismatched pool
+saturated or definitively retired (leaving DB untouched). Throws on unknown lane, mismatched pool
 policy, or conflicting existing row. -/
-public def acquireHold (managedSession : Session) (policy : Policy) (id : GrantId)
-    (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Bool := do
+private def acquire (managedSession : Session) (policy : Policy) (id : GrantId)
+    (assignment : Nat) (claimant : UInt64) (demand : Array Charge) (lease : Option String) : IO Bool := do
   let (policy, demand) ← validateGrantInput policy id.ledgerHistory demand
   managedSession.withWrite fun tx => do
     let st ← loadLockedState tx policy #[id]
-    match st.acquire ⟨id, assignment, claimant, demand, true, none, #[]⟩ with
+    let entry : HoldEntry := ⟨id, assignment, claimant, demand, true, none, lease.toList.toArray⟩
+    match st.acquire entry with
     | .unknownLane => throw (IO.userError "unknown lane in group evaluation budget")
     | .conflicting => throw (IO.userError "conflicting group evaluation hold")
-    | .saturated => return false
-    | .granted _ true => return true
-    | .granted _ false => upsertGrant tx id assignment claimant demand none #[]; return true
+    | .saturated | .retired => return false
+    | .granted _ true =>
+      let some row := st.findGrant? id | throw (IO.userError "missing group evaluation hold")
+      -- A tokenless ordinary writer cannot participate in leased cancellation.
+      unless row.stageTokens.isEmpty == lease.isNone do
+        throw (IO.userError "incompatible group evaluation lease")
+      if let some token := lease then
+        let tokens := addStageToken row.stageTokens token
+        if tokens != row.stageTokens then saveTokens tx id tokens
+      return true
+    | .granted _ false => insertGrant tx entry; return true
+
+/-- Ordinary admission, with replay but no permission to revive a tombstone. -/
+public def acquireHold (session : Session) (policy : Policy) (id : GrantId)
+    (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Bool :=
+  acquire session policy id assignment claimant demand none
+
+/-- A separately funded successor may coexist with the predecessor. Its
+caller lease protects an unconfirmed submission but gives no discount. -/
+public def acquireSuccessor (session : Session) (policy : Policy) (id : GrantId)
+    (claimant : UInt64) (demand : Array Charge) (token : String) : IO Bool := do
+  checkStageToken token
+  acquire session policy id 1 claimant demand (some token)
 
 /-- Stage an atomic takeover swap replacing held `predId` with `succId` on the
 same `(ledgerHistory, request, generation)` via pure `State.beginSwap`,
@@ -447,232 +469,378 @@ public def beginTakeoverSwap (managedSession : Session) (policy : Policy)
     | .staged next true =>
       let prevTokens := (st.findGrant? succId).map (·.stageTokens) |>.getD #[]
       let nextTokens := (next.findGrant? succId).map (·.stageTokens) |>.getD #[]
-      if nextTokens != prevTokens then
-        tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5 WHERE {grantKeyWhere}"
-          (grantKeyParams succId ++ #[.textArray nextTokens])
+      if nextTokens != prevTokens then saveTokens tx succId nextTokens
       return true
-    | .staged _ false => upsertGrant tx succId assignment claimant demand (some predId.operation) #[stageToken]; return true
+    | .staged _ false => insertGrant tx entry; return true
 
 private def releaseGrantSql : String :=
   s!"UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantKeyWhere}"
 
-private def clearStageTokens (tx : ConnTx) (succId : GrantId) : IO Unit :=
-  tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr}
-    WHERE {grantKeyWhere} AND cardinality(stage_tokens) > 0" (grantKeyParams succId)
+private def finalizeSql : String :=
+  s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere} AND swapping_from = $5::numeric AND held"
 
-private def finalizeSwapRows (tx : ConnTx) (predId succId : GrantId) : IO Unit := do
-  tx.execParams releaseGrantSql (grantKeyParams predId)
-  tx.execParams s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
-    WHERE {grantKeyWhere} AND swapping_from = $5::numeric" (grantKeyParams succId ++ #[.text (toString predId.operation)])
+private def finalize (tx : ConnTx) (id : GrantId) (pred : UInt64) : IO Unit :=
+  tx.execParams finalizeSql (grantKeyParams id ++ #[.text (toString pred)])
 
-private def tryFinishSwap (tx : ConnTx) (predId succId : GrantId) (succ : HoldEntry) (predHeld : Bool) : IO Bool := do
-  if succ.held && succ.swappingFrom.isNone && !predHeld then
-    if !succ.stageTokens.isEmpty then clearStageTokens tx succId
-    return true
-  if succ.held && succ.swappingFrom == some predId.operation then
-    finalizeSwapRows tx predId succId
-    return true
-  return false
+private def checkBinding (row expected : HoldEntry) : IO Unit := do
+  unless row.id == expected.id && row.assignment == expected.assignment &&
+      row.claimant == expected.claimant && row.demand == expected.demand do
+    throw (IO.userError "conflicting group evaluation takeover swap")
 
-/-- Finalize a staged takeover swap after the source ledger confirms `predId`
-is released and `succId` is held: marks `predId` unheld and clears
-`swapping_from` and `stage_tokens`. Idempotent on replay. -/
-public def completeTakeoverSwap (managedSession : Session) (predId succId : GrantId) : IO Unit := do
-  checkSwapPair predId succId
-  managedSession.withWrite fun tx => do
-    discard <| lockPoolRow tx
-    let predHeld := (← loadGrant? tx predId).any (·.held)
-    if let some succ ← loadGrant? tx succId then
-      if ← tryFinishSwap tx predId succId succ predHeld then return
+-- Upgrade recovery only. A successor missing altogether (not a tombstone)
+-- needs a released local primary still billed on managed. A concurrent
+-- stage for another operation must not lose its paired primary here.
+private def restore (tx : ConnTx) (policy : Policy) (predId : GrantId) (e : HoldEntry) : IO Unit := do
+  let some pred ← loadGrant? tx predId | throw (IO.userError "missing takeover predecessor")
+  unless pred.held && pred.assignment == 0 && pred.swappingFrom.isNone && e.assignment == 1 &&
+      pred.claimant == e.claimant && (← tx.queryOneRow? s!"SELECT 1 FROM {table}.group_evaluation_grants
+        WHERE ledger_history = $1 AND request_id = $2::numeric AND generation = $3::numeric
+          AND swapping_from = $4::numeric AND held" (grantKeyParams predId)).isNone do
+    throw (IO.userError "incompatible group evaluation takeover predecessor")
+  discard <| validateGrantInput policy e.id.ledgerHistory e.demand
+  insertGrant tx e
+
+-- Check the post-image *inside* the transaction, including all lanes and
+-- the per-lane cap. A failed check rolls back the entire repair batch.
+private def checkCapacity (tx : ConnTx) (policy : Policy) : IO Unit := do
+  let grants ← loadHeldAndTarget tx #[]
+  unless (State.mk policy #[] grants).fitsPolicy do throw (IO.userError "hydra_group_budget_saturated")
+
+/-- Billing is not revived if settlement beat the caller's confirmation. -/
+public inductive Finalization where
+  | active
+  | retired
+  deriving BEq
+
+/-- After the exact lane exchange, finish the staged pair or replay its
+finalization. Only a checked tuple can restore a missing legacy successor. -/
+private def finish (session : Session) (pred id : GrantId) (expected : Option (Policy × HoldEntry)) : IO Finalization := do
+  checkSwapPair pred id
+  session.withWrite fun tx => do
+    let policy ← poolPolicy (← lockPoolRow tx)
+    if let some (p, _) := expected then
+      unless policy.equiv p do throw (IO.userError "group evaluation budget policy mismatch")
+    if let some row ← loadGrant? tx id then
+      if let some (_, e) := expected then checkBinding row e
+      if row.held && row.swappingFrom == some pred.operation then
+        tx.execParams releaseGrantSql (grantKeyParams pred)
+        finalize tx id pred.operation
+        return .active
+      if row.swappingFrom.isNone && row.stageTokens.isEmpty then
+        let previous ← loadGrant? tx pred
+        if previous.any (fun p => !p.held && p.assignment == 0) && row.assignment == 1 then
+          if row.held then return .active
+          if expected.isSome then return .retired
+    else if let some (_, e) := expected then
+      restore tx policy pred e
+      tx.execParams releaseGrantSql (grantKeyParams pred)
+      checkCapacity tx policy
+      return .active
     throw (IO.userError "missing staged group evaluation takeover swap")
 
-/-- Finalize a takeover swap after the source ledger confirms `predId` is
-released and `succId` is held. Checks `(assignment, claimant, demand)` on any
-existing held `succId` row, clears `stage_tokens`, and restores `succId` if
-cancelled earlier while `predId` is still held. -/
+/-- Caller has verified the exact committed pair on the source ledger. -/
+public def completeTakeoverSwap (managedSession : Session) (predId succId : GrantId) : IO Unit :=
+  discard <| finish managedSession predId succId none
+
+/-- As above, also check the canonical billing tuple on every replay. -/
 public def completeTakeoverSwapWith (managedSession : Session) (policy : Policy)
     (predId succId : GrantId) (assignment : Nat) (claimant : UInt64)
-    (demand : Array Charge) : IO Unit := do
-  checkSwapPair predId succId
+    (demand : Array Charge) : IO Finalization := do
   let (policy, demand) ← validateGrantInput policy succId.ledgerHistory demand
-  managedSession.withWrite fun tx => do
-    let st ← loadLockedState tx policy #[predId, succId]
-    let predHeld := st.grants.any (fun e => e.id == predId && e.held)
-    if let some succ := st.findGrant? succId then
-      if succ.held then
-        if succ.assignment == assignment && succ.claimant == claimant && succ.demand == demand then
-          if ← tryFinishSwap tx predId succId succ predHeld then return
-        throw (IO.userError "conflicting group evaluation takeover swap")
-    if predHeld then
-      let swapped := upsertEntry (st.release predId).grants ⟨succId, assignment, claimant, demand, true, none, #[]⟩
-      unless ({ st with grants := swapped } : State).fitsPolicy do
-        throw (IO.userError "hydra_group_budget_saturated")
-      tx.execParams releaseGrantSql (grantKeyParams predId)
-      upsertGrant tx succId assignment claimant demand none #[] (onlyIfUnheld := true)
-      return
-    throw (IO.userError "missing staged group evaluation takeover swap")
+  finish managedSession predId succId (some (policy, ⟨succId, assignment, claimant, demand, true, none, #[]⟩))
 
-private def readLocalGrantStatus (ledgerReadTx : Tx) (id : GrantId) : IO String := do
-  ledgerReadTx s!"
-    SELECT COALESCE((
-      SELECT CASE WHEN held THEN 'held' ELSE 'released' END FROM {table}.slot_grants
-      WHERE request_id = {id.request} AND generation = {id.generation} AND operation = {id.operation}
-    ), 'absent')" true
+/-- Lane-local, immutable vetoes. Install while upgrading the protected
+successor schema, before enabling any pooled takeovers. Drain old writers first. -/
+public def installVetoes : String :=
+  withSchemaLockSql s!"{table}.takeover_vetoes" s!"
+    CREATE TABLE IF NOT EXISTS {table}.takeover_vetoes (
+      request_id numeric(20,0), generation numeric(20,0), predecessor numeric(20,0), successor numeric(20,0),
+      token bytea, PRIMARY KEY (request_id, generation, predecessor, successor, token));
+    {immutableTableTriggerSql table "retain_veto" "retain_veto" "takeover_vetoes" "immutable takeover veto" (ifMissing := true)}"
 
-/-- Cancel this caller's `stageToken` lease on a staged takeover swap after
-checking `ledgerReadTx` first via pure `State.cancelSwap`. -/
-public def cancelTakeoverSwap (managedSession : Session) (ledgerReadTx : Tx)
-    (predId succId : GrantId) (stageToken : String) : IO Unit := do
-  checkStageToken stageToken
-  let succStatus ← readLocalGrantStatus ledgerReadTx succId
-  if succStatus == "held" then
-    if (← readLocalGrantStatus ledgerReadTx predId) != "held" then
-      completeTakeoverSwap managedSession predId succId
-    return
+private def veto (request generation pred succ : UInt64) (token : String) : String :=
+  s!"({request}, {generation}, {pred}, {succ}, {Hydra.Sql.Postgres.sqlUtf8Bytes token})"
+
+/-- This statement must run *after* the resource pool lock was acquired,
+under READ COMMITTED, in the transaction that performs the exchange. -/
+public def permitSwap (key : Key) (pred succ : UInt64) (token : String) : String :=
+  s!"SET LOCAL row_security = off;
+    DO $permit$ BEGIN
+      IF current_setting('transaction_isolation') <> 'read committed' OR EXISTS (
+        SELECT FROM {table}.takeover_vetoes WHERE (request_id, generation, predecessor, successor, token) = {veto key.request key.generation pred succ token})
+      THEN RAISE EXCEPTION 'revoked or unconfirmed takeover permission'; END IF;
+    END $permit$;"
+
+private def laneGuard (history : String) : String :=
+  s!"SET LOCAL row_security = off;
+    DO $lane$ BEGIN
+      IF pg_is_in_recovery() OR NOT EXISTS (SELECT FROM {table}.pool WHERE singleton
+          AND encode(uuid_send(lineage),'hex') = {sqlUtf8Text history})
+      THEN RAISE EXCEPTION 'wrong evaluation budget ledger'; END IF;
+    END $lane$;"
+
+private def revokeSql (pred succ : GrantId) (token : String) : String :=
+  let entry := veto succ.request succ.generation pred.operation succ.operation token
+  s!"{laneGuard succ.ledgerHistory}
+    DO $fence$ BEGIN
+      PERFORM FROM {table}.pool WHERE singleton FOR UPDATE NOWAIT;
+      IF NOT FOUND THEN RAISE EXCEPTION 'missing resource pool'; END IF;
+    END $fence$;
+    DO $pred$ BEGIN
+      IF NOT EXISTS (SELECT FROM {table}.recoverable_grants WHERE request_id = {pred.request}
+          AND generation = {pred.generation} AND operation = {pred.operation} AND assignment = 0)
+      THEN RAISE EXCEPTION 'wrong successor lease predecessor'; END IF;
+    END $pred$;
+    INSERT INTO {table}.takeover_vetoes VALUES {entry} ON CONFLICT DO NOTHING;
+    SELECT 'fenced'"
+
+private def observeVetoSql (pred succ : GrantId) (token : String) : String :=
+  let entry := veto succ.request succ.generation pred.operation succ.operation token
+  s!"{laneGuard succ.ledgerHistory}
+    SELECT CASE WHEN EXISTS (SELECT FROM {table}.slot_grants
+      WHERE request_id = {succ.request} AND generation = {succ.generation} AND operation = {succ.operation})
+      THEN 'recorded' ELSE 'absent' END FROM {table}.takeover_vetoes WHERE (request_id, generation, predecessor, successor, token) = {entry}"
+
+-- Private capability: the removal continuation receives the *same* writer,
+-- pair and token that it observed. It is not a proof of database fidelity.
+private inductive Vetoed (writer : Hydra.Sql.WriteTx) (pred succ : GrantId) (token : String) where
+  | absent
+
+-- A failed submission may be waiting for the lock, holding it, or already
+-- committed. Never nest the two databases' locks. NOWAIT leaves the lease
+-- intact on contention. Check the committed veto in a *new* transaction;
+-- seeing an INSERT result alone cannot distinguish rollback or lost COMMIT.
+private def fenceAbsent (ledger : Hydra.Sql.WriteTx) (pred succ : GrantId) (token : String) :
+    IO (Option (Vetoed ledger pred succ token)) := do
+  checkSwapPair pred succ
+  checkStageToken token
+  let reply ← ledger.exec (revokeSql pred succ token)
+  unless reply == "fenced" do throw (IO.userError "unconfirmed takeover veto")
+  match ← ledger.query (observeVetoSql pred succ token) with
+  | "absent" => return some .absent
+  | "recorded" => return none
+  | _ => throw (IO.userError "missing takeover veto")
+
+private def relinquish (managedSession : Session) {ledger : Hydra.Sql.WriteTx} {predId succId : GrantId}
+    {stageToken : String} (_ : Vetoed ledger predId succId stageToken) : IO Unit :=
   managedSession.withWrite fun tx => do
     discard <| lockPoolRow tx
     let some succ ← loadGrant? tx succId | return
-    unless succ.swappingFrom == some predId.operation do return
-    let next := (⟨⟨"", #[], none⟩, #[], #[succ]⟩ : State).cancelSwap succId stageToken
-    let some updated := next.findGrant? succId | return
-    if updated.held then
-      tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5
-        WHERE {grantKeyWhere} AND swapping_from = $6::numeric"
-        (grantKeyParams succId ++ #[.textArray updated.stageTokens, .text (toString predId.operation)])
-    else if succStatus == "absent" then
-      tx.execParams s!"DELETE FROM {table}.group_evaluation_grants
-        WHERE {grantKeyWhere} AND swapping_from = $5::numeric"
-        (grantKeyParams succId ++ #[.text (toString predId.operation)])
+    unless succ.held && succ.assignment == 1 && succ.predId?.all (· == predId) &&
+        succ.stageTokens.contains stageToken do return
+    let remaining := succ.stageTokens.filter (· != stageToken)
+    if !remaining.isEmpty then saveTokens tx succId remaining
     else
-      tx.execParams s!"{releaseGrantSql} AND swapping_from = $5::numeric"
-        (grantKeyParams succId ++ #[.text (toString predId.operation)])
+      tx.execParams s!"DELETE FROM {table}.group_evaluation_grants WHERE {grantKeyWhere}" (grantKeyParams succId)
 
-private structure HeldRow extends key : Key where
+/-- Revoke this caller before cancelling its lease. A recorded grant is
+never negative evidence: leave finalization to the checked lane reconciliation. -/
+public def cancelTakeoverSwap (managedSession : Session) (ledger : Hydra.Sql.WriteTx)
+    (predId succId : GrantId) (stageToken : String) : IO Unit := do
+  if let some ok ← fenceAbsent ledger predId succId stageToken then
+    relinquish managedSession ok
+
+private structure LocalCheck extends key : Key where
   operation : UInt64
   swappingFrom : Option UInt64
-
-private structure LocalCheck extends HeldRow where
   slotStatus : String
   reqState : String
-  predHeld : Bool
+  predReleased : Bool
+  primaryReleased : Bool
   deriving FromJson
-
--- Same operation key as the ledger's grant record. Neither assignment nor
--- cardinality witnesses coverage (a predecessor and successor may coexist).
-private def missingLocal (heldRows : Array HeldRow) (localHeld : Array Agent.Control.DispatchHandle) : Bool :=
-  if localHeld.isEmpty then false else
-    let held := heldRows.lookupByKey (fun h => (h.key, h.operation)) localHeld.size
-    localHeld.any fun lr => (held.get (lr.key, lr.operation)).isNone
-
-private theorem missingLocal_eq (heldRows : Array HeldRow) (localHeld : Array Agent.Control.DispatchHandle) :
-    missingLocal heldRows localHeld = localHeld.any fun lr =>
-      !heldRows.any fun h => h.request == lr.request && h.generation == lr.generation && h.operation == lr.operation := by
-  have eq (k l : Key) (o p : UInt64) : ((k, o) == (l, p)) =
-      (k.request == l.request && k.generation == l.generation && o == p) := by
-    cases k; cases l; apply Bool.eq_iff_iff.mpr; simp
-  unfold missingLocal
-  split
-  · rename_i h; simp [Array.isEmpty_iff.mp h]
-  · simp only [Array.lookupByKey_eq, ← Option.not_isSome, Array.isSome_find?, eq]
 
 private structure LedgerSnapshot where
   localHeld : Array Agent.Control.DispatchHandle
   checks : Array LocalCheck
   deriving FromJson
 
-/-- Reconcile every `held = true` row for `ledgerHistory` against a single
-consistent PostgreSQL snapshot read from `ledgerReadTx`. Upserts missing or
-unheld locally-held rows (`WHERE NOT held`), finalizes swaps whose predecessor
-is released locally, and releases rows confirmed unheld locally. -/
-public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerHistory : String)
-    (releaseIfAbsent : Bool := false) : IO Nat := do
+private inductive RepairScope where
+  | lane (history : String)
+  | request (history : String) (key : Key)
+  | grant (id : GrantId)
+
+-- Both snapshots use the same request and generation. A point release
+-- gets its ledger and key from the target itself, never a second argument.
+private def repair (managedSession : Session) (ledgerReadTx : Tx) (scope : RepairScope)
+    (releaseIfAbsent : Bool) : IO Nat := do
+  let (ledgerHistory, request, only) : String × Option Key × Option GrantId := match scope with
+    | .lane history => (history, none, none)
+    | .request history key => (history, some key, none)
+    | .grant id => (id.ledgerHistory, some ⟨id.request, id.generation⟩, some id)
+  let scopeSql := request.elim "" fun k => s!" AND request_id = {k.request} AND generation = {k.generation}"
   let heldRows ← managedSession.withRead fun tx => do
-    let rows ← tx.queryCells s!"
-      SELECT request_id::text, generation::text, operation::text, swapping_from::text
-      FROM {table}.group_evaluation_grants
-      WHERE ledger_history = $1 AND held" #[.text ledgerHistory]
-    rows.mapM fun r => return ({
-      request := ← parseUInt64Cell r 0 "request_id"
-      generation := ← parseUInt64Cell r 1 "generation"
-      operation := ← parseUInt64Cell r 2 "operation"
-      swappingFrom := ← parseOptUInt64Cell r 3 "swapping_from" } : HeldRow)
+    tx.execSql "SET LOCAL row_security = off"
+    let rows ← tx.queryCells s!"SELECT {grantSelectCols} FROM {table}.group_evaluation_grants
+      WHERE ledger_history = $1 AND held{scopeSql}" #[.text ledgerHistory]
+    rows.mapM decodeHoldRow
   let checksExpr :=
     if heldRows.isEmpty then "'[]'::json"
     else
       let valuesSql := String.intercalate "," (heldRows.toList.map fun h =>
-        s!"({h.request}::numeric, {h.generation}::numeric, {h.operation}::numeric, {sqlOpt h.swappingFrom}::numeric)")
+        s!"({h.id.request}::numeric, {h.id.generation}::numeric, {h.id.operation}::numeric, {sqlOpt h.swappingFrom}::numeric)")
       s!"COALESCE((SELECT json_agg(json_build_object(
         'request', h.request_id::text, 'generation', h.generation::text,
         'operation', h.operation::text, 'swappingFrom', h.swapping_from::text,
         'slotStatus', CASE WHEN sg.request_id IS NULL THEN 'absent' WHEN sg.held THEN 'held' ELSE 'released' END,
         'reqState', COALESCE(rr.state, 'absent'),
-        'predHeld', COALESCE((SELECT psg.held FROM {table}.slot_grants psg
-          WHERE psg.request_id = h.request_id AND psg.generation = h.generation AND psg.operation = h.swapping_from), false)))
+        'predReleased', EXISTS (SELECT FROM {table}.slot_grants psg
+          WHERE psg.request_id = h.request_id AND psg.generation = h.generation AND psg.operation = h.swapping_from AND NOT psg.held),
+        'primaryReleased', COALESCE(NOT sg.held AND rg.assignment = 0, false)))
         FROM (VALUES {valuesSql}) AS h(request_id, generation, operation, swapping_from)
         LEFT JOIN {table}.slot_grants sg ON sg.request_id = h.request_id AND sg.generation = h.generation AND sg.operation = h.operation
+        LEFT JOIN {table}.recoverable_grants rg ON rg.request_id = sg.request_id AND rg.generation = sg.generation AND rg.operation = sg.operation
         LEFT JOIN {table}.recoverable_requests rr ON rr.request_id = h.request_id AND rr.generation = h.generation), '[]'::json)"
-  let rawSnap ← ledgerReadTx s!"
+  let rawSnap ← ledgerReadTx s!"{laneGuard ledgerHistory}
     SELECT json_build_object(
       'localHeld', COALESCE((SELECT json_agg(json_build_object(
         'request', sg.request_id::text, 'generation', sg.generation::text,
         'operation', sg.operation::text, 'assignment', rg.assignment,
         'claimant', rg.claimant::text, 'descriptor', convert_from(rg.descriptor, 'UTF8')))
         FROM {table}.slot_grants sg JOIN {table}.recoverable_grants rg USING (request_id, generation, operation)
-        WHERE sg.held), '[]'::json),
+        WHERE sg.held{scopeSql}), '[]'::json),
       'checks', {checksExpr})::text" true
   let snap : LedgerSnapshot ← Hydra.Config.parseJsonIO rawSnap
   if heldRows.isEmpty && snap.localHeld.isEmpty then return 0
-  let mut toRelease : Array GrantId := #[]
-  let mut toFinalize : Array (GrantId × UInt64) := #[]
+  if let some target := only then
+    let some here := snap.checks.find? (·.operation == target.operation) | return 0
+    if here.slotStatus == "held" || (here.slotStatus == "absent" && !releaseIfAbsent) then return 0
+  let mut retire := #[]
+  let mut abandon := #[]
+  let mut complete := #[]
+  let mut releasedPrimaries : Std.HashMap Key GrantId := ∅
   for c in snap.checks do
     let id : GrantId := ⟨ledgerHistory, c.request, c.generation, c.operation⟩
-    let isTerminal := c.reqState == "succeeded" || c.reqState == "failed" || c.reqState == "cancelled"
-    if c.slotStatus == "released" || (isTerminal && c.slotStatus != "held") ||
-        (releaseIfAbsent && c.slotStatus == "absent" && c.swappingFrom.isNone) then
-      toRelease := toRelease.push id
-    else if let some predOp := c.swappingFrom then
-      if c.slotStatus == "held" && !c.predHeld then
-        toFinalize := toFinalize.push (id, predOp)
-  if toRelease.isEmpty && toFinalize.isEmpty && !missingLocal heldRows snap.localHeld then return 0
-  let decodedLocal ← snap.localHeld.mapM fun lr => do
-    -- Binding.decode already checks, orders and retains the canonical demand.
-    let binding ← IO.ofExcept (ResourceReservation.Binding.decode lr.descriptor)
-    return (lr, binding.demand)
+    let terminal := c.reqState == "succeeded" || c.reqState == "failed" || c.reqState == "cancelled"
+    if only.any (fun target => target != id && c.swappingFrom != some target.operation) then continue
+    if c.primaryReleased then releasedPrimaries := releasedPrimaries.insert c.key id
+    if c.slotStatus == "released" || (terminal && c.slotStatus == "absent") then
+      -- A completed and already released pair is finalized before retiring
+      -- the successor. A never-committed, terminal stage is a separate drop.
+      if let some pred := c.swappingFrom then
+        if c.predReleased && c.slotStatus == "released" then
+          complete := complete.push (id, pred)
+          if only.any (· == id) then retire := retire.push {id with operation := pred}
+      retire := retire.push id
+    else if c.slotStatus == "absent" && releaseIfAbsent && c.swappingFrom.isNone && only.all (· == id) then
+      abandon := abandon.push id
+    else if let some pred := c.swappingFrom then
+      if c.slotStatus == "held" then
+        unless c.predReleased do throw (IO.userError "unconfirmed takeover predecessor release")
+        complete := complete.push (id, pred)
+  -- Match the complete billing tuple, not merely a key. The prepared index
+  -- preserves first-match search by `Array.lookupByKey_eq`.
+  let billed := heldRows.lookupByKey HoldEntry.id snap.localHeld.size
+  let mut missing := #[]
+  let mut recorded := #[]
+  for lr in snap.localHeld do
+    let demand := (← IO.ofExcept (ResourceReservation.Binding.decode lr.descriptor)).demand
+    let id : GrantId := ⟨ledgerHistory, lr.request, lr.generation, lr.operation⟩
+    let expected : HoldEntry := ⟨id, lr.assignment, lr.claimant, demand, true, none, #[]⟩
+    match billed.get id with
+    | some row =>
+      checkBinding row expected
+      if row.swappingFrom.isNone && !row.stageTokens.isEmpty then recorded := recorded.push id
+    | none => missing := missing.push (expected, releasedPrimaries[lr.key]?)
+  if retire.isEmpty && abandon.isEmpty && complete.isEmpty && missing.isEmpty && recorded.isEmpty then return 0
   managedSession.withWrite fun tx => do
-    discard <| lockPoolRow tx
-    for (lr, d) in decodedLocal do
-      upsertGrant tx ⟨ledgerHistory, lr.request, lr.generation, lr.operation⟩
-        lr.assignment lr.claimant d none #[] (onlyIfUnheld := true)
-    for (id, p) in toFinalize do
-      tx.execParams s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE {grantKeyWhere} AND swapping_from = $5::numeric AND held"
-        (grantKeyParams id ++ #[.text (toString p)])
-    let mut released : Nat := 0
-    for id in toRelease do
+    let policy ← poolPolicy (← lockPoolRow tx)
+    let mut restored := false
+    for (e, primary) in missing do
+      if let some row ← loadGrant? tx e.id then
+        checkBinding row e
+        unless row.held do throw (IO.userError "retired group evaluation hold")
+      else
+        let some pred := primary | throw (IO.userError "uncovered group evaluation hold")
+        restore tx policy pred e
+        restored := true
+    for (id, pred) in complete do finalize tx id pred
+    for id in recorded do
+      tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr}
+        WHERE {grantKeyWhere} AND held AND swapping_from IS NULL AND cardinality(stage_tokens) > 0" (grantKeyParams id)
+    let mut released := 0
+    for id in retire do
       let rows ← tx.queryCells s!"{releaseGrantSql} AND held RETURNING 1" (grantKeyParams id)
       released := released + rows.size
+    for id in abandon do
+      let rows ← tx.queryCells s!"DELETE FROM {table}.group_evaluation_grants WHERE {grantKeyWhere}
+        AND held AND swapping_from IS NULL AND cardinality(stage_tokens) = 0 RETURNING 1" (grantKeyParams id)
+      released := released + rows.size
+    if restored then checkCapacity tx policy
     return released
 
-/-- Release a single group hold only after querying `ledgerReadTx` first to
-confirm it is NOT held locally. A still-possible grant requires independent fencing.
-If another operation on `(id.request, id.generation)` is locally held,
-delegates to `reconcileLane`. That snapshot must still justify the later write. -/
+/-- Check the lane in one local snapshot. Only immutable retirements, exact
+finalizations and checked missing legacy successors may alter normal billing.
+`releaseIfAbsent` additionally requires quiescence of all ordinary writers. -/
+public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerHistory : String)
+    (releaseIfAbsent : Bool := false) : IO Nat :=
+  repair managedSession ledgerReadTx (.lane ledgerHistory) releaseIfAbsent
+
+/-- Check the original and successor assignments of one request after
+operator revocation. Do not sweep other generations or infer failure from absence. -/
+public def reconcileRequest (session : Session) (ledger : Tx) (history : String) (key : Key) : IO Unit :=
+  discard <| repair session ledger (.request history key) false
+
+/-- Also reconcile any peer whose billing depends on this release. An absent
+ordinary reservation requires independent quiescence of this particular key. -/
 public def releaseHold (managedSession : Session) (ledgerReadTx : Tx) (id : GrantId)
-    (releaseIfAbsent : Bool := false) : IO Unit := do
-  let status ← readLocalGrantStatus ledgerReadTx id
-  match status with
-  | "held" => return
-  | "absent" => if !releaseIfAbsent then return
-  | "released" => pure ()
-  | other => throw (IO.userError s!"unexpected local grant status: {other}")
-  let peerHeld ← ledgerReadTx s!"SELECT EXISTS (SELECT 1 FROM {table}.slot_grants
-      WHERE request_id = {id.request} AND generation = {id.generation} AND operation <> {id.operation} AND held)" true
-  if ← Hydra.Sql.parseBoolIO "t" "f" s!"unexpected peer local grant status: {peerHeld}" peerHeld then
-    discard <| reconcileLane managedSession ledgerReadTx id.ledgerHistory
-    return
-  managedSession.withWrite fun tx => do
-    discard <| lockPoolRow tx
-    tx.execParams s!"{releaseGrantSql} AND held" (grantKeyParams id)
+    (releaseIfAbsent : Bool := false) : IO Unit :=
+  discard <| repair managedSession ledgerReadTx (.grant id) releaseIfAbsent
+
+/-- Upgrade *offline*, only after draining every old coordinator and ledger
+writer. Older quiescent cleanup left inactive rows for absent operations.
+Classify in bounded keyset pages: never erase a comparison, a terminal
+absence, or an unobserved lane. Resume is idempotent after any page. -/
+public def upgradeDrained (session : Session) (ledger : Tx) (policy : Policy) (history : String) : IO Nat := do
+  let guard := laneGuard history
+  Hydra.Sql.checkReply ledger s!"{guard} {installVetoes} SELECT 'installed'" "installed" "unconfirmed veto installation"
+  let ready ← ledger s!"{guard} SELECT EXISTS (SELECT FROM pg_catalog.pg_trigger
+    WHERE tgrelid = '{table}.takeover_vetoes'::regclass AND tgname = 'retain_veto'
+      AND tgenabled IN ('O','A') AND NOT tgisinternal)" true
+  unless ready == "t" do throw (IO.userError "missing or disabled takeover veto guard")
+  session.withWrite fun tx => do
+    lockPoolAndCheck tx policy
+    ensureStageTokensColumn tx
+  let mut anchor := ""
+  let mut deleted := 0
+  repeat
+    let rows ← session.withRead fun tx => do
+      tx.execSql "SET LOCAL row_security = off"
+      tx.queryCells s!"SELECT request_id, generation, operation FROM {table}.group_evaluation_grants
+        WHERE ledger_history = $1 {anchor} ORDER BY request_id, generation, operation LIMIT 128" #[.text history]
+    if rows.isEmpty then break
+    let values ← rows.mapM fun r => do
+      let k ← parseUInt64Cell r 0 "request"
+      let g ← parseUInt64Cell r 1 "generation"
+      let o ← parseUInt64Cell r 2 "operation"
+      return s!"({k}::numeric,{g}::numeric,{o}::numeric)"
+    let some last := values.back? | throw (IO.userError "missing budget upgrade key")
+    anchor := s!"AND (request_id,generation,operation) > {last}"
+    let raw ← ledger s!"{laneGuard history}
+      SELECT COALESCE(json_agg(json_build_array(k::text,g::text,o::text)), '[]'::json)::text
+      FROM (VALUES {String.intercalate "," values.toList}) AS v(k,g,o)
+      WHERE NOT EXISTS (SELECT FROM {table}.slot_grants WHERE (request_id,generation,operation) = (k,g,o))
+        AND NOT EXISTS (SELECT FROM {table}.recoverable_requests WHERE (request_id,generation) = (k,g)
+          AND state IN ('succeeded','failed','cancelled'))" true
+    let absent : Array (Array UInt64) ← Hydra.Config.parseJsonIO raw
+    if !absent.isEmpty then
+      deleted := deleted + (← session.withWrite fun tx => do
+        lockPoolAndCheck tx policy
+        let mut count := 0
+        for row in absent do
+          let #[k,g,o] := row | throw (IO.userError "invalid budget upgrade key")
+          let removed ← tx.queryCells s!"DELETE FROM {table}.group_evaluation_grants WHERE {grantKeyWhere} RETURNING 1"
+            (grantKeyParams ⟨history,k,g,o⟩)
+          count := count + removed.size
+        return count)
+    if rows.size < 128 then break
+  discard <| reconcileLane session ledger history
+  -- A legacy cut can have exact rows yet already be too large. Never
+  -- erase a live charge to manufacture fit, even on the no-op path.
+  session.withWrite fun tx => do
+    lockPoolAndCheck tx policy
+    checkCapacity tx policy
+  return deleted
 
 -- Keep the flat SQL field order and the decoder's diagnostic names.
 private structure RawPoolRow extends Policy where

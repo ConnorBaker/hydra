@@ -148,10 +148,7 @@ private theorem origin {shown : DurableService.Displayed run}
       rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
       · exact .inl published
       · cases published; exact .inr ⟨read, _, b, c, finish, d, by simpa [deferred] using obs, got, tick, timely, rfl⟩
-    unfold RemoteEvaluator.inspect RemoteEvaluator.inspectAttemptWith at inspected
-    obtain ⟨_ | ⟨g, items⟩, _, granted, inspected⟩ := EIO.bind_ok inspected; · cases (EIO.pure_ok inspected).1
-    simp only [pure_bind] at inspected
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok inspected; obtain ⟨hEq2, rfl⟩ := EIO.pure_ok done; cases hEq2
+    obtain ⟨_, granted⟩ := ScheduledRead.assigned inspected
     exact ⟨_, _, _, _, granted, entry, worker checked finished seen⟩
 open Std.Http (URI)
 open Hydra.Web.Http.Observation
@@ -400,29 +397,14 @@ private theorem Route.Paired.capture {remaining : Nat} {nonce : String} {echo : 
 public theorem Route.Paired.observed {deadline : Nat} (paired : route.Paired registry order reference)
     (run : NamedDelivery.Publication.observe order reference (indexedCall route.call deadline) s =
       .ok (.observed root) t) : Capture registry order reference root := by
-  apply Triple.of_ok run; unfold NamedDelivery.Publication.observe; set_option experimental.vcgen true in vcgen
-  · rename_i eq _; cases eq
-  · rename_i sent ack hresp eq _; cases eq; cases hresp
-    obtain ⟨same, expected, checked, _⟩ := confirmed (by assumption) ack
-    obtain ⟨action, nonce, ⟨echo, outcome⟩, _, routed, request, reply, _⟩ :=
-      send_origin (session := _) (call := indexedCall route.call deadline) (p := .observe) (exchange_iff.mpr sent)
-    rw [expected] at routed; change action = .observe reference at routed; change outcome = .confirmed ack.json at reply
-    subst action outcome; rw [same] at request
-    have ⟨_, _, _, returned⟩ : ∃ remaining u v,
-        route.call remaining ⟨order, nonce, .observe reference⟩ u = .ok ⟨echo, .confirmed ack.json⟩ v := by
-      apply Triple.of_ok (exchange_iff.mp request); unfold indexedCall; set_option experimental.vcgen true in vcgen
-      subst_vars; exact ⟨_, _, _, ‹_›⟩
-    obtain ⟨_, valid, captured⟩ := paired.capture returned; rw [checked] at valid; cases valid; exact captured
-private theorem Route.Paired.retry {budget : Nat} {publish : Publish}
-    (paired : route.Paired registry order reference)
-    (done : deliver order (some reference) (route.call budget) publish s = .ok report t) :
-    ∃ claim, order.check = .ok claim ∧ Capture registry order reference claim.root := by
-  obtain ⟨session, ack, _, _, same, expected, exchange⟩ := Hydra.Protocol.NamedDelivery.delivered done
-  rw [expected] at exchange; simp only [Conversation, Option.isSome_some, ↓reduceIte] at exchange
-  obtain ⟨action, nonce, ⟨echo, outcome⟩, _, routed, request, reply, _⟩ :=
-    send_origin (session := session) (call := route.call budget) (p := .observe) exchange
-  rw [expected] at routed; change action = .observe reference at routed; change outcome = .confirmed ack.json at reply
-  subst action outcome; rw [same] at request; exact paired.capture (exchange_iff.mp request)
+  obtain ⟨claim, nonce, report, u, checked, rfl, echo, called⟩ := observe_confirmed run
+  have ⟨_, _, returned⟩ : ∃ remaining v,
+      route.call remaining ⟨order, nonce, .observe reference⟩ v = .ok ⟨echo, .confirmed report⟩ t := by
+    apply Triple.of_ok called; unfold indexedCall; set_option experimental.vcgen true in vcgen
+    subst_vars; exact ⟨_, _, ‹_›⟩
+  obtain ⟨_, valid, captured⟩ := paired.capture returned
+  cases checked.symm.trans valid
+  exact captured
 open Hydra.Availability PublicationEvidence JobPublication Hydra.Protocol.JointObservation
 /-- An observation-only restart under the same protected first confirmation
 and a public read each verified the same decoded handle. Their interpreted
@@ -452,7 +434,10 @@ public theorem Capture.restart {budget : Nat} {publish : Publish}
   obtain ⟨prior, ref, a, b, read, pinned, done⟩ := Issue.restart_pinned run
   obtain rfl := stable prior a b read; rw [first] at pinned; cases pinned
   obtain ⟨claim, checked, rfl, _, _, publicRead, x, y, _, live, _⟩ := captured
-  obtain ⟨_, _, _, valid, _, _, _, retry, u, v, _, again, _⟩ := paired.retry done
+  obtain ⟨action, _, _, _, called, phase, routed⟩ := Issue.confirmed_call done
+  have : action = .observe reference := by cases phase <;> first | exact routed | contradiction
+  subst action
+  obtain ⟨_, _, _, valid, _, _, _, retry, u, v, _, again, _⟩ := paired.capture called
   rw [checked] at valid; cases valid
   obtain ⟨same, _, _, earlier, later, i, j, left, right, replay⟩ := PublicationRefinement.Joint.named_replay again live
   exact ⟨a, b, read, claim, checked, rfl, retry, publicRead, u, v, x, y, earlier, later, i, j, again, live, same, left, right, replay⟩
