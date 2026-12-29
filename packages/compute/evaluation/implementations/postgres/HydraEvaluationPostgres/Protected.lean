@@ -46,8 +46,8 @@ private def Config.authorityParams (c : Config) (id : JournalAuthority.Id) (cap 
 
 /-- Provision exclusively. An existing schema, including an unprotected
 journal, cannot acquire a new identity through this operation. -/
-public def provision (psql : System.FilePath) (config : Config) (cap : Option Nat := none) :
-    IO JournalAuthority.Id := do
+public def provision (psql : System.FilePath) (config : Config) (cap : Option Nat := none)
+    (intent : Option ByteArray := none) : IO JournalAuthority.Id := do
   unless config.epoch == 0 do throw (IO.userError "provision the initial evaluator epoch at zero")
   let service ← config.serviceOf psql
   let id ← JournalAuthority.fresh
@@ -63,12 +63,12 @@ public def provision (psql : System.FilePath) (config : Config) (cap : Option Na
       {schema} {budget}
       CREATE TABLE hydra_evaluation_journal.authority (
         singleton boolean PRIMARY KEY CHECK (singleton), identity bytea NOT NULL,
-        target bytea NOT NULL, epoch numeric(20,0) NOT NULL, cap numeric);"
+        target bytea NOT NULL, epoch numeric(20,0) NOT NULL, cap numeric, provision_intent bytea);"
     conn.execParams
-      "INSERT INTO hydra_evaluation_journal.authority VALUES (true, $1, $2, 0, $3::numeric)"
+      "INSERT INTO hydra_evaluation_journal.authority VALUES (true, $1, $2, 0, $3::numeric, $4::bytea)"
       #[.bytes id.val.toUTF8,
         .bytes (toJson (config.service, config.serviceFile.toString)).compress.toUTF8,
-        cap.elim .null (fun n => .text (toString n))]
+        cap.elim .null (fun n => .text (toString n)), intent.elim .null .bytes]
   return id
 
 /-- Advance exactly the configured generation after the storage provider
@@ -105,6 +105,22 @@ private def verifyAuthorityConn (tx : Hydra.Sql.ConnTx) (config : Config)
     (config.authorityParams id cap)
   unless row.isSome do
     throw (IO.userError "wrong or stale PostgreSQL evaluator history")
+
+/-- A reply to the original provisioning request, never an adoption path.
+The random operation tag and canonical request were recorded in the very
+transaction that generated the authority. The caller cannot choose the ID. -/
+public def recoverProvision (psql : System.FilePath) (config : Config) (cap : Option Nat)
+    (intent : ByteArray) : IO JournalAuthority.Id := do
+  unless config.epoch == 0 do throw (IO.userError "expected original evaluator epoch")
+  let service ← config.serviceOf psql
+  service.session.withRead (repeatableRead := true) fun tx => do
+    tx.execSql "SET LOCAL row_security = off; SET LOCAL statement_timeout = '10s'"
+    let raw ← tx.queryScalar "SELECT convert_from(identity,'UTF8')
+      FROM hydra_evaluation_journal.authority WHERE singleton AND provision_intent = $1"
+      #[.bytes intent]
+    let id ← IO.ofExcept (JournalAuthority.parse raw)
+    verifyAuthorityConn tx config id cap true
+    return id
 
 /-- Retain a checked, non-rebindable history for both producer and reader. -/
 public structure Protected (id : JournalAuthority.Id) where

@@ -47,7 +47,7 @@ private def hooks : RunnerHooks Hydra.Transport.Grpc.CallError where
   encodeOffer := NamedPlacement.encodeOffer
 
 private def usage := String.intercalate "\n" [
-  "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG | --poll-roster CONFIG",
+  "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --validate-route CONFIG | --validate-roster CONFIG | --install-roster CONFIG | --visit-roster CONFIG | --poll-roster CONFIG",
   "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
   "       hydra-evaluation-reconciler-postgres (--install-managed-successors | --install-managed-successor-selection | --install-predecessor-retirements) CONFIG",
   "       hydra-evaluation-reconciler-postgres (--resume-grouped-successor | --select-grouped-successor | --repair-grouped-successor | --auto-route-successor | --settle-grouped-successor) CONFIG TRIGGER",
@@ -67,7 +67,7 @@ private def parseEvidence (flag : String) : List String → Except String (Optio
 private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   let withToken (psql path token : String) (mk : String → Reconciler.Command) : Except String ReconcilerCommand :=
     if token.isEmpty then .error "missing scheduled trigger" else .ok (.reconcile psql path (mk token))
-  let knownFlags := ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
+  let knownFlags := ["--validate-route", "--validate-roster", "--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
     "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
     "--settle-grouped-successor", "--retire-grouped-predecessor", "--dispose-abandoned-evaluation",
     "--revoke-successor-lease", "--upgrade-group-budget", "--takeover-grouped-evaluation", "--recover-selection", "--inspect-group-evaluation-budget",
@@ -99,6 +99,8 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   | [psql, "--upgrade-group-budget", path, "--writers-drained"] => .ok (.reconcile psql path (.successors .upgradeDrained))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
   | psql :: "--inspect-group-evaluation-budget" :: path :: peerPaths => .ok (.inspectGroupBudget psql path peerPaths)
+  | [_, "--validate-route", path] => .ok (.validateRoute path)
+  | [psql, "--validate-roster", path] => .ok (.validateRoster psql path)
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
   | [psql, "--visit-roster", path] => .ok (.reconcile psql path (.visit .scan))

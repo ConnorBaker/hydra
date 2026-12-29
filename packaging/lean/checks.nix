@@ -33,7 +33,11 @@ let
       "--version"
     ];
   }
-  // pkgs.lib.mapAttrs (_: drv: [ (pkgs.lib.getExe drv) ]) leanRuntime.programs;
+  # Check the documented help path, not parser-specific missing-argument diagnostics.
+  # The managed helper only accepts internal build commands and has no help mode.
+  // pkgs.lib.mapAttrs (
+    name: drv: [ (pkgs.lib.getExe drv) ] ++ pkgs.lib.optional (name != "hydra-managed-build") "--help"
+  ) leanRuntime.programs;
   linkageScript = pkgs.writeScript "check-postgres-linkage.py" ''
     #!${pkgs.python3}/bin/python3
     from collections import Counter
@@ -74,10 +78,9 @@ let
   '';
 in
 {
-  postgres-linkage =
-    pkgs.runCommand "check-hydra-postgres-linkage" { } ''
-      ${pkgs.python3}/bin/python3 ${linkageScript} ${pkgs.writeText "postgres-linkage-commands.json" (builtins.toJSON linkageCommands)} > "$out"
-    '';
+  postgres-linkage = pkgs.runCommand "check-hydra-postgres-linkage" { } ''
+    ${pkgs.python3}/bin/python3 ${linkageScript} ${pkgs.writeText "postgres-linkage-commands.json" (builtins.toJSON linkageCommands)} > "$out"
+  '';
 
   postgres-tls =
     pkgs.runCommand "check-hydra-postgres-tls"

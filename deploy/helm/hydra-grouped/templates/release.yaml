@@ -1,0 +1,74 @@
+{{- /* Each release owns a closed set of (kind,name) pairs. Index first so
+       the input order doesn't affect references, then check the whole set. */ -}}
+{{- $component := .Values.component -}}
+{{- $external := .Values.externalScale | default false -}}
+{{- $scale := hasSuffix "-scale" $component -}}
+{{- $name := trimSuffix "-scale" $component -}}
+{{- $listener := has $name (list "eval-a" "eval-b") -}}
+{{- $network := eq $component "network" -}}
+{{- $scalable := or $listener (has $name (list "highs" "coordinator" "gateway")) -}}
+{{- if or (ne .Release.Name (printf "hydra-%s" $component)) (ne .Release.Namespace "hydra-fleet") -}}
+  {{- fail (printf "expected release hydra-%s in hydra-fleet" $component) -}}
+{{- end -}}
+{{- if and (not $scalable) (or $scale (not (has $component (list "network" "staging-cache" "scaler")))) -}}
+  {{- fail "not a grouped component" -}}
+{{- end -}}
+{{- if or (and $external (or $scale (not $scalable))) (and $listener (not $scale) (not $external)) -}}
+  {{- fail "invalid externalScale for component" -}}
+{{- end -}}
+{{- $api := dict "Service" "v1" "ServiceAccount" "v1" "ConfigMap" "v1" "Deployment" "apps/v1"
+      "NetworkPolicy" "networking.k8s.io/v1" "Ingress" "networking.k8s.io/v1" "PodDisruptionBudget" "policy/v1"
+      "HorizontalPodAutoscaler" "autoscaling/v2" "Role" "rbac.authorization.k8s.io/v1" "RoleBinding" "rbac.authorization.k8s.io/v1" -}}
+{{- $objects := dict -}}
+{{- range $o := .Values.resources -}}
+  {{- $kind := $o.kind -}}
+  {{- $meta := $o.metadata -}}
+  {{- $key := ternary (printf "%s/%s" $kind $meta.name) $kind $network -}}
+  {{- if hasKey $objects $key }}{{ fail (printf "duplicate %s" $key) }}{{ end -}}
+  {{- $_ := set $objects $key $o -}}
+  {{- if or (not (hasKey $api $kind)) (ne $o.apiVersion (index $api $kind)) (ne $meta.namespace $.Release.Namespace) -}}
+    {{- fail (printf "wrong API version or namespace for %s" $key) -}}
+  {{- end -}}
+  {{- if and (hasKey $meta "uid") (or (ne $kind "Deployment") (not (regexMatch `^[a-zA-Z0-9-]+$` $meta.uid))) -}}
+    {{- fail "UID preconditions are only for a known fixed Deployment" -}}
+  {{- end -}}
+  {{- if or (omit $meta "namespace" "name" "labels" "annotations" "uid") (and $meta.labels (not (deepEqual $meta.labels (dict "hydra.io/control-scaling" "cpu-v1")))) -}}
+    {{- fail "unexpected ownership metadata" -}}
+  {{- end -}}
+  {{- if and (not $network) (ne $kind "ConfigMap") (ne $meta.name $name) -}}
+    {{- fail (printf "foreign %s in %s" $kind $component) -}}
+  {{- end -}}
+  {{- range $annotation, $_ := $meta.annotations -}}
+    {{- if contains "helm.sh/" $annotation }}{{ fail "Helm annotations are reserved" }}{{ end -}}
+  {{- end -}}
+  {{- if and $meta.annotations (not (or (eq $kind "Ingress") (and (eq $kind "ServiceAccount") (hasPrefix "hydra-cache-" $meta.name)))) -}}
+    {{- fail "unexpected resource annotations" -}}
+  {{- end -}}
+  {{- $labelled := or $scale (and $listener (eq $kind "PodDisruptionBudget")) -}}
+  {{- if and (ne $kind "Deployment") (ne $labelled (hasKey $meta "labels")) }}{{ fail "wrong scaling identity" }}{{ end -}}
+{{- end -}}
+{{- if $network -}}
+  {{- include "grouped.network" $objects -}}
+{{- else if $scale -}}
+  {{- if or (ne (len $objects) 1) (not $objects.HorizontalPodAutoscaler) }}{{ fail "expected one HPA" }}{{ end -}}
+  {{- include "grouped.scale" $objects.HorizontalPodAutoscaler -}}
+{{- else -}}
+  {{- $expected := list -}}
+  {{- if not $external }}{{ $expected = append $expected "Deployment" }}{{ end -}}
+  {{- if not (has $name (list "highs" "staging-cache")) }}{{ $expected = append $expected "ConfigMap" }}{{ end -}}
+  {{- if or (not $listener) $objects.PodDisruptionBudget }}{{ $expected = append $expected "PodDisruptionBudget" }}{{ end -}}
+  {{- if and (eq $name "gateway") $objects.Ingress }}{{ $expected = append $expected "Ingress" }}{{ end -}}
+  {{- if not (deepEqual (sortAlpha $expected) (keys $objects | sortAlpha)) }}{{ fail (printf "expected %v for %s" $expected $component) }}{{ end -}}
+  {{- $config := "" -}}
+  {{- with $objects.ConfigMap -}}
+    {{- include "grouped.config" (list $name .) -}}
+    {{- $config = .metadata.name -}}
+  {{- end -}}
+  {{- with $objects.Deployment }}{{ include "grouped.deployment" (list . $config) }}{{ end -}}
+  {{- with $objects.PodDisruptionBudget -}}
+    {{- $spec := dict "selector" (dict "matchLabels" (dict "app.kubernetes.io/name" $name)) -}}
+    {{- if $listener }}{{ $_ := set $spec "maxUnavailable" 0 }}{{ else }}{{ $_ := set $spec "minAvailable" 1 }}{{ end -}}
+    {{- include "grouped.object" (list . (dict "spec" $spec)) -}}
+  {{- end -}}
+  {{- with $objects.Ingress }}{{ include "grouped.ingress" . }}{{ end -}}
+{{- end -}}

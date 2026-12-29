@@ -375,6 +375,29 @@ private def readPrecommittedRo (tx : ReadOnlyTx) (kind : InstallKind) (raw : Jso
     return none
   return some (hasApp, some (← IO.ofExcept ((Json.parse plannedRaw).bind Lean.fromJson?)))
 
+-- The first effect of an attachment is on managed, *before* either lane
+-- database has a schema. Hash lookup alone cannot certify an unused pair:
+-- a changed request has a different hash. Other lanes may share managed.
+private def excludeConflictingAttachment (tx : ReadOnlyTx) (source ledger : ServiceTarget)
+    (src led : DbIdentity × Nat) (original : Option Json) : IO Unit := do
+  unless ← hasTableRo tx "hydra_installation_intent.precommitted" do return
+  -- Only inspection or explicit continuation may consult an original
+  -- request. Freshness depends on the targets, never the proposed policy.
+  let exclude := match original with
+    | none => ""
+    | some raw => s!"AND intent_json <> {(PgHex.ofBytes (canonicalIntentBytes "attach-group" raw)).sqlBytea}"
+  let targets := s!"({sqlText (toJson source).compress}::jsonb, {sqlText (toJson ledger).compress}::jsonb)"
+  let matchesDb (id : DbIdentity × Nat) (key : String) : String :=
+    s!"(p->'{key}Identity'->>'sysId' = {sqlText id.1.sysId} AND
+         (p->'{key}Identity'->>'db' = {sqlText id.1.db} OR p->>'{key}Oid' = '{id.2}'))"
+  let conflicts ← tx.query s!"SELECT EXISTS (
+    SELECT FROM (SELECT planned_pins::jsonb p, convert_from(intent_json,'UTF8')::jsonb->'intent' prior
+        FROM hydra_installation_intent.precommitted WHERE kind='attach-group' {exclude}) candidates
+    WHERE {matchesDb src "src"} OR {matchesDb src "led"} OR {matchesDb led "src"} OR {matchesDb led "led"}
+       OR prior->'source' IN {targets}
+       OR prior->'ledger' IN {targets})"
+  unless conflicts == "f" do throw (IO.userError "conflicting precommitted attachment for these targets")
+
 private def checkPlannedMatch (kind : String) (p : PlannedPins) (srcInfo ledInfo manInfo : DbIdentity × Nat)
     (srcPre ledPre : Option (Bool × Option PlannedPins)) (mismatchMsg : String) : IO Unit := do
   verifyPlannedIdentities p srcInfo ledInfo manInfo
@@ -561,6 +584,7 @@ private def preflightDb {ε Issue Term : Type} {kind : InstallKind} (hooks : Set
     | false, none | true, some _ => pure ()
     | true, none => throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
     | false, some _ => throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
+    excludeConflictingAttachment ro.managed c.source c.ledger srcInfo ledInfo (if continuing then some raw else none)
     let effectiveBarrier ← checkAttachBarrierRo hooks ro c election
     if continuing then discard <| verifyPrecommittedRo ro kind raw srcInfo ledInfo manInfo
     else checkFresh [false, false, true] "expected two fresh evaluator databases and one existing managed fleet database"
@@ -674,8 +698,17 @@ private def preflightAndApply {ε Issue Term : Type} {kind : InstallKind} (hooks
       throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
   else act
 
+-- The validation-only commands return before opening a database, while
+-- using the same evaluation limit and endpoint decoders as preflightAndApply.
+private def checkRoute {ε Issue Term : Type} (hooks : SetupHooks ε Issue Term) (c : Config Issue)
+    (evalLimits : Option Json) : IO Unit := do
+  for target in [c.source, c.ledger, c.managed] do target.validate
+  discard <| evaluatorLimits c evalLimits
+  discard <| hooks.evaluatorRoutes c.rule.authority c.evaluationPlacement.claimant c.host c.port.toUInt16
+
 private def runFreshSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Term)
-    (psql : System.FilePath) (c : Config Issue) (raw : Json) (continuing verifyJournal : Bool) : IO Json := do
+    (psql : System.FilePath) (c : Config Issue) (raw : Json) (continuing verifyJournal : Bool)
+    (validateOnly : Bool := false) : IO Json := do
   let grouped ← IO.ofExcept (groupedSetup c raw)
   if let some budget := c.evaluationGroupBudget then
     unless grouped && c.invocationRange.isSome do
@@ -691,11 +724,15 @@ private def runFreshSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Te
   let offer ← validateSetup hooks c grouped destLimits
   let admission ← IO.ofExcept (hooks.provisionManagedAdmission raw offer.worker offer.claimant offer.profile)
   let alloc ← IO.ofExcept (c.invocationRange.mapM (·.assignment))
+  if validateOnly then
+    checkRoute hooks c evalLimits
+    return .null
   preflightAndApply (kind := .setup) hooks psql c raw continuing verifyJournal grouped
     destLimits offer evalLimits alloc (.fresh policy admission) (reportUnconfirmed := !continuing)
 
 private def runAttachGroup {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term)
-    (psql path : System.FilePath) (continuing verifyJournal : Bool) : IO Unit := do
+    (psql path : System.FilePath) (continuing verifyJournal : Bool)
+    (validateOnly : Bool := false) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
   let (c, grouped, existing, evalLimits, election) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
     (fun _ c g ex el => (c, g, ex, fields.get? "evaluationResourceLimits", el)) <$>
@@ -715,6 +752,7 @@ private def runAttachGroup {ε Issue Term : Type} [Lean.FromJson Issue] (hooks :
   let offer ← validateSetup hooks c true destLimits
   IO.ofExcept (checkGroupedRule c.rule)
   if let some budget := c.evaluationGroupBudget then discard <| GroupEvaluationBudget.Postgres.validatePolicy budget
+  if validateOnly then return ← checkRoute hooks c evalLimits
   let out ← preflightAndApply (kind := .attachGroup) hooks psql c raw continuing verifyJournal true
     destLimits offer evalLimits (some alloc) (.existing existing election)
   IO.println out.compress
@@ -746,6 +784,7 @@ private def inspectFleet (psql file : System.FilePath) : IO Unit := do
   IO.println report.compress
 
 inductive SetupCommand where
+  | validate (psql path : System.FilePath) (kind : InstallKind)
   | inspectFleet (psql file : System.FilePath)
   | setup (psql path : System.FilePath) (verifyJournal : Bool)
   | attachGroup (psql path : System.FilePath) (verifyJournal : Bool)
@@ -756,6 +795,10 @@ inductive SetupCommand where
 
 def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term) :
     SetupCommand → IO Unit
+  | .validate psql path .setup => do
+    let (raw, c) ← loadSetup (Issue := Issue) path
+    discard <| runFreshSetup hooks psql c raw false false true
+  | .validate psql path .attachGroup => runAttachGroup hooks psql path false false true
   | .inspectFleet psql file => inspectFleet psql file
   | .attachGroup psql path verifyJournal => runAttachGroup hooks psql path false verifyJournal
   | .recoverReceipt psql path kind verifyJournal => do
@@ -773,7 +816,9 @@ def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHo
     if let some savedReceipt ← tryVerifySavedReceiptRo hooks psql ro c kind.label raw verifyJournal then
       IO.println (Json.mkObj [("status", Json.str "committed"), ("kind", Json.str kind.label), ("resumable", toJson false), ("receipt", ← IO.ofExcept (Json.parse savedReceipt))]).compress
       return
-    if kind == .attachGroup then discard <| checkAttachBarrierRo hooks ro c (← strictBoolFlag raw "scalerElection")
+    if kind == .attachGroup then
+      excludeConflictingAttachment ro.managed c.source c.ledger srcInfo ledInfo (some raw)
+      discard <| checkAttachBarrierRo hooks ro c (← strictBoolFlag raw "scalerElection")
     if kind == .setup && c.issue.isSome && !(c.reserveWhileCold.getD false) && !(← strictBoolFlag raw "groupedManaged") then
       throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
     let (srcPre, ledPre) := (← readPrecommittedRo ro.source kind raw, ← readPrecommittedRo ro.ledger kind raw)

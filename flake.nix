@@ -143,6 +143,20 @@
     rec {
 
       lib.fleetObserver = ./deploy/postgres;
+      lib.groupedHA = import ./examples/nixos-ha/automatic;
+      lib.groupedWriterProxy = import ./examples/nixos-ha/automatic/writer-proxy.nix;
+      lib.groupedJob = import ./deploy/grouped/image/demo-job.nix;
+      lib.groupedJSON = ./deploy/grouped/image/fleet-object.jq;
+      lib.fleetImage = ./deploy/grouped/image;
+      lib.fleetObservation = ./deploy/grouped/observe.sh;
+      lib.fleetBootstrap = ./deploy/postgres/bootstrap-grouped.sql;
+      lib.fleetReceiverGrants = ./deploy/postgres/grant-grouped-receiver.sql;
+      lib.groupedPostgres = ./deploy/grouped/model;
+      lib.groupedExample = import ./deploy/grouped/example.nix;
+      lib.groupedSpec = (import self.lib.groupedPostgres).exampleSpec;
+      lib.groupedKubernetes = ./deploy/grouped/kubernetes;
+      lib.groupedChart = ./deploy/helm/hydra-grouped;
+      lib.mkFleetImage = args: import ./deploy/grouped/image (args // { hydra = self; });
       lib.fleetHelm = ./deploy/helm;
 
       lib.mkLeanInterface =
@@ -289,6 +303,20 @@
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           cpu-policy = packages.${system}.hydra-cpu-policy.tests.unit;
           cpu-arbitration = packages.${system}.hydra-cpu-arbitration.tests.unit;
+          grouped-helm = import ./nixos-tests/helm/grouped.nix {
+            inherit pkgs;
+            chart = self.lib.groupedChart;
+          };
+          grouped-installation = import ./lean-tests/control/grouped-installation.nix {
+            inherit pkgs;
+            packages = packages.${system};
+            inherit (self) lib;
+          };
+          grouped-fleet =
+            assert import ./deploy/grouped/model/check.nix { inherit (pkgs) lib; };
+            import ./nixos-tests/grouped-fleet-eval.nix {
+              inherit nixpkgs system nixosModules;
+            };
           managed-warm-worker-image = import ./nixos-tests/managed-warm-worker-image.nix {
             inherit pkgs;
             image = packages.${system}.hydra-managed-warm-worker-postgres-pod-image;
@@ -679,6 +707,47 @@
           };
           hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { inherit (self.lib) fleetHelm; };
           hydra-lean-runtime = leanRuntime;
+          hydra-fleet-initialize = pkgs.writeShellApplication {
+            name = "hydra-fleet-initialize";
+            runtimeInputs = with packages.${system}; [
+              hydra-managed-warm-setup-postgres
+              hydra-evaluator-worker
+              hydra-evaluation-reconciler-postgres
+              hydra-fleet-observe
+              pkgs.coreutils
+              pkgs.nix
+            ];
+            runtimeEnv.HYDRA_FLEET_ROSTER = "${self.lib.groupedPostgres}/roster-plan.json";
+            runtimeEnv.HYDRA_FLEET_PLAN = pkgs.writeText "hydra-fleet-plan.nix" ''
+              import ${./deploy/grouped/plan.nix} {
+                lib = import ${pkgs.path}/lib;
+                model = import ${self.lib.groupedPostgres};
+              }
+            '';
+            text = ''
+              umask 077
+              service_file=''${PGSERVICEFILE-}
+              unset "''${!PG@}"
+              if [[ -n $service_file ]]; then export PGSERVICEFILE=$service_file; fi
+              export PGCONNECT_TIMEOUT=10 PGSYSCONFDIR=/dev/null PGPASSFILE=/dev/null
+              exec ${pkgs.lib.getExe programs.hydra-fleet-initialize} "$@"
+            '';
+          };
+          hydra-fleet-observe = pkgs.writeShellApplication {
+            name = "hydra-fleet-observe";
+            runtimeInputs = [
+              pkgs.postgresql
+              pkgs.jq
+            ];
+            runtimeEnv.FLEET_INSPECT = "${self.lib.fleetObserver}/fleet-inspect.sql";
+            text = ''
+              service_file=''${PGSERVICEFILE:?set the absolute path to the installation service file}
+              [[ $service_file == /* ]]
+              unset "''${!PG@}"
+              export PGSERVICEFILE=$service_file
+            ''
+            + builtins.readFile self.lib.fleetObservation;
+          };
           hydra-lean-beam = pkgs.callPackage ./packaging/lean/beam.nix {
             inherit (lean) leanToolchain;
           };
@@ -812,6 +881,18 @@
                 processManager = packages.${system}.hydra-local-build-manager;
                 leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
               };
+          hydra-fleet-controller-image = self.lib.mkFleetImage { inherit pkgs; };
+          hydra-portable-fleet-controller-image = self.lib.mkFleetImage {
+            inherit pkgs;
+            portable = true;
+          };
+          hydra-fleet-worker-image = packages.${system}.hydra-managed-warm-worker-postgres-pod-image;
+          hydra-grouped-chart =
+            pkgs.runCommand "hydra-grouped-chart" { nativeBuildInputs = [ pkgs.kubernetes-helm ]; }
+              ''
+                mkdir -p "$out"
+                helm package ${self.lib.groupedChart} -d "$out"
+              '';
           hydra-managed-warm-worker-postgres-pod-image =
             import ./services/managed-warm-worker-postgres/image.nix
               {
@@ -866,6 +947,8 @@
           );
           commonApps = {
             hydra-run = "Run a Hydra Lean role";
+            hydra-fleet-initialize = "Initialize, resume or inspect an original grouped PostgreSQL deployment";
+            hydra-fleet-observe = "Read grouped bindings through the installation roles";
             hydra-nar-transfer = "Pack and verify reusable chunks of exact NAR bytes";
             hydra-scheduler = "Serve placement advice or admit registered Hydra work";
             hydra-scheduler-highs = "Propose finite Hydra placements with HiGHS";

@@ -1,0 +1,26 @@
+defaultTargets = ["hydra-fleet-initialize"]
+name = "hydra-fleet-initialize"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../packages/compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-io"
+path = "../../packages/foundation/core-io"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../packages/control/queue/core"
+
+[[lean_exe]]
+moreLinkArgs = ["-lleanshared", "-lLake_shared"]
+name = "hydra-fleet-initialize"
+root = "HydraFleetInitializeMain"

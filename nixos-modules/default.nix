@@ -109,6 +109,8 @@ rec {
           flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-build-ingress;
     };
 
+  grouped-fleet = import ./grouped-fleet.nix { inherit flakePackages; };
+
   lean-fleet =
     { ... }:
     {
