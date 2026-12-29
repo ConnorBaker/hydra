@@ -1,6 +1,42 @@
-# Maintainer Handoff, Resumption Guide & Queued Campaign Plans
+# Hydra implementation and verification handoff
 
-**Verified checkpoint:** Campaign 30 (`88455320c776b6ed78d8857f67ef4a76248f21a4`) on branch `vibe-coding/denotational-design`  
+For the current checkout, start with the [roadmap and generated open-claim index](../manual/HydraDocs/Roadmap.lean#L111),
+[recovery contracts](recovery-contracts.md) and [verification instructions](../manual/HydraDocs/Verification.lean).
+The rendered roadmap lists every `open-obligation` from the Blueprint. A checked implication does not
+establish that a deployment supplies its premises. Use `lake exe vbp query --site _out/site/html-multi status LABEL`
+after building the manual to inspect a claim, and check the provider assumptions in its statement.
+
+## Horizontal reductions since Campaign 30
+
+Follow the observation across its producers, adapters, consumers and laws. Compare the cost of the whole
+change, not the size of a wrapper. The [library reuse survey](../manual/library-reuse-evidence.md) and
+[Lean 4.38 migration notes](../manual/lean-438-migration.md) distinguish checked correspondences from candidates.
+
+- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L105): an index must preserve
+  first occurrence or the complete ordered subsequence, as appropriate. Batch success accounts for a
+  positional registered prefix and callbacks. Do not substitute the sequential proof: a later intent
+  can already be durable when an earlier conflict stops callbacks. Read-only accounting can discard its
+  old checkpoint before polling; a coordinator promising a retry point cannot.
+- [Reservation and completion](../manual/HydraDocs/Implementation/Completion.lean#L70): retirement and
+  comparison are alternatives for one immutable operation binding. A row before commit is insufficient.
+  Check the native commit result or the adapter's final confirmation; recover uncertain effects by identity.
+- [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L106):
+  the request determines the response type. Validate the wire kind, position and byte bounds separately.
+  Reindex charges by name without equating absence to an explicit zero.
+- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L129): an acquisition must refer to
+  the held winner and exact occurrence. It does not establish physical entry, exit or release.
+
+The Carbon target is a projection, not a lower bound. Track implementation, services, proofs, manual and
+fixtures separately. Compare operations and retained storage, including sparse lookups, copies and extra
+allocations. Extensional equality alone does not require an ordered map.
+
+## Historical Campaign 30 handoff
+
+The census, plans and projections below describe their original revisions, **not** the current branch or
+an instruction to repeat completed migrations. Consult [AGENTS.md](../../AGENTS.md) for checkout rules.
+
+**Historical checkpoint:** Campaign 30 (`88455320c776b6ed78d8857f67ef4a76248f21a4`) on branch `vibe-coding/denotational-design`
+
 **Cumulative progress vs post-C17 baseline (`b567dd8ef`, `233,895` `.lean` LOC):** **`207,039` LOC (`-26,856` net / `26.6%` of Carbon's `-101,134` whole-repo target `132,761`)**
 
 This directory publishes all previously local-only planning, audit, and campaign-ledger documents into Git so work can resume cleanly on another machine.
@@ -25,17 +61,20 @@ This directory publishes all previously local-only planning, audit, and campaign
 | `docs/manual/` | 59 | 7,876 | Blueprint: `171` nodes, `11,204` local reader links, `2` honest open obligations |
 | **TOTAL (`packages/` + `services/` + `docs/manual/`)** | **1,086** | **207,039** | **`0` files `> 1,000` LOC** |
 
-### Hard Invariants to Preserve in Every Campaign
+### Campaign 30 reduction constraints
 - Every shard and combined campaign MUST be strictly net-LOC-negative; **0** compatibility `abbrev`s, **0** `$legacy$`/`*Of` shims, **0** additive migrations.
 - **0** new `[[require]]` edges in any `lakefile.toml` (only remove unused `[[require]]` edges).
 - **0** patches to `lean-grpc` or `packaging/lean/dependencies.nix`; keep Option C 5-RPC `SnapshotUpload` wire protocol; keep `packaging/lean/interface.nix` intact; keep `HydraSqlApi` 100% JSON-free.
 - **0** `.lean` files `> 1,000` LOC; **0** `sorry`/`axiom`/`unsafe`/tactic-`admit`/`native_decide`; never write unqualified `SELECT col::text ... ORDER BY col` in PostgreSQL.
 - Preserve all DB role-fencing/immutability triggers, 4 pre-row advisory locks, shell fault-proxy SQL substrings, and protected safety suites (`GroupEvaluationBudget`, `PostgresHostGroup`, `TerminationEvidence`, `BatchAppend`, `GroupExpansion`, `RosterExpansion`, `HydraQueueSQLiteLaws/BuildIngress.lean`).
-- Keep `hydra-examples` strictly read-only (`7bac239ae487f60619dd53de544a6da5e33b6727` checkpoint referenced by `docs/handoff.md`).
+- Keep `hydra-examples` strictly read-only; coordinate changes with its owner.
 
 ---
 
-## Resuming on Another Machine
+## Historical Campaign 30 verification procedure
+
+These commands record the historical environment. For a new checkout follow [AGENTS.md](../../AGENTS.md)
+and [Verification](../manual/HydraDocs/Verification.lean). The old procedure does not authorize publication.
 
 1. **Cold Lean checkout setup (from [AGENTS.md](../../AGENTS.md)):**
    ```bash
@@ -56,7 +95,7 @@ This directory publishes all previously local-only planning, audit, and campaign
      set -euo pipefail
      python3 scripts/check-isolation.py
      lean -DwarningAsError=true --run packaging/LeanImports.lean --check
-     rm -rf _out/site/html-multi
+     if test -d _out/site/html-multi; then mv _out/site/html-multi "$(mktemp -d _out/site/previous.XXXXXX)/"; fi
      lake env lake exe vbp build
      lake exe vbp check --site _out/site/html-multi
      node scripts/check-blueprint-graph.cjs _out/site/html-multi
@@ -78,11 +117,12 @@ This directory publishes all previously local-only planning, audit, and campaign
      .#hydra-perl
    ```
 
-4. **Per-campaign gate:** 3-slice independent plan-vs-actual adversarial review (`PASS` × 3) → fix findings → Check A → Check B → exact LOC audit → soft-reset squash verifying identical `HEAD^{tree}` → push → update `docs/plans/generalization-campaigns-register.md` & `docs/plans/README.md`.
+4. **Historical gate:** independent plan-versus-actual reviews, repairs, checks A and B, a line-count audit
+   and verification of the published tree against the reviewed tree.
 
 ---
 
-## Queued Campaign 31 Plan (4 Disjoint Parallel Worktrees `C31-A..D`)
+## Historical Campaign 31 plan (4 Disjoint Parallel Worktrees `C31-A..D`)
 
 **Projected net Δ:** `-560` to `-770` LOC across 4 disjoint shards; zero new `[[require]]` edges; zero compatibility `abbrev`s.
 
@@ -143,7 +183,7 @@ This directory publishes all previously local-only planning, audit, and campaign
 
 ---
 
-## Forward Campaign 32+ Queue
+## Historical Campaign 32+ proposals
 
 1. **`HydraIngestion/Ingestion.lean` `ReportTable` + downstream law files:** Migrate `reports` from `Std.HashMap` to `Std.ExtTreeMap (List String) _ compare`.
 2. **`ReportMaterialization` `registerRows` / `registerRowsBatch` unification:** Deduplicate sequential/batch registration paths and proof surface in `HydraQueue/ReportMaterialization/Core.lean` and `HydraQueue*Laws`.
