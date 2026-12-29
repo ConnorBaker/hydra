@@ -93,14 +93,14 @@ public structure Service where
   private lifecycle : Std.Mutex LifecycleState
   private observeCapture : Attempt → CaptureResult → BaseIO Unit
 
-/-- Build a worker with one immutable profile per key. The observer receives
-capture outcomes separately from the begin observation. -/
-public def openService (journal : Store ByteArray ByteArray ByteArray) (executable : String)
+/-- Prepare all startup checks without opening a journal or launching a capture.
+The returned service constructor binds the checked profiles to one journal. -/
+public def prepareService (executable : String)
     (profiles : Array Profile)
     (observeCapture : Attempt → CaptureResult → BaseIO Unit := fun _ _ => pure ())
     (controlledScratch : Option System.FilePath := none)
     (managedIets : Option ManagedStart := none)
-    (inputStaging : Array InputStaging.Route := #[]) : IO Service := do
+    (inputStaging : Array InputStaging.Route := #[]) : IO (Store ByteArray ByteArray ByteArray → IO Service) := do
   unless (System.FilePath.mk executable).isAbsolute do
     throw (IO.userError "evaluation profile worker requires an absolute Iets executable path")
   let mut byKey : Std.ExtTreeMap String Profile compare := {}
@@ -135,7 +135,19 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
         arg.startsWith "--emit-branch-inventory=") then
       throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
   unless staging.size == inputStaging.size do throw (IO.userError "unknown or duplicate input staging route")
-  return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new {}, observeCapture⟩
+  return fun journal => do
+    return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new {}, observeCapture⟩
+
+/-- Build a worker with one immutable profile per key. The observer receives
+capture outcomes separately from the begin observation. -/
+public def openService (journal : Store ByteArray ByteArray ByteArray) (executable : String)
+    (profiles : Array Profile)
+    (observeCapture : Attempt → CaptureResult → BaseIO Unit := fun _ _ => pure ())
+    (controlledScratch : Option System.FilePath := none)
+    (managedIets : Option ManagedStart := none)
+    (inputStaging : Array InputStaging.Route := #[]) : IO Service := do
+  let build ← prepareService executable profiles observeCapture controlledScratch managedIets inputStaging
+  build journal
 
 /-- Read this listener's current drain flag, pending Start count, and active
 local producer attempts without changing the fence. -/

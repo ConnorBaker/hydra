@@ -195,6 +195,16 @@
   {
    "type": "path",
    "scope": "",
+   "name": "\u00abhydra-fleet-initialize\u00bb",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "services/fleet-initialize",
+   "copy": false,
+   "configFile": "lakefile.toml"
+  },
+  {
+   "type": "path",
+   "scope": "",
    "name": "\u00abhydra-evaluation-reconciler-postgres\u00bb",
    "manifestFile": "lake-manifest.json",
    "inherited": false,

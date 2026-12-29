@@ -1,0 +1,5 @@
+apiVersion: v2
+name: hydra-grouped
+description: Namespaced service releases for a grouped Hydra installation
+type: application
+version: 0.1.0

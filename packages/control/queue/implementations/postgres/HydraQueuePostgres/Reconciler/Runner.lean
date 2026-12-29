@@ -258,7 +258,8 @@ private def reconcileSingle {ε : Type} (command : Command) (env : ReconcileEnv 
     let scan := roster.traversal
     runVisit env.json action scan.reopen pollRoster (scan.runOnce turn) visit
 
-def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (command : Command) : IO Unit := do
+def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (command : Command)
+    (validateOnly : Bool := false) : IO Unit := do
   let json ← Hydra.Cli.parseJsonFile path
   let cfg : ReconcilerConfig ← IO.ofExcept (fromJson? json)
   let c := cfg.managedWarmQueue
@@ -274,6 +275,17 @@ def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (comm
   let id ← IO.ofExcept (JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept ((hooks.encodeOffer c.destination.resourceLimits).validateRule c.rule)
+  if validateOnly then
+    unless grouped && (← IO.ofExcept (decodeSuccessorPolicy json)).isSome do
+      throw (IO.userError "expected grouped managed successor policy")
+    for history in [c.evaluator, c.destination] do
+      Hydra.Completion.Postgres.requireHexIdentity "invalid roster ledger history" history.ledgerHistory
+      discard <| IO.ofExcept (history.invocationRange.mapM ScheduledConfig.RangePin.assignment)
+      history.registry.validate
+      history.ledger.validate
+    discard <| resolveRoute hooks (← IO.ofExcept (fromJson? json))
+    discard <| resolveSuccessorEndpoint hooks json id
+    return
   let scope := (toJson (cfg.project, cfg.jobset)).compress
   let e ← openLedger psql c.evaluator #[scope] .ordinary
   let d ← openLedger psql c.destination #[] .managedWarm
@@ -320,6 +332,8 @@ def inspectGroupBudget (psql path : String) (peerPaths : List String) : IO Unit 
   IO.println (← GroupEvaluationBudget.Postgres.inspect dro laneReaders).compress
 
 inductive ReconcilerCommand where
+  | validateRoute (path : String)
+  | validateRoster (psql path : String)
   | retry (psql config request : System.FilePath) (action : RetryAction)
   | inspectGroupBudget (psql path : String) (peerPaths : List String)
   | reconcile (psql path : String) (command : Command)
@@ -331,6 +345,10 @@ def runMainWith {ε : Type} (hooks : RunnerHooks ε) (usage : String)
       match cmd with
       | .retry psql config request action => runRetryCommand hooks psql config request action
       | .inspectGroupBudget psql path peerPaths => inspectGroupBudget psql path peerPaths
+      | .validateRoute path => do
+        let route : Route ← Hydra.Cli.readJsonFile path
+        discard <| resolveRoute hooks route
+      | .validateRoster psql path => runReconcile hooks psql path .install true
       | .reconcile psql path command => runReconcile hooks psql path command
     finally Hydra.Sql.Postgres.closePool) args
 

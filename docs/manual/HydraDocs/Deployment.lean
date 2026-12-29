@@ -1,3 +1,4 @@
+import HydraQueue.Installation
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover
@@ -115,12 +116,23 @@ tag := "lean-nixos-modules"
 
 Operators may override each role’s `package` option—for example, selecting `hydra-managed-warm-worker-postgres-local`, `hydra-trigger-registry-postgres`, or `hydra-trigger-registry-sqlite`. Grouped fleet templates in `examples/nixos-fleet/grouped/default.nix` accept one or more placements (`>= 1`).
 
+## Provision a grouped installation
+%%%
+tag := "grouped-installation-deployment"
+%%%
+
+Use `hydra-fleet-initialize` with an original deployment plan and private state directory. `initialize` is for a fresh installation. `prepare` stops at the verified first lane. `resume` can advance a verified prefix but cannot repeat a dispatched writer. `recover` reads a verified prefix or the completed installation. `resume` can persist an authenticated missing reply, then stops before the next step. `restart` reads the sealed installation on its original actor; `replace` checks a separately authenticated fence for a different actor. These actions check installation identity, never execution authority or progress. Before activation require an independent progress floor, current observation, and exclusion of older writers. Use the same revision of `lib.groupedPostgres`, the controller and worker images and `nixosModules.grouped-fleet`. See `deploy/grouped/README.md` for split-login installs, release boundaries and recovery.
+
+The {bpref "grouped-installation-decisions"}[installation decisions] assume serialized administration, a trusted local record that survives interruption, independent checks of live history, and trustworthy observations of actor identity and quiescence. A matching hostname, Kubernetes release or PostgreSQL database name does not supply these premises. The filesystem, application adapters and external fencing remain correspondence obligations.
+
 # Kubernetes and Helm
 %%%
 tag := "helm-overview-deployment"
 %%%
 
 Install backend then web for browser jobsets. The {ref "warm-worker-deployment"}[direct worker pool] uses a separate release with external queue, authority and scaler.
+
+For {ref "grouped-installation-deployment"}[grouped installations], `deploy/helm/hydra-grouped` installs named service releases from the checked Nix workload configuration. Use separate releases for network resources and autoscalers. Never let Helm rerun setup, replace a producing evaluator or change a worker replica count. The operator retains the original worker Deployment identities separately from the scaler.
 
 ## Example setups with the Hydra Helm chart
 %%%
@@ -234,6 +246,14 @@ tag := "promotion-deployment"
 
 :::group "deployment-refinement"
 Deployment and recovery refinements
+:::
+
+:::definition "grouped-installation-evidence" (parent := "deployment-refinement") (lean := "Hydra.GroupedInstallation.Mode, Hydra.GroupedInstallation.Action, Hydra.GroupedInstallation.Evidence, Hydra.GroupedInstallation.decide")
+For one named step distinguish an unused prefix, the irreversible intent to dispatch, an original receipt and the observed current state. A fence concerns the old actor; it is not a positive route challenge.
+:::
+
+:::theorem "grouped-installation-decisions" (parent := "deployment-refinement") (uses := "grouped-installation-evidence") (lean := "Hydra.GroupedInstallation.issue_iff, Hydra.GroupedInstallation.resume_after_publication, Hydra.GroupedInstallation.no_replay, Hydra.GroupedInstallation.no_substitution, Hydra.GroupedInstallation.ambiguous, Hydra.GroupedInstallation.restart_only_reads, Hydra.GroupedInstallation.replacement_fenced, Hydra.GroupedInstallation.recover_read_only")
+Only an unstarted step on an original, current, unused installation can be issued. Retaining the pre-dispatch intent excludes a second issue, even when the response is lost. Restart and recovery do not authorize a writer. Restoring a different actor requires independently established fencing.
 :::
 
 :::group "authority-promotion"

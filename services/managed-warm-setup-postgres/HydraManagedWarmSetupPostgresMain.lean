@@ -78,10 +78,10 @@ private def hooks : SetupHooks Hydra.Transport.Grpc.CallError
     discard <| (← ExecutorDirectory.Postgres.openWith tx ⟨domain, wireHistory, scope⟩).read
 
 private def usage :=
-  "usage: hydra-managed-warm-setup-postgres [--attach-group | (--recover-receipt | --recover-attach-receipt | --inspect-installation | --inspect-attach-installation | --continue-setup | --continue-attach-group)] [--verify-journal] CONFIG | --expand-group [--allow-new-resource-names] CONFIG | --inspect-fleet SERVICE_FILE"
+  "usage: hydra-managed-warm-setup-postgres [--attach-group | (--recover-receipt | --recover-attach-receipt | --inspect-installation | --inspect-attach-installation | --continue-setup | --continue-attach-group)] [--verify-journal] CONFIG | --expand-group [--allow-new-resource-names] CONFIG | --inspect-fleet SERVICE_FILE | (--validate-setup | --validate-attach-group) CONFIG"
 
 private def isFlag (s : String) : Bool :=
-  ["--inspect-fleet", "--attach-group", "--expand-group", "--recover-receipt", "--recover-attach-receipt",
+  ["--validate-setup", "--validate-attach-group", "--inspect-fleet", "--attach-group", "--expand-group", "--recover-receipt", "--recover-attach-receipt",
    "--inspect-installation", "--inspect-attach-installation", "--continue-setup",
    "--continue-attach-group", "--verify-journal", "--allow-new-resource-names"].contains s
 
@@ -93,6 +93,8 @@ private def parseWithJournal (mk : System.FilePath → Bool → SetupCommand) :
   | _ => Hydra.Cli.failUsage usage
 
 private def parseArgs : List String → Except String SetupCommand
+  | [psql, "--validate-setup", path] => if isFlag path then Hydra.Cli.failUsage usage else .ok (.validate psql path .setup)
+  | [psql, "--validate-attach-group", path] => if isFlag path then Hydra.Cli.failUsage usage else .ok (.validate psql path .attachGroup)
   | [psql, "--inspect-fleet", file] => if isFlag file then Hydra.Cli.failUsage usage else .ok (.inspectFleet psql file)
   | psql :: "--attach-group" :: rest => parseWithJournal (.attachGroup psql) rest
   | psql :: "--recover-receipt" :: rest => parseWithJournal (fun p v => .recoverReceipt psql p "setup" v) rest

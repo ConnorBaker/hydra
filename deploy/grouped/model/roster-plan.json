@@ -1,0 +1,8 @@
+{
+  "lanes": ["a", "b"],
+  "steps": [
+    {"flag": "--install-managed-successors", "omit": ["managedSuccessorPolicy"]},
+    {"flag": "--install-managed-successor-selection", "omit": ["managedSuccessorPolicy"]},
+    {"flag": "--install-roster", "omit": []}
+  ]
+}

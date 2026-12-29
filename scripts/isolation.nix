@@ -15,6 +15,8 @@ let
     "hydra-publication-archive"
     "hydra-managed-warm-scaler-postgres"
     "hydra-managed-warm-setup-postgres"
+    "hydra-fleet-initialize"
+    "hydra-fleet-observe"
     "hydra-managed-warm-issuer-postgres"
     "hydra-scheduler-postgres"
     "hydra-managed-admission-postgres"
@@ -168,9 +170,7 @@ let
           && !(
             builtins.elem "libhydra-lean-batteries.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked
           )
-          && !(
-            builtins.elem "libhydra-lean-cli.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked
-          )
+          && !(builtins.elem "libhydra-lean-cli.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked)
         ) "Duplicate native Lean provider in ${name}";
         p.drvPath
       ) rt.libraries;

@@ -720,6 +720,10 @@ name = "hydra-evaluation-reconciler-postgres"
 path = "services/evaluation-reconciler-postgres"
 
 [[require]]
+name = "hydra-fleet-initialize"
+path = "services/fleet-initialize"
+
+[[require]]
 name = "hydra-lean-evaluator"
 path = "services/lean-evaluator"
 

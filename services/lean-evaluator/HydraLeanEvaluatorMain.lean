@@ -7,6 +7,7 @@ import HydraEvaluationPostgres.Protected
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraFoundation.Cli
+import HydraFoundation.Hex
 import HydraFoundationIo.ServiceCli
 import HydraFoundationIo.Time
 
@@ -143,6 +144,23 @@ private def executeCommand (file? : String → IO (Config × Sum (System.FilePat
   | ("serve", [file, bind]) =>
     let (host, port) ← address bind; let (cfg, backend) ← file? file; let iets ← tool cfg.iets "HYDRA_EVALUATOR_IETS"
     match backend with | .inr (s, p) => serveLocal host port cfg iets s p | .inl (psql, t) => servePostgres host port cfg iets psql t
+  | ("journal-intent", [action, token, file]) =>
+    unless Hydra.Hex.isLowerHex 64 token do throw (IO.userError "invalid journal operation identity")
+    let (cfg, .inl (psql, t)) ← file? file | throw (IO.userError "expected postgresJournal")
+    if cfg.prelaunchAuthority.isSome then throw (IO.userError "expected original journal request")
+    let intent := (Json.arr #[.str token, ← Hydra.Cli.parseJsonFile file]).compress.toUTF8
+    let id ← if action == "--provision-journal-for" then
+        PostgresJournal.provision psql t cfg.reportAdmissionBytes (some intent)
+      else PostgresJournal.recoverProvision psql t cfg.reportAdmissionBytes intent
+    IO.println id.val
+  | ("validate-journal", [file]) =>
+    let (cfg, .inl (_, target)) ← file? file | throw (IO.userError "expected postgresJournal")
+    Hydra.Sql.Postgres.validateServiceTarget target.serviceFile target.service
+    unless target.epoch == 0 && cfg.prelaunchAuthority.isNone && cfg.managedIets.isNone && !cfg.profiles.isEmpty do
+      throw (IO.userError "expected initial grouped evaluator profiles")
+    let iets ← tool cfg.iets "HYDRA_EVALUATOR_IETS"
+    discard <| Profiles.prepareService iets cfg.profiles (controlledScratch := cfg.controlledScratch)
+      (inputStaging := cfg.inputStaging.getD #[])
   | ("provision", [file]) =>
     let (cfg, backend) ← file? file
     if cfg.prelaunchAuthority.isSome then throw (IO.userError "provision a new journal before setting prelaunchAuthority")
@@ -166,7 +184,7 @@ private def executeCommand (file? : String → IO (Config × Sum (System.FilePat
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
   s!"       {program} --serve-postgres CONFIG HOST:PORT | --inspect-listener CONFIG HOST:PORT [--expected-instance ID] | --drain-listener CONFIG HOST:PORT [--expected-instance ID] [--wait-ms MS]\n" ++
-  s!"       {program} --estimate-input CONFIG PROFILE | --provision-journal CONFIG | --advance-journal-epoch CONFIG | --repair-publication CONFIG CITATION.json"
+  s!"       {program} --estimate-input CONFIG PROFILE | (--provision-journal-for | --recover-journal) TOKEN CONFIG | --validate-journal CONFIG | --provision-journal CONFIG | --advance-journal-epoch CONFIG | --repair-publication CONFIG CITATION.json"
 
 private def parseArgs (usageText : String) : List String → Except String (IO Unit)
   | ["--serve-postgres", file, bind] => .ok (executeCommand readCfg ("serve-pg", [file, bind]))
@@ -178,6 +196,9 @@ private def parseArgs (usageText : String) : List String → Except String (IO U
     return listenerControl file bind true exp w
   | ["--repair-publication", file, citation] => .ok (executeCommand readCfg ("repair", [file, citation]))
   | ["--estimate-input", file, key] => .ok (executeCommand readCfg ("estimate", [file, key]))
+  | ["--provision-journal-for", token, file] => .ok (executeCommand readCfg ("journal-intent", ["--provision-journal-for", token, file]))
+  | ["--recover-journal", token, file] => .ok (executeCommand readCfg ("journal-intent", ["--recover-journal", token, file]))
+  | ["--validate-journal", file] => .ok (executeCommand readCfg ("validate-journal", [file]))
   | ["--provision-journal", file] => .ok (executeCommand readCfg ("provision", [file]))
   | ["--advance-journal-epoch", file] => .ok (executeCommand readCfg ("advance", [file]))
   | ["--execute-managed-iets", h] => .ok (executeCommand readCfg ("exec-managed", [h]))

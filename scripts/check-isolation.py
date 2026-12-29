@@ -22,7 +22,10 @@ users = {
     "hydra-scheduler-highs": local,
     "hydra-web-gateway": gateways,
     "hydra-direct-gateway": direct_site,
+    "hydra-managed-warm-setup-postgres": {"hydra-fleet-initialize"},
+    "hydra-evaluation-reconciler-postgres": {"hydra-fleet-initialize"},
     "hydra-lean-evaluator": local | {
+        "hydra-fleet-initialize",
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
     "hydra-worker": local | headless | {"hydra-realization-worker", "hydra-realization-worker-grpc-store"},
