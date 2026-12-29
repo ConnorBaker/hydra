@@ -1028,26 +1028,31 @@
             ];
             text = ''
               lake env true
-              grpc=.lake/packages/lean-grpc
-              for patch in \
+              # Later patches can replace earlier context (Proto/Wire.lean).
+              # Check each applied run as a single stream, longest prefix first.
+              apply_stack() {
+                local dir=$1 n
+                shift
+                local -a missing=()
+                while (($#)); do
+                  for ((n=$#; n>0; n--)); do
+                    if cat "''${@:1:n}" | git -C "$dir" apply --reverse --check 2>/dev/null; then break; fi
+                  done
+                  if ((n == 0)); then missing+=("$1"); n=1; fi
+                  shift "$n"
+                done
+                if ((''${#missing[@]})); then cat "''${missing[@]}" | git -C "$dir" apply; fi
+              }
+              apply_stack .lake/packages/lean-grpc \
                 ${./packaging/patches/lean-grpc-compression-pipes.patch} \
                 ${./packaging/patches/lean-grpc-finished-body.patch} \
                 ${./packaging/patches/lean-grpc-unary-encodings.patch} \
                 ${./packaging/patches/lean-grpc-module-system.patch} \
-                ${./packaging/patches/lean-grpc-total-decode.patch}; do
-                if ! git -C "$grpc" apply --reverse --check "$patch" 2>/dev/null; then
-                  git -C "$grpc" apply "$patch"
-                fi
-              done
-              blueprint=.lake/packages/VersoBlueprint
-              for patch in \
+                ${./packaging/patches/lean-grpc-total-decode.patch}
+              apply_stack .lake/packages/VersoBlueprint \
                 ${./packaging/patches/verso-blueprint-local-graph.patch} \
                 ${./packaging/patches/verso-blueprint-build-metadata.patch} \
-                ${./packaging/patches/verso-blueprint-v437-html.patch}; do
-                if ! git -C "$blueprint" apply --reverse --check "$patch" 2>/dev/null; then
-                  git -C "$blueprint" apply "$patch"
-                fi
-              done
+                ${./packaging/patches/verso-blueprint-v437-html.patch}
             '';
           };
         in
