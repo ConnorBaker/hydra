@@ -1,4 +1,3 @@
-import Batteries.Tactic.OpenPrivate
 import HydraQueue.ReportMaterialization
 import HydraWeb.Jobsets.DurableEvaluator
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -53,33 +52,40 @@ private def contested (arrivals : Std.Mutex Nat) (key : Key) (snapshot : Snapsho
 
 -- Two real registrations retain the same derivation and output. Crossing
 -- the producer binding or attempt must stop before creating any intent.
-open private DurableEvaluator.applyPage DurableEvaluator.initialAt from HydraWeb.Jobsets.DurableEvaluator in
 private def observed (intents : DurableEvaluator.Register ByteArray)
     (run other : DurableReceipt) : IO Key := do
   let job : Hydra.Evaluator.Iets.Job := ⟨drv, #[("out", some out)]⟩
   let calls ← IO.mkRef 0
-  let counted := { intents with ensure := fun item => do
-    calls.modify (· + 1)
-    intents.ensure item }
+  let counted := { intents with
+    ensure := fun item => do calls.modify (· + 1); intents.ensure item
+    ensureBatch? := some fun items => do calls.modify (· + 1); intents.ensureBatch items }
+  let receipts ← IO.mkRef (#[] : Array (RealizationHandoff.SelectedIntent × Key))
   let apply := fun attempt source => do
+    let opening ← IO.mkRef true
     let evaluator : DurableEvaluator (Hydra.Evaluator.Iets.Report × String) Hydra.Evaluator.Iets.Job
         Hydra.Evaluator.Iets.Diagnostic Hydra.Evaluator.Iets.Job ByteArray := {
       source := run.binding.producer.reportSource
-      reader := ⟨fun _ _ _ => pure (.page ⟨attempt, source, 0, #[⟨0, (⟨name, .ok job⟩, "row")⟩], none⟩)⟩
+      reader := ⟨fun _ _ _ => do
+        -- Pass the opening check. Cross only the page that supplies work.
+        if ← opening.modifyGet (fun first => (first, false)) then
+          return .page ⟨run.attempt, run.binding.producer.reportSource, 0, #[], none⟩
+        return .page ⟨attempt, source, 0, #[⟨0, (⟨name, .ok job⟩, "row")⟩], some ⟨1, .succeeded⟩⟩⟩
       interpret := fun pair => (pair.1.name, pair.1.result)
       observeJob := ReportMaterialization.observeJob
       outputs := fun selected => selected.outputs.map Prod.fst
       evidence := fun c _ => WorkEvidence.encode c.job.drvPath c.job.outputs
       start := pure () }
-    DurableEvaluator.applyPage run evaluator (DurableEvaluator.initialAt run.attempt run evaluator) counted 1
+    (DurableEvaluator.session run evaluator).coordinate counted 1 {maxIdlePolls := 0, wait := pure ()}
+      (fun item key => receipts.modify (·.push (item, key)))
   let .error (.materialization (.remote .wrongSource)) ← apply run.attempt other.binding.producer.reportSource
     | throw (IO.userError "another producer supplied the same job for this attempt")
   let .error (.materialization (.remote .wrongAttempt)) ← apply other.attempt run.binding.producer.reportSource
     | throw (IO.userError "another attempt supplied this job")
   require ((← calls.get) == 0) "crossed evidence reached registration"
-  let .ok page ← apply run.attempt run.binding.producer.reportSource
+  let .ok ⟨1, .succeeded⟩ ← apply run.attempt run.binding.producer.reportSource
     | throw (IO.userError "the attributed job did not reach registration")
-  let #[(item, key)] := page.registrations | throw (IO.userError "expected one selected intent")
+  require ((← calls.get) == 1) "expected one registration call"
+  let #[(item, key)] ← receipts.get | throw (IO.userError "expected one selected intent")
   let work ← WorkEvidence.decode item
   require (item.origin == ⟨run.attempt, name, "out"⟩ && item.ordinal == 0 && item.evidence == evidence &&
     work.derivationPath == drv && work.outputs == job.outputs) "the selected job changed on replay"

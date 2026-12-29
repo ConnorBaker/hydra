@@ -354,7 +354,7 @@ open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Protocol.ReportMaterialization.Ordered (Prefix session round success prefix_trace checkpoint_iff)
-open Hydra.Realization.Registration (Intent Origin)
+open Hydra.Realization.Registration (Intent Origin Result)
 open Hydra.WP Std.WP
 
 variable {Id Input Provenance Event Job Diagnostic Terminal Observation Selection Evidence : Type}
@@ -624,30 +624,146 @@ public theorem registerRows_lost (prior : Table) (rows : Array (ReportAt Event))
   · cases last with | unanswered _ lost =>
       exact ⟨pairs, item, rest, first, row, later, z, next, u, split, ord.symm, rfl, producer, fold, starts, step, history, lost⟩
 
+/-- The batch has no work, or it obtains one reply array, matches the
+registered prefix positionally and runs each callback in order. Surplus
+replies are ignored. Neither case asserts durable registry effects. -/
+@[expose] public def BatchRounds (s : World) (pairs : List (Item × Key)) (t : World) : Prop :=
+  (pairs = [] ∧ s = t) ∨
+  (pairs ≠ [] ∧ ∃ results u,
+    registry.ensureBatch (pairs.map Prod.fst).toArray s = .ok results u ∧
+    pairs.map (fun p => Result.registered p.2) <+: results.toList ∧
+    forM pairs (fun p => onReceipt p.1 p.2) u = .ok () t)
+
+/-- Locate a returned pair in that very batch, with the callback worlds
+connected to the reply and to both adjacent runs of callbacks. -/
+public theorem BatchRounds.notified {registry : Registry Attempt (List String) Selection Evidence}
+    {onReceipt : Item → Key → IO Unit} {pairs : List (Item × Key)} {item : Item} {key : Key}
+    (rounds : BatchRounds registry onReceipt s pairs t) (mem : (item, key) ∈ pairs) :
+    ∃ before after results u v w, pairs = before ++ (item, key) :: after ∧
+      registry.ensureBatch (pairs.map Prod.fst).toArray s = .ok results u ∧
+      pairs.map (fun p => Result.registered p.2) <+: results.toList ∧
+      forM before (fun p => onReceipt p.1 p.2) u = .ok () v ∧
+      onReceipt item key v = .ok () w ∧
+      forM after (fun p => onReceipt p.1 p.2) w = .ok () t := by
+  rcases rounds with ⟨rfl, _⟩ | ⟨_, results, u, batch, replies, callbacks⟩
+  · contradiction
+  obtain ⟨before, after, pos⟩ := List.append_of_mem mem
+  rw [pos, List.forM_append, List.forM_cons] at callbacks
+  obtain ⟨⟨⟩, v, earlier, rest⟩ := EIO.bind_ok callbacks
+  obtain ⟨⟨⟩, w, callback, later⟩ := EIO.bind_ok rest
+  exact ⟨before, after, results, u, v, w, pos, batch, replies, earlier, callback, later⟩
+
+private theorem scanRows_returns (prior : Table) (rows : Array (ReportAt Event)) (next : Table) (pending : Array Item)
+    (ok : Core.scanRows interpret observe attempt prior rows select evidence = (next, pending, none)) :
+    rows.toList.foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some (next, pending.toList) := by
+  unfold Core.scanRows at ok
+  refine Std.WP.Id.of_run_eq_wp ok (fun result => result.2.2 = none →
+    rows.toList.foldlM (appendRow interpret observe attempt select evidence) (prior, []) =
+      some (result.1, result.2.1.toList)) ?_ rfl
+  clear ok
+  set_option experimental.vcgen true in vcgen
+  case inv1 =>
+    exact fun pref suff ⟨ret, table, items⟩ => match ret with
+      | none => pref.foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some (table, items.toList)
+      | some (_, _, failure) => suff = [] ∧ failure ≠ none
+  case inv2 =>
+    rename_i items _ report _
+    exact fun sels _ out => out.toList = items.toList ++ sels.map (report.intent evidence)
+  case vc1 => rfl
+  case vc2 => subst_vars; exact (‹_ ∧ _ ≠ _›.2 rfl).elim
+  case vc3 => rename_i h _; subst_vars; simpa only [Std.Internal.ForIn.toList_array] using h
+  case vc4 => exact ⟨rfl, Option.some_ne_none _⟩
+  case vc6 => exact (List.append_nil _).symm
+  case vc8 => simp only [pending, Array.toList_push, List.map_append, List.map_singleton, List.append_assoc, *]
+  all_goals
+    rw [Std.Internal.ForIn.toList_array] at *
+    cases ‹Option (Table × Array Item × Option Error)›
+    · simp only [List.foldlM_append, List.foldlM_cons, List.foldlM_nil, Option.bind_eq_bind,
+        Option.bind_some, Option.pure_def, appendRow, Except.toOption, requests, table, List.append_nil, *]
+    · cases ‹_ ∧ _›.1
+
+private theorem registerRowsBatch_returns (prior : Table) (rows : Array (ReportAt Event)) (next : Table) (pairs : Pairs)
+    (ok : Core.registerRowsBatch interpret observe registry attempt prior rows select evidence onReceipt s =
+      .ok (.ok (next, pairs)) t) :
+    ∃ pending, Core.scanRows interpret observe attempt prior rows select evidence = (next, pending, none) ∧
+      pairs.toList.map Prod.fst = pending.toList ∧ BatchRounds registry onReceipt s pairs.toList t := by
+  apply Triple.of_ok ok; clear ok; unfold Core.registerRowsBatch
+  generalize Core.scanRows interpret observe attempt prior rows select evidence = info
+  obtain ⟨table, pending, err⟩ := info
+  have complete (noErr : ∀ e, err ≠ some e) :=
+    congrArg (fun end? => (table, pending, end?)) (Option.eq_none_iff_forall_ne_some.mpr noErr)
+  set_option experimental.vcgen true in vcgen
+  -- Each callback advances both the response prefix and the returned pairs by one.
+  case inv1 =>
+    rename_i u _
+    exact fun pref suff ⟨ret, pairs⟩ v => match ret with
+      | some (.ok _) => False
+      | some (.error _) => suff = []
+      | none => pairs.toList.map Prod.fst = pref ∧
+          pairs.toList.map (fun p => Result.registered p.2) = results.toList.take pairs.size ∧
+          forM pairs.toList (fun p => onReceipt p.1 p.2) u = .ok () v
+  case vc1 => exact ⟨rfl, rfl, by dsimp only [registrations]; rw [List.forM_nil, EIO.pure_eq]⟩
+  case vc5 =>
+    rename_i ret _ _ inv _ reply _ _ called
+    rcases ret with _ | (_ | _) <;> dsimp only at inv <;> try contradiction
+    obtain ⟨ordered, received, earlier⟩ := inv
+    dsimp only [registrations]
+    rw [Array.toList_push, Array.size_push, List.map_append, List.map_append, ordered, received,
+      List.take_add_one, Array.getElem?_toList, reply]
+    refine ⟨rfl, rfl, ?_⟩
+    rw [List.forM_append, List.forM_cons, List.forM_nil, EIO.bind_of_ok _ earlier,
+      EIO.bind_of_ok _ called, EIO.pure_eq]
+  case vc6 | vc7 => rfl
+  all_goals
+    subst_vars
+    first | contradiction | obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj ‹Except.ok _ = Except.ok _›)
+  all_goals refine ⟨pending, complete ‹_›, ?_⟩
+  case vc4 =>
+    rw [Std.Internal.ForIn.toList_array] at *
+    dsimp only at *
+    obtain ⟨ordered, received, called⟩ := ‹_ = pending.toList ∧ _›
+    refine ⟨ordered, .inr ⟨?_, results, _, ?_, ?_, called⟩⟩
+    · intro nil; rw [nil, List.map_nil] at ordered
+      have head := ‹pending[0]? = some _›
+      rw [← Array.getElem?_toList, ← ordered] at head; contradiction
+    · rwa [ordered, Array.toArray_toList]
+    · rw [received]; exact List.take_prefix _ _
+  case vc10 =>
+    refine ⟨?_, .inl ⟨rfl, rfl⟩⟩
+    change [] = pending.toList; symm
+    rw [← List.head?_eq_none_iff, List.head?_eq_getElem?, Array.getElem?_toList]
+    exact Option.eq_none_iff_forall_ne_some.mpr ‹_›
+
 variable {Source : Type}
 local notation "Checkpoint" => Core.State Source Id Input Provenance Event Job Diagnostic Terminal
 local notation "Page" => Core.Progress Source Id Input Provenance Event Job Diagnostic Terminal Selection Evidence
 
 private theorem step_spec [DecidableEq Source] [DecidableEq Event] [DecidableEq Terminal]
-    (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat) {res : Except Error Page}
-    (ok : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s = .ok res t)
+    (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat)
+    {mode : Core.RegistrationMode} {res : Except Error Page}
+    (ok : Core.step mode reader interpret observe registry prior limit select evidence onReceipt s = .ok res t)
     (notRemote : ∀ e, res ≠ .error (.remote e)) :
     ∃ progress u, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
+      let register := match mode with
+        | .sequential => Core.registerRows (onReceipt := onReceipt)
+        | .batch => Core.registerRowsBatch (onReceipt := onReceipt)
+      let run := register interpret observe registry prior.cursor.attempt prior.table progress.reports select evidence u
       match res with
       | .ok page => ∃ accepted,
-          Core.registerRows interpret observe registry prior.cursor.attempt prior.table
-            progress.reports select evidence onReceipt u = .ok (.ok (accepted, page.registrations)) t ∧
+          run = .ok (.ok (accepted, page.registrations)) t ∧
           page.state.cursor = progress.cursor ∧
           page.state.table = (match progress.cursor.outcome with | none => accepted | some o => accepted.finish o)
-      | .error e =>
-          Core.registerRows interpret observe registry prior.cursor.attempt prior.table
-            progress.reports select evidence onReceipt u = .ok (.error e) t := by
-  apply Triple.of_ok ok; unfold Core.step
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
-    first
-    | exact (notRemote _ rfl).elim
-    | (refine ⟨_, _, ‹_›, _, ‹_›, rfl, ?_⟩; dsimp only; cases progress.cursor.outcome <;> rfl)
-    | exact ⟨_, _, ‹_›, ‹_›⟩
+      | .error e => run = .ok (.error e) t := by
+  simp only [Core.step, pure_bind, EIO.bind_ok_iff] at ok
+  obtain ⟨report, u, poll, rest⟩ := ok
+  cases report with
+  | error _ => exact (notRemote _ (EIO.pure_ok rest).1.symm).elim
+  | ok progress =>
+    obtain ⟨result, _, registered, rest⟩ := EIO.bind_ok rest
+    refine ⟨progress, u, poll, ?_⟩
+    rcases result with e | ⟨table, receipts⟩ <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
+    · exact registered
+    · exact ⟨table, registered, rfl, by dsimp only; cases progress.cursor.outcome <;> rfl⟩
 
 /-- The actual step polls once, selects from just those fresh rows, and
 returns the corresponding receipts. Finishing the table is a separate
@@ -664,6 +780,23 @@ public theorem step_returns [DecidableEq Source] [DecidableEq Event] [DecidableE
     step_spec interpret observe registry select evidence onReceipt reader prior limit ok (by simp)
   obtain ⟨order, rounds⟩ := registerRows_returns interpret observe registry _ select evidence onReceipt prior.table _ _ _ hreg
   exact ⟨progress, u, accepted, poll, order, rounds, cursor, table⟩
+
+/-- Batch mode classifies the same fresh rows. Its replies and callbacks
+belong to one ordered exchange starting in the exact post-poll world. -/
+public theorem step_batch_returns [DecidableEq Source] [DecidableEq Event] [DecidableEq Terminal]
+    (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat) (page : Page)
+    (ok : Core.step .batch reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t) :
+    ∃ progress u table, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
+      progress.reports.toList.foldlM (appendRow interpret observe prior.cursor.attempt select evidence) (prior.table, []) =
+        some (table, page.registrations.toList.map Prod.fst) ∧
+      BatchRounds registry onReceipt u page.registrations.toList t ∧ page.state.cursor = progress.cursor ∧
+      page.state.table = (match progress.cursor.outcome with | none => table | some outcome => table.finish outcome) := by
+  obtain ⟨progress, u, poll, accepted, hreg, cursor, table⟩ :=
+    step_spec interpret observe registry select evidence onReceipt reader prior limit ok (by simp)
+  obtain ⟨pending, scan, paired, rounds⟩ :=
+    registerRowsBatch_returns interpret observe registry _ select evidence onReceipt prior.table _ _ _ hreg
+  refine ⟨progress, u, accepted, poll, ?_, rounds, cursor, table⟩
+  rw [paired]; exact scanRows_returns interpret observe _ select evidence _ _ _ pending scan
 
 omit [DecidableEq Job] [DecidableEq Diagnostic] in
 /-- The page gate used by `consume` skips only empty batches. If notification

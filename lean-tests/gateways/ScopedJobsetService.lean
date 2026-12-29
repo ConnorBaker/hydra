@@ -64,6 +64,13 @@ open Hydra.Protocol.JobsetGateway in
       ⟨a, #["new", "keep", "new-drv", "new"], #[]⟩] &&
     (compareRunDetails base { target with run.builds := #[build, after] }).inputDiffs.isEmpty
 
+-- A caller must not be able to pair one report's name index with another's rows.
+open Hydra.Web.Jobsets in
+example : EvaluatedJobs := by
+  fail_if_success constructor
+  fail_if_success unfold EvaluatedJobs; apply Std.Shrink.deflate
+  exact .ofArray #[]
+
 open Hydra.Web.Jobsets in
 private def paritySelections : IO Unit := do
   let a : Selection := ⟨["a.b"], "out"⟩
@@ -94,7 +101,7 @@ private def paritySelections : IO Unit := do
   let stored : ProjectInfo := { name := "p", displayName := "P", owner := "owner", jobsets := #["old", "old"] }
   let store ← Std.Mutex.new { initial with
     projects := initial.projects.insert "p" stored
-    evaluatedByJobset := initial.evaluatedByJobset.insert ("p", "n") jobs }
+    evaluatedByJobset := initial.evaluatedByJobset.insert ("p", "n") (.ofArray jobs) }
   let hooks : ParityHooks := {
     base := svc, upsertJobsetEntry := fun _ => pure (.ok ()), cloneJobsetEntry := fun _ => pure (.ok ())
     deleteJobsetEntry := fun _ _ => pure (.ok ()), deleteProjectEntries := fun _ => pure (.ok 0)
@@ -103,6 +110,11 @@ private def paritySelections : IO Unit := do
   let unselected : EvaluatedJobRow := ⟨b.name, #["dev"], false, some .failed⟩
   check (localRows == #[⟨a.name, #["dev", "out"], true, some .failed⟩, ⟨a.name, #[], true, some .failed⟩,
     absent, absent, unselected, unselected]) "reported names, remaining selections and unselected builds"
+  let snapshot ← store.atomically get
+  let updated := (snapshot.recordEvaluated "p" "n" b.name #[]).recordEvaluated "p" "n" a.name #["new"]
+  check (updated.evaluatedByJobset[("p", "n")]?.map EvaluatedJobs.toArray ==
+    some #[(a.name, #["new"]), (a.name, #[]), (b.name, #[])] &&
+    snapshot.evaluatedByJobset[("p", "n")]?.map EvaluatedJobs.toArray == some jobs) "first replacement and snapshot"
   let live : Summary := ⟨"p", "n", true, none⟩
   let other := {live with project := "a"}
   let roster := {svc with list := pure #[live, other, { live with name := "old" }, live, other]}

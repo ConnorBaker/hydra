@@ -97,13 +97,14 @@ public theorem recover_record (journal : Journal Event) (events : Set Event) :
 /-- Rebuilding after acknowledgement agrees with the corresponding explicit queue update. -/
 public theorem recover_acknowledge (journal : Journal Event) (events : Set Event) :
     (journal.acknowledge events).recover = journal.recover.acknowledge events := by
-  apply Queue.ext <;> ext event <;>
-    simp only [recover, pending, acknowledge, Queue.acknowledge, Set.mem_union, Set.mem_sdiff,
-      Set.mem_inter_iff] <;>
-    by_cases h1 : event ∈ journal.occurred <;>
-    by_cases h2 : event ∈ journal.acknowledged <;>
-    by_cases h3 : event ∈ events <;>
-    simp [h1, h2, h3]
+  apply Queue.ext
+  · change journal.occurred \ (journal.acknowledged ∪ events ∩ journal.occurred) =
+      (journal.occurred \ journal.acknowledged) \ events
+    rw [← Set.sdiff_inter_sdiff, Set.sdiff_inter_self_eq_sdiff, Set.sdiff_inter_sdiff,
+      Set.sdiff_sdiff]
+  · change journal.acknowledged ∪ events ∩ journal.occurred =
+      journal.acknowledged ∪ events ∩ (journal.occurred \ journal.acknowledged)
+    rw [← Set.inter_sdiff_assoc, Set.union_sdiff_self]
 
 /-- The observations commute for a commit and acknowledgement on disjoint identities. -/
 public theorem record_acknowledge_comm (journal : Journal Event) (entries receipts : Set Event)
@@ -197,10 +198,7 @@ variable {Key Value Receipt : Type*}
 public theorem updateEntry_eq_update [DecidableEq Key]
     (state : State Key Value Receipt) (key : Key) (value : Option (Entry Value Receipt)) :
     updateEntry state key value = Function.update state key value := by
-  funext k
-  by_cases h : k = key
-  · subst h; simp [updateEntry]
-  · simp [updateEntry, h]
+  exact funext fun k => (Function.update_apply state key value k).symm
 
 /-- Interpret the keyed records as a set-level `Journal` over `(Key × Value)`. -/
 @[expose] public def State.journal (state : State Key Value Receipt) : Journal (Key × Value) where
@@ -216,73 +214,41 @@ public inductive Step [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt
   | acknowledge (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt) :
       Step state (state.acknowledge key binding receipt).2
 
+/-- Acknowledging an entry has no effect on other keys. -/
+private theorem State.acknowledge_other [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
+    (state : State Key Value Receipt) {k key : Key} (diff : k ≠ key) (binding : Value) (receipt : Receipt) :
+    (state.acknowledge key binding receipt).2 k = state k := by
+  unfold State.acknowledge
+  split <;> try rfl
+  split <;> try rfl
+  split <;> first | rfl | exact ite_eq_right diff
+
 /-- Every step preserves all previously accepted receipts. -/
 @[expose] public def receiptsHom [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt] :
     Hom (State Key Value Receipt) Key Value Receipt where
   records := State.receipts
   step := Step
-  preserves := by
-    intro before after step k rec h
+  preserves {before after} step k rec h := by
+    suffices after k = before k by unfold State.receipts; rw [this]; exact h
     cases step with
     | record key binding =>
-      cases atKey : before key with
-      | none =>
-        have diff : k ≠ key := by
-          intro same
-          subst same
-          simp [State.receipts, atKey] at h
-        simpa [State.record, atKey, State.receipts, updateEntry_eq_update,
-          Function.update_of_ne diff] using h
-      | some entry =>
-        simpa [State.record, atKey] using h
+      unfold State.record
+      split
+      · rename_i missing
+        have different : k ≠ key := fun eq => by simp [State.receipts, eq, missing] at h
+        exact ite_eq_right different
+      · rfl
     | acknowledge key binding receipt =>
-      cases atKey : before key with
-      | none => simpa [State.acknowledge, atKey] using h
-      | some entry =>
-        obtain ⟨b, r⟩ := entry
-        by_cases sameBinding : b = binding
-        · cases r with
-          | none =>
-            have diff : k ≠ key := by
-              intro same
-              subst same
-              simp [State.receipts, atKey] at h
-            simpa [State.acknowledge, atKey, sameBinding, State.receipts, updateEntry_eq_update,
-              Function.update_of_ne diff] using h
-          | some prior =>
-            simpa [State.acknowledge, atKey, sameBinding] using h
-        · simpa [State.acknowledge, atKey, sameBinding] using h
+      by_cases same : k = key
+      · subst k
+        rcases found : before key with _ | ⟨b, _ | prior⟩ <;> simp [State.receipts, found] at h
+        simp [State.acknowledge, found]; split <;> exact found
+      · exact before.acknowledge_other same binding receipt
 
 /-- A pending pair has its binding at `key` and no accepted receipt. -/
 public theorem State.mem_pending_iff (state : State Key Value Receipt) (key : Key) (binding : Value) :
     (key, binding) ∈ state.journal.pending ↔ state key = some ⟨binding, none⟩ := by
-  cases lookup : state key with
-  | none => simp [State.journal, Journal.pending, lookup]
-  | some entry =>
-    cases entry with
-    | mk b receipt =>
-      cases receipt <;> simp [State.journal, Journal.pending, lookup]
-
-/-- First acceptance changes the journal by acknowledging `(key, binding)`. -/
-private theorem State.journal_acknowledge_fresh [DecidableEq Key] [DecidableEq Value]
-    [DecidableEq Receipt] (state : State Key Value Receipt) (key : Key) (binding : Value)
-    (receipt : Receipt) (pending : state key = some ⟨binding, none⟩) :
-    (state.acknowledge key binding receipt).2.journal =
-      state.journal.acknowledge {(key, binding)} := by
-  simp only [State.acknowledge, pending, ne_eq, not_true_eq_false, ite_false, updateEntry_eq_update]
-  apply Journal.ext
-  · ext candidate
-    by_cases same : candidate.1 = key
-    · simp [State.journal, Journal.acknowledge, same, pending]
-    · simp [State.journal, Journal.acknowledge, Function.update_of_ne same]
-  · ext candidate
-    by_cases same : candidate.1 = key
-    · obtain ⟨id, b⟩ := candidate
-      change id = key at same
-      subst id
-      simp [State.journal, Journal.acknowledge, pending, eq_comm]
-    · have different : candidate ≠ (key, binding) := fun equal => same (congrArg Prod.fst equal)
-      simp [State.journal, Journal.acknowledge, Function.update_of_ne same, different]
+  rcases lookup : state key with _ | ⟨b, _ | prior⟩ <;> simp [State.journal, Journal.pending, lookup]
 
 /-- Exact replay of an accepted receipt preserves the durable entry. -/
 public theorem State.acknowledge_replay [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
@@ -301,55 +267,46 @@ private theorem acknowledge_unchanged {Event : Type*} (journal : Journal Event) 
     obtain rfl := Set.mem_singleton_iff.mp member
     exact known occurred
 
-/-- Project any receipt operation to the corresponding journal acknowledgement. -/
+/-- First acceptance changes the journal by acknowledging `(key, binding)`. -/
+private theorem State.journal_acknowledge_fresh [DecidableEq Key] [DecidableEq Value]
+    [DecidableEq Receipt] (state : State Key Value Receipt) (key : Key) (binding : Value)
+    (receipt : Receipt) (pending : state key = some ⟨binding, none⟩) :
+    (state.acknowledge key binding receipt).2.journal =
+      state.journal.acknowledge {(key, binding)} := by
+  apply Journal.ext <;> ext ⟨k, b⟩ <;> by_cases same : k = key
+  case neg | neg => simp [State.journal, Journal.acknowledge, state.acknowledge_other same, same]
+  all_goals simp [State.journal, Journal.acknowledge, same, pending, State.acknowledge, updateEntry, eq_comm]
+
+/-- Only a pending occurrence can change either representation. -/
 public theorem State.journal_acknowledge [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
     (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt) :
     (state.acknowledge key binding receipt).2.journal =
       state.journal.acknowledge {(key, binding)} := by
-  cases found : state key with
-  | none =>
-    rw [acknowledge_unchanged]
-    · simp [State.acknowledge, found]
-    · simp [State.journal, found]
-  | some entry =>
-    by_cases sameBinding : entry.binding = binding
-    · cases existing : entry.receipt with
-      | none =>
-        apply State.journal_acknowledge_fresh
-        have equal : entry = ⟨binding, none⟩ := by cases entry; simp_all
-        simpa only [equal] using found
-      | some prior =>
-        rw [acknowledge_unchanged]
-        · simp [State.acknowledge, found, sameBinding, existing]
-        · intro _
-          refine ⟨prior, found.trans ?_⟩
-          congr
-          cases entry
-          simp_all
-    · rw [acknowledge_unchanged]
-      · simp [State.acknowledge, found, sameBinding]
-      · simp [State.journal, found, sameBinding]
+  by_cases pending : (key, binding) ∈ state.journal.pending
+  · exact state.journal_acknowledge_fresh key binding receipt ((state.mem_pending_iff ..).mp pending)
+  rw [acknowledge_unchanged _ _ (fun occurred => by
+    by_contra absent
+    exact pending ⟨occurred, absent⟩)]
+  rw [state.mem_pending_iff] at pending
+  unfold State.acknowledge
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  rename_i entry stored same _ missing
+  exact (pending (stored.trans (congrArg some (Entry.ext (not_ne_iff.mp same) missing)))).elim
 
 private theorem record_replayed [DecidableEq Key] [DecidableEq Value]
     (state : State Key Value Receipt) (key : Key) (binding : Value) :
     (state.record key binding).1 = .replayed ↔ ∃ prior, state key = some ⟨binding, prior⟩ := by
-  cases found : state key with
-  | none => simp [State.record, found]
-  | some entry =>
-    obtain ⟨b, prior⟩ := entry
-    simp [State.record, found]
+  rcases found : state key with _ | ⟨b, prior⟩ <;> simp [State.record, found]
 
 private theorem acknowledgement_replayed [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
     (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt) :
     (state.acknowledge key binding receipt).1 = .replayed ↔
       state key = some ⟨binding, some receipt⟩ := by
-  cases found : state key with
-  | none => simp [State.acknowledge, found]
-  | some entry =>
-    obtain ⟨b, prior⟩ := entry
-    by_cases same : b = binding
-    · cases prior <;> simp [State.acknowledge, found, same]
-    · simp [State.acknowledge, found, same]
+  rcases found : state key with _ | ⟨b, _ | prior⟩
+  · simp [State.acknowledge, found]
+  all_goals by_cases same : b = binding <;> simp [State.acknowledge, found, same]
 
 /-- At one key the two replay tests characterize the whole retained entry. -/
 public theorem replay_tests_iff [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
@@ -359,27 +316,15 @@ public theorem replay_tests_iff [DecidableEq Key] [DecidableEq Value] [Decidable
       ∀ receipt, (left.acknowledge key binding receipt).1 = .replayed ↔
         (right.acknowledge key binding receipt).1 = .replayed) ↔ left key = right key := by
   simp only [record_replayed, acknowledgement_replayed]
-  constructor
-  · intro agree
-    cases l : left key with
-    | none =>
-      cases r : right key with
-      | none => rfl
-      | some e =>
-        obtain ⟨b, p⟩ := e
-        obtain ⟨_, bad⟩ := (agree b).1.mpr ⟨p, r⟩
-        cases l.symm.trans bad
-    | some e =>
-      obtain ⟨b, p⟩ := e
-      obtain ⟨q, found⟩ := (agree b).1.mp ⟨p, l⟩
-      cases p with
-      | some receipt => exact ((agree b).2 receipt |>.mp l).symm
-      | none =>
-        cases q with
-        | none => exact found.symm
-        | some receipt => cases l.symm.trans ((agree b).2 receipt |>.mpr found)
-  · intro same
-    simp [same]
+  refine ⟨fun agree => Option.ext ?_, fun same => by simp [same]⟩
+  rintro ⟨b, _ | receipt⟩
+  · have pending_iff (state : State Key Value Receipt) :
+        state key = some ⟨b, none⟩ ↔ (∃ r, state key = some ⟨b, r⟩) ∧
+          ¬ ∃ r, state key = some ⟨b, some r⟩ := by
+      rcases state key with _ | ⟨v, _ | r⟩ <;> simp
+    rw [pending_iff, pending_iff, (agree b).1]
+    exact and_congr_right' (not_congr (exists_congr (agree b).2))
+  · exact (agree b).2 receipt
 
 /-- Permuting proposals of different receipts for the same key can change its retained evidence. -/
 public theorem conflicting_receipts_are_order_sensitive :

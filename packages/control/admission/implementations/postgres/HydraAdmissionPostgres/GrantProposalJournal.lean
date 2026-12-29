@@ -57,18 +57,10 @@ private def parseEntry (row : String) : IO State := do
   let invalid := IO.userError invalidMessage
   let [request, generation, operation, claimant, stamp, hex, receipt] := row.splitOn ":"
     | throw invalid
-  let expected ← if stamp.isEmpty then pure none else
-    some <$> IO.ofExcept (Sql.parseNat invalidMessage stamp)
+  let expected ← Sql.parseOptionalNatIO invalidMessage stamp
   let some descriptor := Sql.decodeBlob hex >>= String.fromUTF8? | throw invalid
-  let decode := Sql.decodeUInt64
-  buildState
-    (key := ⟨← decode request, ← decode generation⟩)
-    (operation := ← decode operation)
-    (claimant := ← decode claimant)
-    (expected := expected)
-    (descriptor := descriptor)
-    (receipt := if receipt.isEmpty then none else some receipt)
-    (parseReceipt := decodeReceipt invalidMessage)
+  decodeEntry Sql.decodeUInt64 request generation operation claimant expected descriptor
+    (if receipt.isEmpty then none else some receipt) (Sql.parseNatIO invalidMessage)
 
 private def encodeDescriptorSql (text : String) : IO String := do
   discard <| Sql.encodeDispatchDescriptor text

@@ -73,7 +73,7 @@ public theorem RemoteService.readRun_unscheduled_builds
         started none a = .ok pending b ∧
       pending.mapM (fun row => (liftM (row.finish deadline) : IO Build)) c = .ok shown.val.builds t := by
   open Hydra.WP in
-  unfold readRun finishRun at read
+  unfold readRun finishRun finalizePendingBuilds at read
   obtain ⟨observed, _, _, read⟩ := EIO.bind_ok read
   simp only [direct, Option.bind_none, pure_bind] at read
   peel_eio at read

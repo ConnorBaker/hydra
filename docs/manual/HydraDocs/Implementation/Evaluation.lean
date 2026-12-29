@@ -103,8 +103,8 @@ Binds each attempt to an explicit input, 32-byte operation token, profile bytes,
 Authority-qualified `StartAtAuthority` and `Prelaunch` calls enforce isolated sockets, status envelopes, and 32-byte tokens (`transport_refinement`); retrying a lost committed Begin at the same authority replays `existing` (or observes a prelaunch seal), whereas changing the token returns `failedPrecondition`.
 :::
 
-:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "scoped-jobset-registration, bounded-page-delivery-refinement") (lean := "Hydra.Evaluator.SQLiteJournal.readBounded, Hydra.Evaluator.PostgresJournal.Protected.readBounded, Hydra.Evaluator.Grpc.readPage")
-Bounded unary journal reads (up to 256 rows within 4 MiB) shrink limits on `RESOURCE_EXHAUSTED` and fall back to 1 MiB ranged blob/component/open-source pulls up to `reportReconstructionBytes` (default 16 MiB) before advancing `Remote.Cursor`.
+:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "scoped-jobset-registration, bounded-page-delivery-refinement") (lean := "Hydra.Evaluator.SQLiteJournal.readBounded, Hydra.Evaluator.PostgresJournal.Protected.readBounded, Hydra.Evaluator.Grpc.readPage, Hydra.Evaluator.Grpc.PageWire.BlobQuery.Chunk")
+Bounded unary journal reads (up to 256 rows within 4 MiB) shrink limits on `RESOURCE_EXHAUSTED` and fall back to 1 MiB ranged blob/component/open-source pulls up to `reportReconstructionBytes` (default 16 MiB) before advancing `Remote.Cursor`. The request determines the chunk type. The decoder still checks the received kind, position and byte bounds.
 :::
 
 :::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, managed-start-recovery, ordered-range-session, report-inbox-exact-retention") (lean := "Hydra.Evaluator.Remote.Poll.fresh, Hydra.Evaluator.ReportRanges.History.protected_pull, Hydra.Evaluator.Grpc.Fallback.acknowledged")
@@ -162,6 +162,6 @@ Indexed demand agrees with charging each effective successor the per-resource ma
 Fresh grants and freshly staged swaps, including those with a caller token, satisfy `fitsPolicy`. Replay alone does not certify the input state. A state fits exactly when simultaneous demand respects every resource limit and effective holds respect the optional cap in every lane.
 :::
 
-:::theorem "group-charge-reindexing" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_preserves_old, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_new_is_none")
-For a charge vector aligned with a duplicate-free old inventory, reindexing preserves the charge of every matching name. A name absent from the old inventory receives `none`, not an explicit zero.
+:::theorem "group-charge-reindexing" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_preserves_old, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_new_is_none, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.mapChargeSources_spec")
+The SQL index emitter and vector interpreter select the first old position for each new name. For a charge vector aligned with a duplicate-free old inventory, reindexing preserves the charge of every matching name. A name absent from the old inventory receives `none`, not an explicit zero.
 :::

@@ -39,25 +39,18 @@ public def getOrOpen {Key Entry : Type} [BEq Key] [Hashable Key]
   if let some entry ← pool.cache.atomically (return (← get)[key]?) then
     return entry
   let fresh ← openEntry
-  let (chosen, duplicate?) ← pool.cache.atomically do
-    let map ← get
-    if let some winner := map[key]? then
-      return (winner, some fresh)
-    set (map.insert key fresh)
-    return (fresh, none)
-  if let some dup := duplicate? then
-    pool.closeEntry dup
-  return chosen
+  let previous ← pool.cache.atomically <| modifyGet (·.getThenInsertIfNew? key fresh)
+  if let some winner := previous then
+    pool.closeEntry fresh
+    return winner
+  return fresh
 
 /-- Atomically drain all cached entries from the pool and close them outside
 the cache mutex. Attempts to close every entry even if one fails, rethrowing
 the first error afterward. -/
 public def closeAll {Key Entry : Type} [BEq Key] [Hashable Key]
     (pool : KeyedResourcePool Key Entry) : IO Unit := do
-  let entries ← pool.cache.atomically do
-    let map ← get
-    set ({} : Std.HashMap Key Entry)
-    return map.values
+  let entries ← pool.cache.atomically <| modifyGet fun map => (map.values, {})
   let mut firstError : Option IO.Error := none
   for entry in entries do
     try

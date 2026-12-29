@@ -42,6 +42,11 @@ private def boundary (retire : ExecutionIdentity → IO (Option Quiescence)) : B
   execute := fun _ _ => throw (IO.userError "a recovery worker unexpectedly launched work")
   quiesce := fun execution _ => retire execution
 
+private def mutate (sqlite db : System.FilePath) (sql : String) : IO Unit :=
+  discard <| IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString, sql] }
+
 private def seed (sqlite db : System.FilePath) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite db "managed-recovery" 8
   discard <| openSQLite sqlite db
@@ -68,10 +73,7 @@ private def claim (sqlite db : System.FilePath) : IO Unit := do
     "the journal accepted evidence before retiring the claimed permission"
   requireProtected store handle
   -- Leave a pre-upgrade journal with a live claim for the next process.
-  discard <| IO.Process.run {
-    cmd := sqlite.toString
-    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString,
-      "DROP TRIGGER hydra_worker_require_managed_settlement;"] }
+  mutate sqlite db "DROP TRIGGER hydra_worker_require_managed_settlement;"
 
 private def confirm (sqlite db : System.FilePath) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite db "managed-recovery" 8
@@ -83,26 +85,33 @@ private def confirm (sqlite db : System.FilePath) : IO Unit := do
   let execution := identity handle
   require (decide ((← managed.claim handle execution) = .alreadyClaimed))
     "the managed claim could be consumed twice"
+  let .alreadyClaimed ← managed.claim handle { execution with occurrence := "another" }
+    | throw (IO.userError "a new occurrence replaced a claimed launch")
   let other ← grant store ⟨2, 1⟩ 2
   require (!(← (managed.claim other execution).toBaseIO).isOk)
     "another held grant reused a claimed physical identity"
   require (decide ((← journal.read other) = .unrecorded))
     "a rejected physical identity consumed the other grant"
-  -- A constraint conflict and an explicit statement abort must both
-  -- roll back the preceding launch insert before the shell can commit.
-  let mutate := fun sql => IO.Process.run {
-    cmd := sqlite.toString
-    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString, sql] }
-  discard <| mutate "CREATE TRIGGER reject_binding AFTER INSERT ON hydra_worker_executions
-    BEGIN SELECT RAISE(ABORT, 'binding rejected by fixture'); END;"
-  let .error cause ← (managed.claim other (identity other)).toBaseIO
-    | throw (IO.userError "a failed binding returned a claim")
-  require (cause.toString.contains "binding rejected by fixture") s!"unexpected binding error {cause}"
-  discard <| mutate "DROP TRIGGER reject_binding;"
-  require (decide ((← journal.read other) = .unrecorded))
-    "a binding error left an orphan launch"
-  require ((← managed.read other).isNone)
-    "a binding error retained a managed execution"
+  -- The shell must stop on explicit errors. A trigger can also silently
+  -- suppress or rewrite the binding; none may consume the launch.
+  for (fault, message) in [
+      ("AFTER INSERT ON hydra_worker_executions BEGIN SELECT RAISE(ABORT, 'binding rejected by fixture');",
+       "binding rejected by fixture"),
+      ("BEFORE INSERT ON hydra_worker_executions BEGIN SELECT RAISE(IGNORE);", "CHECK constraint failed"),
+      ("AFTER INSERT ON hydra_worker_executions BEGIN
+          UPDATE hydra_worker_executions SET occurrence = X'01' WHERE rowid = NEW.rowid;", "CHECK constraint failed"),
+      ("AFTER INSERT ON hydra_worker_executions BEGIN
+          UPDATE hydra_worker_executions SET quiet_evidence = X'01' WHERE rowid = NEW.rowid;", "CHECK constraint failed"),
+      ("BEFORE INSERT ON hydra_worker_launches BEGIN SELECT RAISE(IGNORE);", "CHECK constraint failed")] do
+    mutate sqlite db s!"CREATE TRIGGER reject_binding {fault} END;"
+    let .error cause ← (managed.claim other (identity other)).toBaseIO
+      | throw (IO.userError s!"a failed binding returned a claim: {fault}")
+    require (cause.toString.contains message) s!"unexpected binding error {cause}"
+    mutate sqlite db "DROP TRIGGER reject_binding;"
+    require (decide ((← journal.read other) = .unrecorded))
+      "a binding error left an orphan launch"
+    require ((← managed.read other).isNone)
+      "a binding error retained a managed execution"
   require (decide ((← managed.claim other (identity other)) = .acquired))
     "a fresh occurrence could not consume the rolled-back grant"
   for held in [handle, other] do
@@ -456,10 +465,7 @@ private def pendingRevoke (sqlite directory : System.FilePath) (rollback : Bool)
   let .bound ← worker.bind h | throw (IO.userError "binding unavailable")
   let some pin := worker.ledgerIdentity | throw (IO.userError "no ledger pin")
   let escaped := snapshot.toString.replace "'" "''"
-  discard <| IO.Process.run {
-    cmd := sqlite.toString
-    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString,
-      s!"VACUUM INTO '{escaped}';"] }
+  mutate sqlite db s!"VACUUM INTO '{escaped}';"
   let .acquired ← managed.claim h (identity h)
     | throw (IO.userError "missing external claim")
   let some .pending ← worker.revoke h | throw (IO.userError "expected deferred revoke")

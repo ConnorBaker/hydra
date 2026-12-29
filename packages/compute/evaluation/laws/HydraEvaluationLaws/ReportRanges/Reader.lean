@@ -78,7 +78,10 @@ private theorem accept_spec {next : Session r} {f : Fragment} (accepted : s.acce
     s.valid f = true ∧ next.header = some (s.header.getD ⟨f.chunk.header.source, f.chunk.header.size, f.chunk.terminal⟩) ∧
     next.bytes = s.bytes ++ f.chunk.bytes ∧ next.observedSeal = (s.observedSeal <|> f.chunk.terminal) := by
   unfold Session.accept at accepted; split at accepted
-  · cases accepted; refine ⟨‹_›, rfl, ?_, rfl⟩; dsimp only; split <;> [ (change (ByteArray.empty ++ _) ++ _ = _; simp); rfl ]
+  · cases accepted; refine ⟨‹_›, rfl, ?_, rfl⟩; dsimp only
+    split
+    · rename_i empty; rw [ByteArray.size_eq_zero_iff.mp (eq_of_beq empty), ByteArray.empty_append]
+    · rfl
   · contradiction
 
 private theorem finish_spec (done : s.finish = some page) :

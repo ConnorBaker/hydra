@@ -1,9 +1,7 @@
 module
 
-public import HydraSqlApi.Batch
 public import HydraSqlApi.SlotTracker
 public import HydraSqlSQLiteFfi.Connection
-public import Std.Sync.Mutex
 
 /-! Thread-safe, auto-reconnecting persistent `libsqlite3` client.
 Preserves `PRAGMA synchronous = EXTRA`, `PRAGMA foreign_keys = ON`,
@@ -12,9 +10,6 @@ back any transaction left open by a failed batch so persistent connections never
 stay poisoned. -/
 
 namespace Hydra.Sql.SQLiteFfi
-
-/-- SQLite transaction runner `(sql, readOnly) → IO String`. -/
-public abbrev Transaction := Hydra.Sql.Transaction
 
 /-- Persistent SQLite connection configuration. -/
 public structure Config where
@@ -38,7 +33,7 @@ public structure Config where
 public structure PersistentClient where
   private mk ::
   config : Config
-  private state : Std.Mutex (Hydra.Sql.SlotState Connection)
+  private state : Std.Mutex (SlotState Connection)
 
 namespace PersistentClient
 
@@ -60,75 +55,53 @@ private def ensureClean (config : Config) (conn : Connection) : IO Bool := do
   try conn.resetTemp catch _ => pure ()
   return true
 
+private def connect (config : Config) (create : Bool) : IO Connection :=
+  Connection.open config.path create config.readOnly config.busyMs config.foreignKeys config.requireDeleteMode
+
 private def acquire (config : Config) (allowCreate : Bool := false) :
-    Std.AtomicT (Hydra.Sql.SlotState Connection) IO Connection :=
-  Hydra.Sql.SlotState.acquire "SQLite" (·.close)
+    Std.AtomicT (SlotState Connection) IO Connection :=
+  SlotState.acquire "SQLite" (·.close)
     (fun conn => do pure ((← conn.sameFile config.path) && (← ensureClean config conn)))
-    (Connection.open config.path allowCreate config.readOnly
-      config.busyMs config.foreignKeys config.requireDeleteMode)
+    (connect config allowCreate)
 
-private def cleanupAfter (config : Config) : Connection → Std.AtomicT (Hydra.Sql.SlotState Connection) IO Unit :=
-  Hydra.Sql.SlotState.cleanup (·.close) (ensureClean config)
+private def cleanupAfter (config : Config) : Connection → Std.AtomicT (SlotState Connection) IO Unit :=
+  SlotState.cleanup (·.close) (ensureClean config)
 
-private def runBatch {α : Type} (client : PersistentClient) (act : Connection → IO α)
+private def runBatch (client : PersistentClient) (act : Connection → IO α)
     (allowCreate : Bool := false) : IO α :=
-  client.state.atomically do
-    let conn ← acquire client.config (allowCreate := allowCreate)
-    try
-      let value ← act conn
-      if ← conn.inTransaction then
-        cleanupAfter client.config conn
-        throw (IO.userError "SQLite batch left an uncommitted transaction")
-      return value
-    catch err =>
-      cleanupAfter client.config conn
-      throw err
+  let cleanup := cleanupAfter client.config
+  SlotState.run client.state (acquire client.config allowCreate) cleanup fun conn => do
+    let value ← act conn
+    if ← conn.inTransaction then
+      -- Preserve the immediate cleanup and the normal failed-batch cleanup.
+      cleanup conn
+      throw (IO.userError "SQLite batch left an uncommitted transaction")
+    return value
 
-/-- Resolve non-memory paths to absolute paths, open a persistent `sqlite3`
-connection immediately, and wrap it in a mutex-guarded reconnecting client. -/
-public def «open» (config : Config) : IO PersistentClient := do
+/-- Only the eager slot may create at open. Resolve paths before caching;
+subsequent acquisition takes its creation permission from that call. -/
+public def «open» (config : Config) (eager : Bool := true) : IO PersistentClient := do
   let path ← resolveConfigPath config.path
-  let resolved := { config with path }
-  let conn ← Connection.open resolved.path resolved.create resolved.readOnly
-    resolved.busyMs resolved.foreignKeys resolved.requireDeleteMode
-  let mutex ← Std.Mutex.new { conn := some conn }
-  return ⟨resolved, mutex⟩
-
-/-- Resolve non-memory paths to absolute paths and create a persistent client
-that connects lazily on first use (never creating a missing file). -/
-public def openLazy (config : Config) : IO PersistentClient := do
-  let path ← resolveConfigPath config.path
-  let resolved := { config with path, create := false }
-  let mutex ← Std.Mutex.new { conn := none }
-  return ⟨resolved, mutex⟩
-
-/-- Open a persistent SQLite client with keyword defaults matching `Connection.open`. -/
-public def openPath (path : System.FilePath)
-    (create : Bool := false) (readOnly : Bool := false)
-    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
-    (requireDeleteMode : Bool := true) : IO PersistentClient :=
-  «open» { path, create, readOnly, busyMs, foreignKeys, requireDeleteMode }
+  let config := { config with path, create := eager && config.create }
+  let conn ← if eager then some <$> connect config config.create else pure none
+  return ⟨config, ← Std.Mutex.new { conn }⟩
 
 /-- Close the cached `sqlite3` handle and prevent subsequent operations. Idempotent. -/
 public def close (client : PersistentClient) : IO Unit :=
-  Hydra.Sql.SlotState.close (·.close) client.state
+  SlotState.close (·.close) client.state
 
 /-- Check whether the underlying `sqlite3` handle is currently open. -/
 public def isOpen (client : PersistentClient) : IO Bool :=
-  Hydra.Sql.SlotState.check client.state (·.isOpen)
+  SlotState.check client.state (·.isOpen)
 
 /-- Check whether the cached handle still refers to the same inode as its configured path. -/
 public def sameFile (client : PersistentClient) : IO Bool :=
-  Hydra.Sql.SlotState.check client.state fun conn => do
+  SlotState.check client.state fun conn => do
     pure ((← conn.isOpen) && (← conn.sameFile client.config.path))
 
 /-- Open a persistent client, pass it to `act`, and always close it on exit. -/
-public def withClient {α : Type} (config : Config) (act : PersistentClient → IO α) : IO α := do
-  let client ← «open» config
-  try
-    act client
-  finally
-    client.close
+public def withClient {α : Type} (config : Config) (act : PersistentClient → IO α) : IO α :=
+  withHandle («open» config) (·.close) act
 
 /-- Execute one or more SQL statements sequentially, rolling back any partial
 transaction on failure. -/
@@ -160,13 +133,8 @@ public def execBatchParams (client : PersistentClient)
 /-- Run `act` inside a serialized `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction. -/
 public def withTransaction {α : Type} (client : PersistentClient)
     (act : Connection → IO α) (readOnly : Bool := false) : IO α :=
-  client.state.atomically do
-    let conn ← acquire client.config
-    try
-      conn.withTransaction (readOnly := readOnly) act
-    catch err =>
-      cleanupAfter client.config conn
-      throw err
+  SlotState.run client.state (acquire client.config) (cleanupAfter client.config) fun conn =>
+    conn.withTransaction (readOnly := readOnly) act
 
 private def hasExplicitTransaction (sql : String) : Bool :=
   let noComments := (sql.splitOn "\n").foldl (init := "") fun acc raw =>
@@ -184,29 +152,11 @@ private def hasExplicitTransaction (sql : String) : Bool :=
 If `sql` already starts with an explicit `BEGIN` transaction block (after optional
 leading comments/`PRAGMA`s), execute it directly inside `withQueryOnly readOnly`
 without wrapping a second `BEGIN`. -/
-public def queryLinesInTransaction (client : PersistentClient) (sql : String)
-    (readOnly : Bool := false) : IO String :=
+public def transaction (client : PersistentClient) : Transaction := fun sql readOnly =>
   if hasExplicitTransaction sql then
     client.runBatch fun c => c.withQueryOnly readOnly (c.queryLines sql)
   else
     client.withTransaction (readOnly := readOnly) fun c => c.queryLines sql
-
-/-- Execute a SQL batch with `errorPrefix` context on failure, matching `Hydra.Sql.SQLite.queryStrict`. -/
-public def queryStrict (client : PersistentClient) (sql errorPrefix : String) : IO String := do
-  try
-    client.queryLines sql
-  catch err =>
-    throw (IO.userError s!"{errorPrefix}\n{err}")
-
-/-- Execute a SQL batch and verify it reports `delete` journal mode. -/
-public def requireDeleteMode (client : PersistentClient)
-    (sql commandErrorPrefix modeError : String) : IO Unit := do
-  unless (← client.queryStrict sql commandErrorPrefix) == "delete" do
-    throw (IO.userError modeError)
-
-/-- View this persistent client as a `Transaction` (`sql → readOnly → IO String`). -/
-public def transaction (client : PersistentClient) : Transaction :=
-  fun sql readOnly => client.queryLinesInTransaction sql (readOnly := readOnly)
 
 end PersistentClient
 

@@ -59,11 +59,43 @@ public def ReadOnlyTx.asTransaction (r : ReadOnlyTx)
       throw (IO.userError s!"write rejected on {role}")
     r.runSql sql
 
-/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
-public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
+/-- Scope ownership of an opened client or native connection. Opening errors
+propagate directly; once open, close even when the callback fails. -/
+@[inline] public def withHandle (acquire : IO α) (close : α → IO Unit) (act : α → IO β) : IO β := do
+  let handle ← acquire
+  tryFinally (act handle) (close handle)
+
+/-- The protected part of a native transaction runs once. Never release its
+result before `COMMIT`, never retry a failed commit, and never replace the
+first error with a rollback error. The caller chooses whether `BEGIN` is
+inside this boundary (direct libpq) or has already succeeded. `commit` must
+confirm the backend's commit observation, not just command execution. -/
+@[inline] public def commitOnSuccess (commit rollback : IO Unit) (active : IO Bool)
+    (body : IO α) : IO α := do
+  try
+    body <* commit
+  catch err =>
+    try
+      if ← active then rollback
+    catch _ => pure ()
+    throw err
+
+/-- Only a final, separate sentinel line confirms a CLI batch. Keep the raw
+exchange distinct: an earlier result may survive premature EOF. The trusted
+adapter must exclude this line from ordinary results after ASCII trimming. -/
+public def confirmedOutput (marker missing output : String) : IO String := do
+  if output == marker then return ""
+  unless output.endsWith ("\n" ++ marker) do throw (IO.userError missing)
+  return (output.dropEnd (marker.length + 1)).trimAscii.toString
+
+/-- Standard PostgreSQL prelude. Keep the shell's separate input lines and
+libpq's single-line `BEGIN` message byte-for-byte distinct. -/
+public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false)
+    (lines : Bool := false) : String :=
+  let sep := if lines then "\n" else " "
   let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
   let access := if readOnly then "READ ONLY" else "READ WRITE"
-  s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+  s!"SET client_min_messages = warning;{sep}BEGIN ISOLATION LEVEL {level} {access};{sep}SET LOCAL search_path = pg_catalog, pg_temp;{sep}SET LOCAL synchronous_commit = on;"
 
 /-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
 @[expose] public def decodeBlob (encoded : String) : Option ByteArray :=

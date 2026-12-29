@@ -525,24 +525,19 @@ public theorem checked_trigger {link render placement authority mkRender found w
       Scheduled.proposalAt l tr authority placement.claimant w = .ok (call, original) u ∧
       ResourceReservedPostgres.Decision.read l.evaluator.readTx l.evaluator.config.pin
         l.evaluator.config.pool l.evaluator.config.limits call .ordinary u = .ok view z := by
-  unfold Successor.Observation.inspectAnyGroup at ok
-  obtain ⟨l, v, verified, rest⟩ := OptionT.bind_some ok
-  obtain ⟨seen, stop, trigger, rest⟩ := OptionT.bind_some rest
-  have read := OptionT.lift_some trigger
-  have lookup := OptionT.lift_some verified
-  unfold Reconcile.groupTrigger at expected
-  rw [EIO.bind_of_ok _ lookup] at expected
-  cases read.symm.trans expected
-  obtain ⟨⟨call, orig⟩, u, proposal, rest⟩ := OptionT.bind_some rest
+  rw [Reconcile.groupTrigger] at expected
+  obtain ⟨l, v, lookup, expected⟩ := EIO.bind_ok expected
+  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ lookup,
+    OptionT.run_bind_lift, EIO.bind_of_ok _ expected] at ok
+  obtain ⟨⟨call, orig⟩, u, proposal, rest⟩ := OptionT.bind_some ok
   obtain ⟨view, z, decision, _⟩ := OptionT.bind_some rest
-  have matchesRun : ∃ registration, Scheduled.lookupPlacement l.evaluator tr.scope tr.token placement v =
-      .ok (tr.run, registration) w := by
-    set_option experimental.vcgen true in
-      apply Triple.of_ok expected; unfold Reconcile.triggerAt; vcgen; subst_vars
-      have runEq := congrArg Scheduled.Trigger.run ‹Scheduled.Trigger.mk _ _ _ = tr›
-      rw [← runEq]; exact ⟨_, ‹_›⟩
-  obtain ⟨registration, equal⟩ := matchesRun
-  exact ⟨l, v, registration, call, orig, u, view, z, lookup, equal, OptionT.lift_some proposal,
+  unfold Reconcile.triggerAt at expected
+  split at expected <;> [skip; exact (EIO.throw_bind_ok_absurd expected).elim]
+  obtain ⟨⟨run, reg⟩, _, seen, result⟩ := EIO.bind_ok expected
+  obtain ⟨matchRun, rfl⟩ := EIO.pure_ok result
+  have same : run = tr.run := congrArg Scheduled.Trigger.run matchRun
+  subst run
+  exact ⟨l, v, reg, call, orig, u, view, z, lookup, seen, OptionT.lift_some proposal,
     OptionT.lift_some decision⟩
 
 /-- Authority evidence compared with the original run, producer and child.

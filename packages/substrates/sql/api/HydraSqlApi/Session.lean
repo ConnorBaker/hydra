@@ -35,10 +35,9 @@ public def ConnTx.execParams (tx : ConnTx) (sql : String) (params : Array SqlPar
 public def ConnTx.queryOneRow? (tx : ConnTx) (sql : String) (params : Array SqlParam := #[]) :
     IO (Option (Array (Option String))) := do
   let rows ← tx.queryCells sql params
-  match rows.toList with
-  | [] => return none
-  | [row] => return some row
-  | _ => throw (IO.userError s!"expected at most one SQL row, got {rows.size}")
+  if rows.size > 1 then
+    throw (IO.userError s!"expected at most one SQL row, got {rows.size}")
+  return rows[0]?
 
 /-- Execute one parameterized query expecting exactly one non-null text cell. -/
 public def ConnTx.queryScalar (tx : ConnTx) (sql : String) (params : Array SqlParam := #[]) :

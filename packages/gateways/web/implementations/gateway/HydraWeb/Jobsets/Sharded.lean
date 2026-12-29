@@ -200,6 +200,7 @@ private def configuration (run : DurableReceipt) (pool : Option EvaluationAdmiss
   IO.ofExcept plan.validate
   let geometry ← IO.ofExcept plan.geometry
   let manifest ← IO.ofExcept (manifestFor run)
+  let groups := byJob run.binding.selections
   let replayReports := match plan.inventoryRowLimit with
     | none => replayBudget.getD 100000
     | some capture => min capture (replayBudget.getD capture)
@@ -211,7 +212,7 @@ private def configuration (run : DurableReceipt) (pool : Option EvaluationAdmiss
     initialScopes := some (geometry.chunks.map (scope geometry))
     chunkFor := chunkFor geometry
     connect := connect run plan live geometry operation pool reconstructionBytes requests
-    select := fun name job => run.selectedOutputs name (job.outputs.map Prod.fst)
+    select := fun name job => selectedOutputs groups name (job.outputs.map Prod.fst)
     settle := checkSettlement geometry
     complete := manifest.complete
     certify := fun observation => pure (manifest.certify observation)

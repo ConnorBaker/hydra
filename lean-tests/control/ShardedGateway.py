@@ -394,7 +394,9 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
             "import subprocess, sys\n"
             f"result = subprocess.run([{sqlite!r}, *sys.argv[1:]], stdout=subprocess.PIPE)\n"
             f"if not result.returncode and b'sealed:{changed.hex()}:' in result.stdout:\n"
-            f"    with open({str(reads)!r}, 'a') as log: print(len(result.stdout.splitlines()), file=log)\n"
+            "    payload = result.stdout.splitlines()\n"
+            "    assert payload.pop() == b'hydra-batch-finished'\n"
+            f"    with open({str(reads)!r}, 'a') as log: print(len(payload), file=log)\n"
             "sys.stdout.buffer.write(result.stdout)\n"
             "sys.exit(result.returncode)\n"
         )

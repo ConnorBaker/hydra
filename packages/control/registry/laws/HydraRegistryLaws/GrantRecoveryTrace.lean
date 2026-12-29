@@ -116,8 +116,8 @@ private theorem looked_up {receipt : Receipt}
     let settle := (j.settle c (.grant (.recorded receipt))).toBaseIO v
     PreparedGrant.recoverReceipt j (reserving a) c s =
       ⟨.lookedUp (.ok (some (.recorded receipt))) (some settle.val), settle.state⟩ := by
-  simp only [PreparedGrant.recoverReceipt, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr pending, ne_eq,
-    not_true_eq_false, ↓reduceIte, reserving, EIO.toBaseIO_eq_ok.mpr found]
+  simp only [PreparedGrant.recoverReceipt, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr pending,
+    GrantProposalJournal.Preparation.observe, ↓reduceIte, reserving, EIO.toBaseIO_eq_ok.mpr found]
 
 open ConcurrentGrants (Invocation Schedule Agrees)
 open Hydra.InvocationHistory (completion Explains)

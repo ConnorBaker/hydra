@@ -3,7 +3,7 @@ module
 public import HydraAuthority.ProposalRetirement.Ledger
 public import HydraCompletionApi.Reserved
 import HydraCompletionSQLite.Evidence
-import HydraCompletionSQLite.History
+import all HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
 
@@ -41,15 +41,6 @@ private def hasRoom (tablePrefix : String) : String := s!"
      SELECT CAST(count(*) AS TEXT) AS usage FROM {tablePrefix}_grants WHERE slot_held = 1
    ) WHERE singleton = 1)"
 
-private def grantReceiptQuery (tablePrefix : String) (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
-  s!"SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
-    WHEN expected IS NOT {Sql.assignmentLiteral request.expected} OR descriptor <> X'{descriptor}'
-      THEN 'conflict'
-    ELSE COALESCE(assignment, 'rejected') END
-  FROM {tablePrefix}_grants
-  WHERE {keyCondition key} AND operation = '{operation}'"
-
 private def lookupGrantReceipt (execute : String → IO String) (tablePrefix : String) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO (Option GrantRecovery.Result) := do
@@ -57,32 +48,20 @@ private def lookupGrantReceipt (execute : String → IO String) (tablePrefix : S
   let receipt := grantReceiptQuery tablePrefix key operation request descriptor
   Sql.parseGrantReceiptLookup (← execute s!"SELECT COALESCE(({receipt}), 'unrecorded');")
 
-private def unrecordedGrant (tablePrefix : String) (key : Key) (operation : UInt64) : String :=
-  s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}')"
-
 private def grantTransaction (tablePrefix : String) (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) (descriptor fresh known : String) : String :=
-  let expected := Sql.assignmentLiteral request.expected
-  let next := request.expected.elim 0 Nat.succ
-  s!"BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
-    SELECT '{key.request}', '{key.generation}', 'unknown' WHERE {fresh} AND {hasRoom tablePrefix}
-    ON CONFLICT (request_id, generation) DO NOTHING;
-    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
-    SELECT request_id, generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned, assigned IS NOT NULL
-    FROM (SELECT r.request_id, r.generation,
-        CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END AS assigned
-      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix} WHERE {keyCondition key "r."})
-    WHERE {fresh} AND {hasRoom tablePrefix} ON CONFLICT (request_id, generation, operation) DO NOTHING;
+    (request : GrantRecovery.Request UInt64 String) (descriptor known : String)
+    (eligible := "1") : String :=
+  let room := hasRoom tablePrefix
+  s!"{insertGrant tablePrefix key operation request descriptor (some s!"{eligible} AND {room}")}
     SELECT COALESCE({known}, (SELECT 'reservation-refused' FROM {tablePrefix}_pool
-      WHERE singleton = 1 AND NOT {hasRoom tablePrefix})); COMMIT;"
+      WHERE singleton = 1 AND NOT {room}));
+    COMMIT;"
 
 private def grant (execute : String → IO String) (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let receipt := grantReceiptQuery tablePrefix key operation request descriptor
-  let sql := grantTransaction tablePrefix key operation request descriptor
-    (unrecordedGrant tablePrefix key operation) s!"({receipt})"
+  let sql := grantTransaction tablePrefix key operation request descriptor s!"({receipt})"
   Sql.parseReservedGrant (← execute sql)
 
 private def release (execute : String → IO String) (tablePrefix : String) (key : Key)
@@ -154,7 +133,8 @@ private def openAt (executable database : System.FilePath) (pool tablePrefix : S
   let lineage ← pin executable database tablePrefix
   let execute := queryPinned lineage executable database
   checkPool execute tablePrefix pool slots
-  return mkStore tablePrefix lineage execute (grant execute tablePrefix) (resolve execute) (read execute)
+  return mkStore tablePrefix lineage execute
+    (grant (queryPinnedLines lineage executable database) tablePrefix) (resolve execute) (read execute)
 
 private def openStatusAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) : IO ReservedStore :=
@@ -251,10 +231,9 @@ private def retire (execute : String → IO String) (call : Call) (permitted : B
 
 private def submit (execute : String → IO String) (call : Call) : IO Submission := do
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-  let fresh := s!"{unrecordedGrant tablePrefix call.key call.operation}
-    AND NOT EXISTS (SELECT 1 FROM {tablePrefix}_retirements WHERE {address call})"
+  let fresh := s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_retirements WHERE {address call})"
   let answer ← execute
-    (grantTransaction tablePrefix call.key call.operation call.request descriptor fresh (known call descriptor))
+    (grantTransaction tablePrefix call.key call.operation call.request descriptor (known call descriptor) fresh)
   if answer == "reservation-refused" then return .grant .reservationRefused
   match ← readKnown answer with
   | .retired => return .retired
@@ -270,9 +249,9 @@ public def openStore (executable database : System.FilePath) (pool : String) (sl
   let database ← absoluteDatabasePath database
   let history ← ReservedSQLite.openStore executable database pool slots
   let some lineage := history.lineage | throw (IO.userError "missing SQLite retirement ledger identity")
-  let execute := queryPinned lineage executable database
-  discard <| execute install
-  return ⟨history, observe execute, retire execute, submit execute⟩
+  let write := queryPinnedLines lineage executable database
+  discard <| write install
+  return ⟨history, observe (queryPinned lineage executable database), retire write, submit write⟩
 
 end Retirement
 

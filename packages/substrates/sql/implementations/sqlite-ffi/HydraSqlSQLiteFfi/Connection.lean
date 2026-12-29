@@ -1,6 +1,6 @@
 module
 
-public import Init.System.IO
+public import HydraSqlApi.Batch
 
 /-! Persistent libsqlite3 C FFI connection adapter.
 Keeps one native `sqlite3` handle open with `PRAGMA synchronous = EXTRA`,
@@ -100,12 +100,8 @@ public opaque sameFile (conn : @& Connection) (path : @& System.FilePath) : IO B
 public def withConnection {α : Type} (path : System.FilePath)
     (act : Connection → IO α) (create : Bool := false) (readOnly : Bool := false)
     (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
-    (requireDeleteMode : Bool := true) : IO α := do
-  let conn ← openPath path create readOnly busyMs foreignKeys requireDeleteMode
-  try
-    act conn
-  finally
-    conn.close
+    (requireDeleteMode : Bool := true) : IO α :=
+  withHandle (openPath path create readOnly busyMs foreignKeys requireDeleteMode) (·.close) act
 
 /-- Run `act` with `PRAGMA query_only = ON;` enabled when `readOnly` is true,
 restoring `PRAGMA query_only = OFF;` on exit. -/
@@ -131,17 +127,7 @@ public def withTransaction {α : Type} (conn : Connection)
   conn.withQueryOnly readOnly do
     let beginSql := if readOnly then "BEGIN;" else "BEGIN IMMEDIATE;"
     conn.exec beginSql
-    try
-      let value ← act conn
-      conn.exec "COMMIT;"
-      return value
-    catch err =>
-      try
-        if ← conn.inTransaction then
-          conn.exec "ROLLBACK;"
-      catch _ =>
-        pure ()
-      throw err
+    commitOnSuccess (conn.exec "COMMIT;") (conn.exec "ROLLBACK;") conn.inTransaction (act conn)
 
 /-- Execute a SQL batch inside a transaction and verify `COMMIT` completes
 before returning the collected rows. -/

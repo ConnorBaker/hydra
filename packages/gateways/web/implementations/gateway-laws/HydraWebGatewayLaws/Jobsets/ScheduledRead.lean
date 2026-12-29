@@ -19,6 +19,8 @@ import all HydraWeb.Jobsets.Remote.Scheduled
 import all HydraWeb.Jobsets.Remote.Journal
 import all HydraWeb.Jobsets.Remote.Service
 import all HydraWeb.Jobsets.NamedQueue.Core
+import all HydraWeb.Jobsets.NamedQueue.Catalog
+import Init.Data.Array.Sort
 import all HydraWeb.Jobsets.EvaluationAdmission
 
 /-! Trace a scheduled seal from the original grant requests to the protected
@@ -514,7 +516,7 @@ public theorem cited {attempt source item drv outputs}
     item.origin.attempt = run.attempt ∧ attempt.invocation = run.attempt.invocation ∧
     ⟨item.origin.name, item.origin.selection⟩ ∈ run.binding.selections ∧
     ∃ path, (item.origin.selection, path) ∈ outputs := by
-  unfold NamedQueue.citedReportAt at ok
+  unfold NamedQueue.citedReportAt NamedQueue.checkCitation at ok
   simp only [bind, Except.bind] at ok
   split at ok; · cases ok
   split at ok; · cases ok
@@ -525,19 +527,54 @@ public theorem cited {attempt source item drv outputs}
   exact ⟨by rw [← fields.1.2, ← fields.1.1.2]; exact fields.2,
     _, i, hi, by rw [← value]⟩
 
+private theorem indexOfRank {xs : List Nat} {x : Nat} (s : xs.Pairwise (· ≤ ·)) (hx : x ∈ xs) :
+    xs.findIdx? (· == x) = some (xs.filter (· < x)).length := by
+  induction xs with
+  | nil => contradiction
+  | cons a xs ih =>
+    obtain ⟨first, tail⟩ := List.pairwise_cons.mp s
+    by_cases eq : a = x
+    · subst a
+      have rest : xs.filter (· < x) = [] := List.filter_eq_nil_iff.mpr fun y hy => by
+        simp [Nat.not_lt.mpr (first y hy)]
+      simp [List.findIdx?_cons, rest]
+    · have mem := (List.mem_cons.mp hx).resolve_left (Ne.symm eq)
+      simp [List.findIdx?_cons, eq, ih tail mem, Nat.lt_of_le_of_ne (first x mem) eq]
+
+/-- On a filtered page the rank of each visible proposal counts only strictly
+smaller visible occurrences. In particular, ties do not disclose hidden rows. -/
+public theorem rankIndex_eq (xs : Array Nat) {x : Nat} (hx : x ∈ xs) :
+    ((NamedCatalog.rankIndex xs).get x).map Fin.val = some (xs.filter (· < x)).size := by
+  rw [NamedCatalog.rankIndex, Array.positionsBy_eq, Array.mergeSort_eq_toArray_mergeSort_toList, List.findIdx?_toArray]
+  have s := List.pairwise_mergeSort (le := fun a b : Nat => decide (a ≤ b))
+    (by simp; exact fun _ _ _ => Nat.le_trans) (by simp; exact Nat.le_total) xs.toList
+  simp only [decide_eq_true_eq] at s
+  simp only [id_eq]
+  rw [indexOfRank s (List.mem_mergeSort.mpr (show x ∈ xs.toList by simpa using hx))]
+  simpa only [← Array.toList_filter, Array.length_toList] using
+    congrArg (some (α := Nat)) ((List.mergeSort_perm xs.toList (fun a b => decide (a ≤ b))).filter
+      (fun n => decide (n < x))).length_eq
+
+/-- The first retained origin determines the comparison. On takeover replace
+only the attempt; never search past conflicting evidence for a later match. -/
+public theorem registrationAt_eq (retained : Array (SelectedIntent × Key)) (parent : Option Journal.Attempt) (item : SelectedIntent) :
+    registrationAt (retained.lookupByKey (·.1.origin) retained.size) parent item =
+      retained.find? (fun row => match parent with
+        | none => decide (row.1.origin = item.origin)
+        | some attempt => row.1.origin.attempt == attempt && row.1.origin.name == item.origin.name &&
+          row.1.origin.selection == item.origin.selection) := by
+  rw [registrationAt, Array.lookupByKey_eq]
+  apply congrArg (fun p => Array.find? p retained)
+  funext row; apply Bool.eq_iff_iff.mpr
+  rcases row with ⟨⟨⟨_, _, _⟩, _, _⟩, _⟩
+  rcases item with ⟨⟨_, _, _⟩, _, _⟩
+  cases parent <;> simp [and_assoc, Hydra.Realization.Registration.Origin.mk.injEq]
+
 /-- A finished accounting check can only be reused for the entire same
 receipt, grant, source, seal and ordered realization evidence. -/
 public theorem accounting_exact (x y : AccountingSnapshot) : x.agrees y ↔ x = y := by
-  have grants (a b : Option NamedQueue.EvaluationGrant) : (a == b) = true ↔ a = b := by
-    rcases a with _ | ⟨_, _, _⟩ <;> rcases b with _ | ⟨_, _, _⟩ <;>
-      simp
-    change NamedQueue.instBEqEvaluationGrant.beq _ _ = true ↔ _
-    simp [NamedQueue.instBEqEvaluationGrant.beq]
-  have outcomes (a b : EvaluationOutcome) : (a == b) = true ↔ a = b := by
-    change instBEqEvaluationOutcome.beq a b = true ↔ _
-    cases a <;> cases b <;> simp [instBEqEvaluationOutcome.beq]
-  rcases x with ⟨_, _, ⟨_⟩, ⟨_, _⟩, _⟩; rcases y with ⟨_, _, ⟨_⟩, ⟨_, _⟩, _⟩
-  simp [AccountingSnapshot.agrees, grants, outcomes, and_assoc]
+  rcases x with ⟨_, _, ⟨_⟩, _, _⟩; rcases y with ⟨_, _, ⟨_⟩, _, _⟩
+  simp [AccountingSnapshot.agrees, and_assoc]
 
 open Grpc.PageWire (ReadMethod)
 

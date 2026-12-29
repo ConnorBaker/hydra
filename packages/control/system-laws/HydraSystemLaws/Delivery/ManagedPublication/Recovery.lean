@@ -83,12 +83,8 @@ public theorem missing_trigger {eff reg}
     simp only [served, ↓reduceIte]
     apply EIO.bind_of_error
     rw [EIO.bind_of_ok _ opened, EIO.bind_of_ok _ missing]; exact EIO.throw_eq _ _
-  have l := OptionT.lift_some_iff.mpr verified
-  have k : (OptionT.lift (Reconcile.triggerAt checked.evaluator scope token placement)).run u =
-      .error (IO.userError "missing scheduled trigger") t := EIO.bind_of_error _ h
-  unfold Successor.Observation.inspectAnyGroup
-  apply EIO.bind_error_iff.mpr
-  exact .inr ⟨_, _, l, EIO.bind_of_error _ k⟩
+  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ verified,
+    OptionT.run_bind_lift, EIO.bind_of_error _ h]
 
 end Trigger
 
@@ -877,17 +873,12 @@ public theorem not_yet_granted {link checked scope token placement id eff trigge
         .ok view t)
     (fresh : view.winner = none) :
     Successor.Observation.inspectAnyGroup link eff scope token placement id (some render) s = .ok none t := by
-  unfold Successor.Observation.inspectAnyGroup
-  apply EIO.bind_ok_iff.mpr
-  refine ⟨_, _, OptionT.lift_some_iff.mpr verified, ?_⟩
-  apply EIO.bind_ok_iff.mpr
-  refine ⟨_, _, OptionT.lift_some_iff.mpr registered, ?_⟩
-  apply EIO.bind_ok_iff.mpr
-  refine ⟨_, _, OptionT.lift_some_iff.mpr planned, ?_⟩
-  apply EIO.bind_ok_iff.mpr
-  refine ⟨_, _, OptionT.lift_some_iff.mpr decision, ?_⟩
-  apply EIO.bind_ok_iff.mpr
-  exact ⟨none, t, by rw [fresh]; exact EIO.pure_eq _ _, EIO.pure_eq _ _⟩
+  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ verified,
+    OptionT.run_bind_lift, EIO.bind_of_ok _ registered, OptionT.run_bind_lift, EIO.bind_of_ok _ planned]
+  dsimp only
+  rw [OptionT.run_bind_lift, EIO.bind_of_ok _ decision, fresh, OptionT.run_bind, OptionT.run_mk,
+    Option.elimM, pure_bind]
+  exact EIO.pure_eq _ _
 
 /-- A plausible physical successor report cannot be substituted for the
 original evaluator. Successful grouped history requires a distinct,

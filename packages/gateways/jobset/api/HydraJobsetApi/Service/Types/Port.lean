@@ -222,7 +222,7 @@ public def activeJobsetQueueEntries (ops : Operations)
 
 /-- Keep stored occurrences and append only the first new occurrence of each live jobset. -/
 private def mergeJobsets (info : ProjectInfo) (live : Array String) : ProjectInfo :=
-  { info with jobsets := info.jobsets ++ missingOccurrences live.distinct info.jobsets }
+  { info with jobsets := info.jobsets ++ live.distinct.filterMembership info.jobsets false }
 
 /-- Shared read-only projection for all `ParityQuery` arms. Local and remote
 gateways customize only stateful/backend-specific projections via `overlay`. -/

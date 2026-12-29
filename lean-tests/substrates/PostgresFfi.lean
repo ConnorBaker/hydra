@@ -7,7 +7,7 @@ import HydraTestSupport.Temp
 import Std.Async
 
 open Hydra.Sql.PostgresFfi Std.Async Std.Net
-open Hydra.TestSupport (require requireFailure withLoopbackListener removeIfExists)
+open Hydra.TestSupport (require requireFailure rejectWith withLoopbackListener removeIfExists)
 
 def main (args : List String) : IO Unit := do
   -- Subprocess entry point for testing ambient PGSERVICE neutralization and TLS.
@@ -136,6 +136,26 @@ def main (args : List String) : IO Unit := do
     Connection.withConnection serviceFile serviceName fun conn => do
       let one ← conn.queryLines "SELECT 1;"
       require (one == "1") s!"expected SELECT 1 to return 1, got {one}"
+      -- A caught statement error can leave a transaction aborted. PostgreSQL
+      -- answers COMMIT with command success but a ROLLBACK tag in that case.
+      conn.exec "CREATE TABLE public.commit_probe (n int PRIMARY KEY);"
+      try
+        let write (recover : Bool) (exec : String → IO Unit) : IO Unit := do
+          exec "INSERT INTO public.commit_probe VALUES (1);"
+          if recover then exec "SAVEPOINT partial;"
+          requireFailure (exec "SELECT 1/0;") "expected statement failure"
+          if recover then exec "ROLLBACK TO SAVEPOINT partial;"
+        let rejected := fun action => rejectWith (α := Unit) action
+          (·.toString == "PostgreSQL did not confirm COMMIT") "returned a rolled-back result"
+        rejected (conn.withTransaction fun c => write false c.exec)
+        rejected (Pool.pooledTransactionCells serviceFile serviceName fun _ => write false)
+        require ((← conn.queryLines "SELECT count(*) FROM public.commit_probe;") == "0")
+          "a failed callback left a committed row"
+        conn.withTransaction fun c => write true c.exec
+        let rows ← Pool.pooledTransaction serviceFile serviceName false "TABLE public.commit_probe;" false
+        require (rows == "1") "lost a recovered transaction or the writer pool"
+      finally
+        conn.exec "DROP TABLE public.commit_probe;"
       let paramVal ← conn.queryLinesParams "SELECT coalesce($1, 'none'), $2;" #[none, some "ok"]
       require (paramVal == "none|ok") s!"unexpected parameterized result: {paramVal}"
 

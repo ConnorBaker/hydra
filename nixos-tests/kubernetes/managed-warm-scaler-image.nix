@@ -16,5 +16,7 @@ pkgs.dockerTools.buildLayeredImage {
     pkgs.kubectl
     pkgs.dockerTools.fakeNss
   ];
-  config.Env = [ "PATH=/bin" ];
+  # The injected pulse recorder is named psql for the service wrapper.
+  # It must see stdin, not be bypassed by the native libpq pool.
+  config.Env = [ "PATH=/bin" ] ++ pkgs.lib.optional (psql != pkgs.postgresql) "HYDRA_SQL_DISABLE_FFI=1";
 }

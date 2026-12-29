@@ -1339,10 +1339,12 @@ static int split_top_level_sql(const char *sql, char ***out_stmts, size_t *out_c
 
 static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                 b_lean_obj_arg params_obj, int collect_rows) {
-  if (cstr_has_embedded_nul(sql_obj)) {
+  /* Only hydra_pg_commit passes NULL. Never infer transaction control from SQL text. */
+  const int commit = sql_obj == NULL;
+  if (!commit && cstr_has_embedded_nul(sql_obj)) {
     return mk_user_error("PostgreSQL query contains embedded NUL byte");
   }
-  const char *sql = lean_string_cstr(sql_obj);
+  const char *sql = commit ? "COMMIT;" : lean_string_cstr(sql_obj);
 
   size_t nparams = 0;
   const char **param_values = NULL;
@@ -1412,7 +1414,12 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
   char **stmts = NULL;
   size_t stmt_count = 0;
   int use_split = 0;
-  if (PQtransactionStatus(c->conn) == PQTRANS_INTRANS) {
+  PGTransactionStatusType tx = PQtransactionStatus(c->conn);
+  if (commit && tx != PQTRANS_INTRANS && tx != PQTRANS_INERROR) {
+    pthread_mutex_unlock(&c->mu);
+    return mk_user_error("PostgreSQL commit requires an active transaction");
+  }
+  if (!commit && tx == PQTRANS_INTRANS) {
     if (!split_top_level_sql(sql, &stmts, &stmt_count)) {
       pthread_mutex_unlock(&c->mu);
       return mk_user_error("out of memory splitting PostgreSQL statements");
@@ -1453,6 +1460,9 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
         PQclear(res);
         continue;
       }
+      if (commit && (status != PGRES_COMMAND_OK || strcmp(PQcmdStatus(res), "COMMIT") != 0)) {
+        err_obj = mk_user_error("PostgreSQL did not confirm COMMIT");
+      }
       if (collect_rows && status == PGRES_TUPLES_OK) {
         if (!append_pg_tuples(res, &out, &any_row)) {
           err_obj = mk_user_error("out of memory formatting PostgreSQL rows");
@@ -1486,6 +1496,10 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
   lean_obj_res s = buf_to_trimmed_lean_string(&out);
   free(out.data);
   return lean_io_result_mk_ok(s);
+}
+
+lean_obj_res hydra_pg_commit(b_lean_obj_arg conn_obj) {
+  return run_pg_impl(conn_obj, NULL, NULL, 0);
 }
 
 lean_obj_res hydra_pg_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj) {

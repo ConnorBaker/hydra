@@ -1,6 +1,7 @@
 module
 
 public import Std.Data.HashSet.Lemmas
+public import HydraFoundation.Distinct
 
 /-!
 Compare a partial forecast using exactly the coordinates available on every
@@ -18,15 +19,6 @@ public abbrev Dimension (α : Type) := String × α × Option Nat
 
 /-- One alternative's estimates in the original grid order. -/
 public abbrev Row := Array (Option Nat)
-
-/-- Lookup recovers the entire subsequence, including duplicates, in source order. -/
-public theorem group_eq_filter {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
-    (xs : List α) (key : α → β) (k : β) :
-    (xs.groupByKey key)[k]?.getD [] = xs.filter (key · == k) := by
-  unfold List.groupByKey
-  induction xs with
-  | nil => simp
-  | cons x xs ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
 
 /-- Offered destinations and the columns supported across them, in grid order. -/
 public structure Support where
@@ -111,7 +103,7 @@ public theorem mem_keep_iff (workers : Array String) (i : Nat) :
     have access (f : String × α → Bool) (x : Option (Option (String × α))) :
         (x.map (·.any f)).getD false = x.join.any f := by cases x <;> rfl
     simp only [Array.getElem?_map, access, Option.any_eq_true, Prod.exists,
-      Std.HashMap.getElem?_map, Option.getD_map, group_eq_filter, label_eq]
+      Std.HashMap.getElem?_map, Option.getD_map, List.getElem?_groupByKey, label_eq]
     simp only [covers, Std.HashSet.beq_iff_equiv, Std.HashSet.equiv_iff_forall_mem_iff,
       Std.HashSet.ofArray_eq_ofList, Std.HashSet.mem_ofList, List.contains_iff_mem,
       Array.mem_toList_iff, List.mem_map, Prod.exists, List.mem_filter, beq_iff_eq] at groups ⊢

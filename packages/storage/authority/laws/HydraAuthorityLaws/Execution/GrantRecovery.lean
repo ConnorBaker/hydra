@@ -168,8 +168,7 @@ variable {OperationId Claimant Descriptor Outcome : Type*}
     | grant key operation request =>
       unfold State.grant; split <;> [skip; exact recorded]
       rename_i fresh
-      simpa [State.remember, WithReceipts.updateKey, show op ≠ (key, operation) from
-        fun same => by rw [same, fresh] at recorded; contradiction] using recorded
+      exact WithReceipts.preserves_insert fresh _ op record recorded
     | resolve => unfold State.resolve; repeat (split <;> try exact recorded)
 
 /-- A receipt and its immutable request survive every subsequent finite history. -/

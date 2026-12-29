@@ -24,10 +24,36 @@ public structure DerivationEdges where
   dynamic : Array DependencyEdge := #[]
   deriving Repr
 
-private def removeOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
-  match projects[p]? with
-  | none => projects
-  | some proj => projects.insert p { proj with jobsets := proj.jobsets.filter (· != n) }
+-- Dense ordinals preserve all occurrences, even those shadowed by an earlier row.
+private structure Roster where
+  first : Std.ExtTreeMap (List String) Nat compare := {}
+  rows : Std.ExtTreeMap Nat (List String × Array String) compare := {}
+
+private def Roster.seed (jobs : Array (List String × Array String)) : Roster :=
+  jobs.foldl (init := {}) fun ⟨first, rows⟩ row =>
+    ⟨first.insertIfNew row.1 rows.size, rows.insert rows.size row⟩
+
+private def Roster.record (r : Roster) (job : List String) (outputs : Array String) : Roster :=
+  let (pos, next) := r.first.getThenInsertIfNew? job r.rows.size
+  ⟨next, r.rows.insert (pos.getD r.rows.size) (job, outputs)⟩
+
+-- Even a client that infers the hidden carrier must justify both maps together.
+private inductive Built : Roster → Prop where
+  | seed (jobs) : Built (Roster.seed jobs)
+  | record {r} (h : Built r) (job outputs) : Built (r.record job outputs)
+
+private opaque rosterRep : Σ' t : Type, t = {r // Built r} := ⟨_, rfl⟩
+
+/-- Ordered reports with a persistent first-position index. -/
+public def EvaluatedJobs := rosterRep.fst
+
+/-- Seed an arbitrary observation, including duplicate names and empty outputs. -/
+public def EvaluatedJobs.ofArray (jobs : Array (List String × Array String)) : EvaluatedJobs :=
+  cast rosterRep.snd.symm ⟨Roster.seed jobs, .seed jobs⟩
+
+/-- Read in encounter order, not name order. -/
+public def EvaluatedJobs.toArray (jobs : EvaluatedJobs) : Array (List String × Array String) :=
+  (cast rosterRep.snd jobs).val.rows.valuesArray
 
 /-- Mutable overlay synchronized with `LocalService`. -/
 public structure ParityStore where
@@ -38,7 +64,7 @@ public structure ParityStore where
   clearedQueueCount : Nat := 0
   priorities : Std.ExtTreeMap String Int compare := {}
   cancelled : Std.ExtTreeMap String Bool compare := {}
-  evaluatedByJobset : Std.ExtTreeMap (String × String) (Array (List String × Array String)) lexOrd.compare := {}
+  evaluatedByJobset : Std.ExtTreeMap (String × String) EvaluatedJobs lexOrd.compare := {}
   derivationEdges : Std.ExtTreeMap String DerivationEdges compare := {}
   attemptBindings : Std.ExtTreeMap String (Array LogAttempt) compare := {}
   subscribers : Std.ExtTreeMap String (Array SubscriberEntry) compare := {}
@@ -47,24 +73,17 @@ public structure ParityStore where
 
 /-- Initialize parity metadata from the initial configured jobsets and store directory. -/
 public def ParityStore.init (jobsets : Array Jobset) (storeDir : String := "/nix/store") : ParityStore :=
-  jobsets.foldl (init := { storeDir }) fun st j =>
-    let cfg : JobsetConfig := {
-      project := j.project, name := j.name, enabled := j.enabled,
-      description := "", source := j.source, evaluationArgs := j.evaluationArgs,
-      selections := j.selections, inputs := #[], schedulingShares := 1, checkInterval := 0 }
-    { st with
-      projects := ProjectInfo.insertJobset st.projects j.project j.name (owner := "operator")
-      configs := st.configs.insert (j.project, j.name) cfg }
+  { storeDir
+    projects := (jobsets.groupByKey Jobset.project).fold (init := {}) fun acc name rows =>
+      acc.insert name { name, displayName := name, owner := "operator", jobsets := (rows.map Jobset.name).distinct }
+    configs := jobsets.foldl (init := {}) fun acc j => acc.insert (j.project, j.name) { j with } }
 
-/-- Record an evaluated job (selected or unselected) for a jobset. -/
+/-- Replace the first report for a name, appending only when absent. -/
 public def ParityStore.recordEvaluated (store : ParityStore) (project name : String)
     (job : List String) (outputs : Array String) : ParityStore :=
-  let key := (project, name)
-  let current := store.evaluatedByJobset.getD key #[]
-  let updated := match current.findIdx? (·.1 == job) with
-    | some idx => current.setIfInBounds idx (job, outputs)
-    | none => current.push (job, outputs)
-  { store with evaluatedByJobset := store.evaluatedByJobset.insert key updated }
+  { store with evaluatedByJobset := store.evaluatedByJobset.alter (project, name) fun current =>
+      let r := cast rosterRep.snd (current.getD (.ofArray #[]))
+      some <| cast rosterRep.snd.symm ⟨r.val.record job outputs, .record r.property job outputs⟩ }
 
 /-- Record direct and dynamic derivation edges observed during realization. -/
 public def ParityStore.recordEdges (store : ParityStore) (drvPath : String)
@@ -80,14 +99,11 @@ public def ParityStore.recordAttempt (store : ParityStore)
   { store with attemptBindings := store.attemptBindings.insert key next }
 
 /-- Extract the 32-character Nix base-32 store hash prefix from `/nix/store/<hash>-...`. -/
-public def storePathHash? (storeDir path : String) : Option String :=
+public def storePathHash? (storeDir path : String) : Option String := do
   let prefixDir := if storeDir.endsWith "/" then storeDir else storeDir ++ "/"
-  if path.startsWith prefixDir then
-    let basename := (path.drop prefixDir.length).toString
-    if Hydra.Store.Nix.validHashPrefix basename then
-      some ((basename.take 32).toString)
-    else none
-  else none
+  let basename ← path.dropPrefix? prefixDir
+  guard (Hydra.Store.Nix.validHashPrefix basename.toString)
+  return (basename.take 32).toString
 
 /-- Read-only and mutation callbacks supplied by the enclosing service. -/
 public structure ParityHooks where
@@ -132,15 +148,9 @@ private def computeTransitive (st : ParityStore) (rootDrv : String)
 
 private def computeReverseLinks (st : ParityStore) (drvPath : String)
     (outputPath : Option String) : Array String :=
-  Id.run do
-    let mut rev : Array String := #[]
-    let targetHit := fun (path : String) =>
-      path == drvPath || outputPath.any (· == path)
-    for (srcDrv, edges) in st.derivationEdges.toArray do
-      if srcDrv != drvPath && (edges.direct ++ edges.dynamic).any (fun e => targetHit e.toPath) then
-        unless rev.contains srcDrv do
-          rev := rev.push srcDrv
-    return rev
+  let hits := fun (e : DependencyEdge) => e.toPath == drvPath || outputPath.any (· == e.toPath)
+  st.derivationEdges.foldl (init := #[]) fun rev src edges =>
+    if src != drvPath && (edges.direct.any hits || edges.dynamic.any hits) then rev.push src else rev
 
 private def buildDeps (st : ParityStore) (d : RunDetail) (sel : Selection) (b : Build) : DependencyGraph :=
   let (direct, dynamic) := directAndDynamicFor st b
@@ -164,7 +174,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
     jobsetConfig? := some fun p n => pure st.configs[(p, n)]?
     evaluationsPaused := pure st.evaluationsPaused
     evaluatedJobs? := some fun p n detail => do
-      let jobs := st.evaluatedByJobset.getD (p, n) #[]
+      let jobs := st.evaluatedByJobset[(p, n)]?.elim #[] EvaluatedJobs.toArray
       let builds := detail.latest.elim #[] Run.builds
       let chosen := detail.selections.lookupByKey Selection.name jobs.size
       let latest := builds.lookupByKey (·.selection.name) jobs.size
@@ -177,18 +187,15 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
         guard ((seen.get b.selection.name).isNone && (configured.get b.selection).isNone)
         return ⟨b.selection.name, #[b.selection.output], false, some b.status⟩
       return reported ++ evaluatedSelections remaining builds ++ extra
-    aggregateConstituents? := some fun _ _ job detail =>
-      pure <| match detail.latest with
-        | none => #[]
-        | some r =>
-          let matched := r.builds.filter (·.selection.name == job)
-          let depTargets : Std.HashSet String := matched.foldl (init := {}) fun acc b =>
-            let (direct, dynamic) := directAndDynamicFor st b
-            (direct ++ dynamic).foldl (fun s e => s.insert e.toPath) acc
-          r.builds.filterMap fun b =>
-            if b.selection.name == job || depTargets.contains b.derivationPath then
-              some (b.selection, some b.status)
-            else none
+    aggregateConstituents? := some fun _ _ job detail => do
+      let builds := detail.latest.elim #[] Run.builds
+      let depTargets : Std.HashSet String := builds.foldl (init := {}) fun acc b =>
+        if b.selection.name != job then acc else
+          let (direct, dynamic) := directAndDynamicFor st b
+          (direct ++ dynamic).foldl (fun s e => s.insert e.toPath) acc
+      return builds.filterMap fun b => do
+        guard (b.selection.name == job || depTargets.contains b.derivationPath)
+        return (b.selection, some b.status)
     attemptBindings := fun key => pure (st.attemptBindings.getD key.subscriberBuildKey #[])
     dependencies? := some fun detail sel b => pure (buildDeps st detail sel b)
     globalQueue? := some fun ops => do
@@ -234,11 +241,7 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
   match control with
   | .upsertProject p =>
     store.atomically <| modifyGet fun st =>
-      let existing := st.projects.getD p.name { name := p.name, displayName := p.displayName }
-      let updated : ProjectInfo := {
-        existing with
-        name := p.name, displayName := p.displayName, description := p.description
-        homepage := p.homepage, owner := p.owner, visible := p.visible, enabled := p.enabled }
+      let updated : ProjectInfo := { p with jobsets := st.projects[p.name]?.elim #[] ProjectInfo.jobsets }
       (.ok s!"project {p.name} saved" 1, { st with projects := st.projects.insert p.name updated })
   | .deleteProject name =>
     let existing ← store.atomically do return (← get).projects.contains name
@@ -274,7 +277,8 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     | .ok () =>
       store.atomically <| modifyGet fun st =>
         (.ok s!"jobset {p}/{n} deleted" 1, { st with
-          projects := removeOpJobset st.projects p n, configs := st.configs.erase (p, n) })
+          projects := st.projects.modify p fun proj => { proj with jobsets := proj.jobsets.filter (· != n) }
+          configs := st.configs.erase (p, n) })
   | .buildControl input action =>
     let ⟨p, n, e, id, sel⟩ := input
     withExistingBuild hooks input fun key _ => match action with

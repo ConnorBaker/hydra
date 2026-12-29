@@ -385,7 +385,10 @@ class RoutedPostgres:
         }
         plan = {
             "request": self.request, "systemId": system_id, "sourceTimeline": 1,
-            "old": f"service={SERVICE}_admin_primary", "candidate": f"service={SERVICE}_admin_replica",
+            # The promotion client isolates ambient libpq services. Pin the data guests
+            # explicitly; the route authority names the service file below.
+            "old": f"host=primary dbname={SERVICE} user=postgres",
+            "candidate": f"host=replica dbname={SERVICE} user=postgres",
         }
         grants = os.environ.get("HYDRA_FIXTURE_ROUTE_GRANTS")
         self.managed_route = external and grants is not None

@@ -47,8 +47,7 @@ structure AccountingSnapshot where
 
 def AccountingSnapshot.agrees (left right : AccountingSnapshot) : Bool :=
   left.grant == right.grant && left.receipt == right.receipt && left.source.data == right.source.data &&
-    left.marker.reportCount == right.marker.reportCount && left.marker.outcome == right.marker.outcome &&
-    decide (left.retained = right.retained)
+    left.marker == right.marker && decide (left.retained = right.retained)
 
 inductive AccountingWork where
   | checking (task : Task Accounting)
@@ -110,19 +109,21 @@ def RemoteService.setAccounting (service : RemoteService) (run : DurableReceipt)
     let snapshot := ⟨none, run, source, marker, ordered⟩
     set (recorded.insert run.scope ⟨(snapshot, .checked .accounted), cache.elim [] AccountingCache.historical⟩)
 
-private def checkReportAccounting (grant : Option NamedQueue.EvaluationGrant)
+/-- Retain the first registration for each logical origin. A replacement
+producer may supply another attempt, never another name or output. -/
+@[expose] def registrationAt (byOrigin : Array.KeyLookup (Hydra.Realization.Registration.Origin Attempt (List String) String) (SelectedIntent × Key))
+    (parent : Option Attempt) (intent : SelectedIntent) :=
+  byOrigin.get { intent.origin with attempt := parent.getD intent.origin.attempt }
+
+/-- Replay one exact retained registration snapshot, without issuing work. -/
+def checkReportAccounting (grant : Option NamedQueue.EvaluationGrant)
     (session : DurableEvaluator.Session ByteArray)
     (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : IO Accounting := do
   -- Replay the same acceptance and selection policy against a read-only snapshot of the registry.
-  let successor := grant.any (·.assignment > 0)
+  let parent := if grant.any (·.assignment > 0) then some session.receipt.attempt else none
+  let byOrigin := retained.lookupByKey (·.1.origin) retained.size
   let checkOne (intent : SelectedIntent) : IO Hydra.Realization.Registration.Result := do
-    let some (previous, key) := retained.find? (fun entry =>
-      if successor then
-        entry.1.origin.attempt == session.receipt.attempt &&
-          entry.1.origin.name == intent.origin.name &&
-          entry.1.origin.selection == intent.origin.selection
-      else
-        decide (entry.1.origin = intent.origin))
+    let some (previous, key) := registrationAt byOrigin parent intent
       | throw (IO.userError "A selected report is awaiting its durable realization registration")
     if previous.ordinal == intent.ordinal && previous.evidence.data == intent.evidence.data then
       return .registered key
@@ -266,7 +267,8 @@ def RemoteService.buildUnreserved (service : RemoteService) (run : DurableReceip
 recovering a direct shared grant. A work descriptor alone omits the parent. -/
 @[expose] public def selectedForShared (run : DurableReceipt) (intent : SelectedIntent) (e : WorkEvidence) : Bool :=
   decide (intent.origin.attempt = run.attempt) &&
-    (run.selectedOutputs intent.origin.name (e.outputs.map Prod.fst)).contains intent.origin.selection
+    run.binding.selections.contains ⟨intent.origin.name, intent.origin.selection⟩ &&
+    e.outputs.any (·.1 == intent.origin.selection)
 
 @[expose] public def RemoteService.acquireShared (service : RemoteService) (pool : SharedResult.Pool)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key)

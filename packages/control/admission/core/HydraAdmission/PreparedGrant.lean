@@ -82,11 +82,12 @@ def recoverReceipt [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq
     (call : Call OperationId Claimant Descriptor) : BaseIO ReceiptRecovery := do
   match ← (journal.lookup call.key call.operation).toBaseIO with
   | .error cause => return .journalReadFailed cause
-  | .ok .unprepared => return .unprepared
-  | .ok (.settled stored receipt) =>
-    return if stored = call then .historicalReceipt receipt else .preparationConflict
-  | .ok (.pending stored) =>
-    if stored ≠ call then return .preparationConflict
+  | .ok state =>
+    match GrantProposalJournal.Preparation.observe call state with
+    | none => return .unprepared
+    | some .conflict => return .preparationConflict
+    | some (.settled receipt) => return .historicalReceipt receipt
+    | some .pending => pure ()
     let reply ← (authority.lookupGrantReceipt call.key call.operation call.request).toBaseIO
     match reply with
     | .ok (some result@(.recorded _)) =>

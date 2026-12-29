@@ -14,47 +14,30 @@ make a larger roster readable. The grant guard and activation rows have distinct
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion
 
+/-- The source selector shared by the SQL emitter and vector reindexer
+chooses the first occurrence even for duplicate names or ragged vectors. -/
+public theorem mapChargeSources_spec {α β : Type} (old new : Array α)
+    (name : α → String) (read : Option Nat → β) :
+    mapChargeSources old new name read =
+      new.map fun n => read (old.findIdx? fun o => name o == name n) := by
+  simp only [mapChargeSources, Array.positionsBy_eq]
+
 /-- Reindexing always produces a vector aligned with `newNames`. -/
 public theorem reindexChargeVector_size (oldNames newNames : Array String)
     (charges : Array (Option Nat)) :
     (reindexChargeVector oldNames newNames charges).size = newNames.size := by
-  simp [reindexChargeVector]
+  exact Array.size_map
 
-private theorem lookupOldCharge_not_mem : ∀ (entries : List (String × Option Nat)) (name : String),
-    (∀ p ∈ entries, p.1 ≠ name) → lookupOldCharge entries name = none
-  | [], _, _ => rfl
-  | (k, v) :: rest, name, h => by
-    have hk : k ≠ name := h (k, v) (by simp)
-    have hne : (k == name) = false := beq_false_of_ne hk
-    simp only [lookupOldCharge, hne, Bool.false_eq_true, ↓reduceIte]
-    exact lookupOldCharge_not_mem rest name fun p hp => h p (by simp [hp])
-
-private theorem lookupOldCharge_mem_nodup : ∀ (entries : List (String × Option Nat))
-    (name : String) (v : Option Nat),
-    (entries.map Prod.fst).Nodup → (name, v) ∈ entries → lookupOldCharge entries name = v
-  | [], _, _, _, hmem => by cases hmem
-  | (k, w) :: rest, name, v, hnd, hmem => by
-    rw [List.map_cons, List.nodup_cons] at hnd
-    rcases List.mem_cons.mp hmem with heq | htail
-    · cases heq
-      simp [lookupOldCharge]
-    · have hk : k ≠ name := fun e => hnd.1 (e ▸ List.mem_map.mpr ⟨(name, v), htail, rfl⟩)
-      have hne : (k == name) = false := beq_false_of_ne hk
-      simp only [lookupOldCharge, hne, Bool.false_eq_true, ↓reduceIte]
-      exact lookupOldCharge_mem_nodup rest name v hnd.2 htail
+attribute [local simp] mapChargeSources_spec
 
 /-- Every newly added resource dimension receives `none` (`NULL::bigint`). -/
 public theorem reindexChargeVector_new_is_none {oldNames newNames : Array String}
     {charges : Array (Option Nat)} {j : Nat} (hj : j < newNames.size)
     (hnew : newNames[j] ∉ oldNames) :
     (reindexChargeVector oldNames newNames charges)[j]'(by simpa [reindexChargeVector] using hj) = none := by
-  simp only [reindexChargeVector, Array.getElem_map]
-  apply lookupOldCharge_not_mem
-  intro p hp heq
-  apply hnew
-  have hmem : p.1 ∈ oldNames.toList := (List.of_mem_zip hp).1
-  rw [heq] at hmem
-  simpa using hmem
+  have miss : oldNames.findIdx? (· == newNames[j]) = none :=
+    Array.findIdx?_eq_none_iff.mpr fun x hx => beq_false_of_ne fun e => hnew (e ▸ hx)
+  simp only [reindexChargeVector, mapChargeSources_spec, Array.getElem_map, id, miss, Option.bind_none]
 
 /-- Every existing resource dimension preserves its exact charge value when
 `oldNames` has distinct entries and `charges.size = oldNames.size`. -/
@@ -66,16 +49,13 @@ public theorem reindexChargeVector_preserves_old {oldNames newNames : Array Stri
     (hsame : newNames[j] = oldNames[i]) :
     (reindexChargeVector oldNames newNames charges)[j]'(by simpa [reindexChargeVector] using hj) =
       charges[i]'(hsize.symm ▸ hi) := by
-  simp only [reindexChargeVector, Array.getElem_map, hsame]
-  have hlen : oldNames.toList.length = charges.toList.length := by
-    simp [hsize]
-  have hfst : (oldNames.toList.zip charges.toList).map Prod.fst = oldNames.toList :=
-    List.map_fst_zip (Nat.le_of_eq hlen)
-  have hmem : (oldNames[i], charges[i]'(hsize.symm ▸ hi)) ∈ oldNames.toList.zip charges.toList := by
-    rw [List.mem_iff_getElem]
-    refine ⟨i, by simp [hsize, hi], by simp⟩
-  exact lookupOldCharge_mem_nodup (oldNames.toList.zip charges.toList)
-    oldNames[i] (charges[i]'(hsize.symm ▸ hi)) (by rw [hfst]; exact hnodup) hmem
+  have hit : oldNames.findIdx? (· == oldNames[i]) = some i := by
+    refine Array.findIdx?_eq_some_iff_getElem.mpr ⟨hi, by simp, fun k hk eq => Nat.ne_of_lt hk ?_⟩
+    exact hnodup.eq_of_getElem_eq (by simpa using Nat.lt_trans hk hi) (by simpa using hi)
+      (by simpa using beq_iff_eq.mp eq)
+  simp [reindexChargeVector, mapChargeSources_spec, hsame, hit, show i < charges.size by rwa [hsize]]
+
+attribute [-simp] mapChargeSources_spec
 
 open Hydra.Completion ResourceReservedPostgres Hydra.WP Std.WP
 open Hydra.Controller.DurableQueue ResourceReservation
@@ -88,23 +68,21 @@ public theorem reindexChargeVector_sqlIndex {old new : Array Limit} {charges : A
     reindexChargeVector (old.map (·.name)) (new.map (·.name)) charges =
       new.map (fun n => (old.findIdx? (·.name == n.name)).bind fun i => charges[i]?.join) := by
   apply Array.ext
-  · simp [reindexChargeVector]
+  · simp [reindexChargeVector_size]
   intro j h k
   have hj : j < new.size := by simpa using k
   rw [Array.getElem_map]
   cases found : old.findIdx? (·.name == new[j].name) with
   | none =>
-    apply reindexChargeVector_new_is_none (by simpa using hj)
-    rw [Array.getElem_map]
-    simp [Array.mem_map]
-    simpa using Array.findIdx?_eq_none_iff.mp found
+    simp only [reindexChargeVector, mapChargeSources_spec, Array.getElem_map, Array.findIdx?_map,
+      Function.comp_def, id, found]
   | some i =>
     obtain ⟨hi, eq, _⟩ := Array.findIdx?_eq_some_iff_getElem.mp found
     have hit := reindexChargeVector_preserves_old (oldNames := old.map (·.name))
       (charges := charges) (newNames := new.map (·.name))
       (i := i) (j := j) (by simpa using hi) (by simpa using hj) (by simpa using width) unique
       (by rw [Array.getElem_map, Array.getElem_map]; exact (beq_iff_eq.mp eq).symm)
-    rw [hit]; simp [show i < charges.size by omega]
+    rw [hit]; simp [show i < charges.size by rwa [width]]
 
 private theorem vector_spec {limits : Array Limit} {descriptor : String} {out : Array (Option Nat)}
     (ok : chargeVector limits descriptor = .ok out) :
@@ -112,17 +90,10 @@ private theorem vector_spec {limits : Array Limit} {descriptor : String} {out : 
       out.toList = limits.toList.map (fun l => (amounts.entries.toList.find? (·.name == l.name)).map (·.units)) ∧
       ∀ c ∈ amounts.entries.toList, ∃ l ∈ limits.toList, l.name = c.name := by
   unfold chargeVector at ok
-  cases h : Binding.indexed descriptor with
-  | error => simp [h, bind, Except.bind] at ok
-  | ok pair =>
-    rcases pair with ⟨b, amounts⟩
-    simp only [h, bind, Except.bind] at ok
-    cases aligned : amounts.alignTo limits "PostgreSQL resource demand requires configured names and signed 64-bit quantities" with
-    | error => simp [aligned] at ok
-    | ok a =>
-      simp only [aligned] at ok
-      split at ok <;> [cases ok; contradiction]
-      exact ⟨_, _, rfl, Canonical.alignTo_spec _ _ _ aligned⟩
+  obtain ⟨⟨b, amounts⟩, indexed, checked⟩ := Except.bind_ok ok
+  obtain ⟨aligned, matchLimits, done⟩ := Except.bind_ok checked
+  split at done <;> [cases done; contradiction]
+  exact ⟨b, amounts, indexed, Canonical.alignTo_spec _ _ _ matchLimits⟩
 
 /-- Recomputing the grant from the unchanged descriptor gives the very same vector,
 not just the same sum. Zero is not absence. Both writer validations must succeed. -/
@@ -132,26 +103,22 @@ public theorem reindexChargeVector_descriptor {old new : Array Limit} {a b : Arr
   obtain ⟨x, amounts, dx, va, covers⟩ := vector_spec before
   obtain ⟨y, amounts', dy, vb, _⟩ := vector_spec after
   rw [dx] at dy; cases dy
-  let demand := fun k => (amounts.entries.toList.find? (·.name == k)).map (·.units)
-  have byName (ls : List Limit) (k : String) :
-      lookupOldCharge ((ls.map (·.name)).zip (ls.map fun l => demand l.name)) k =
-        if ∃ l ∈ ls, l.name = k then demand k else none := by
-    induction ls with
-    | nil => simp [lookupOldCharge]
-    | cons l ls ih => by_cases e : l.name = k <;> simp [lookupOldCharge, e, ih]
   apply Array.toList_inj.mp
-  rw [vb, reindexChargeVector, Array.toList_map, Array.toList_map, Array.toList_map, va, List.map_map]
+  simp only [reindexChargeVector, mapChargeSources_spec, Array.findIdx?_map, Array.toList_map,
+    List.map_map, vb, Function.comp_def, id]
   apply List.map_congr_left
   intro l _
-  change lookupOldCharge _ l.name = demand l.name
-  rw [byName]; split
-  · rfl
-  · rename_i missing
+  cases hit : old.findIdx? (·.name == l.name) with
+  | none =>
     have absent : amounts.entries.toList.find? (·.name == l.name) = none := by
       rw [List.find?_eq_none]; intro c hc eq
       obtain ⟨m, hm, same⟩ := covers c hc
-      exact missing ⟨m, hm, same.trans (beq_iff_eq.mp eq)⟩
-    simp only [demand, absent, Option.map_none]
+      have miss := Array.findIdx?_eq_none_iff.mp hit m (by simpa using hm)
+      simp [same, eq] at miss
+    simp [absent]
+  | some i =>
+    obtain ⟨hi, eq, _⟩ := Array.findIdx?_eq_some_iff_getElem.mp hit
+    simp [← Array.getElem?_toList, va, hi, beq_iff_eq.mp eq]
 
 /-- An older schema may lack the insert seeder. Only new claimants are explicitly
 seeded: an existing claimant missing a row is not repaired by this selection. -/
@@ -218,7 +185,7 @@ public theorem barrier_observation (w : World) :
 public theorem truncated_vector :
     reindexChargeVector #["cpu"] #["cpu"] #[] = reindexChargeVector #[] #["cpu"] #[] ∧
     reindexChargeVector #["cpu"] #["cpu"] #[some 0] ≠ reindexChargeVector #["cpu"] #["cpu"] #[] := by
-  simp [reindexChargeVector, lookupOldCharge]
+  simp [reindexChargeVector, mapChargeSources_spec]
 
 open PostgresRegistration.Cursor
 

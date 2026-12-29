@@ -63,36 +63,11 @@ private theorem callRead_of_first {packet bytes}
     callRead endpoint deadline .page (some id) packet a =
       if maxRequestBytes < packet.size then .ok (.error (.invalidRequest "journal request is too large")) a
       else .ok ((ReadMethod.extract .page id bytes).mapError CallError.invalidReply) u := by
+  unfold callRead
   by_cases hbig : maxRequestBytes < packet.size
-  · rw [ite_eq_left hbig]; unfold callRead callReadM; rw [ite_eq_left (by simp [hbig]), ReaderT.run_bind, ReaderT.run_throw]
-    change (ExceptT.run (m := IO) (throw (CallError.invalidRequest "journal request is too large") >>= _)) a = _
-    rw [ExceptT.run_bind, ExceptT.run_throw, pure_bind]; exact EIO.pure_eq _ a
-  · rw [ite_eq_right hbig]; unfold callRead callReadM liftInvalidReply liftReadIO
-    rw [ite_eq_right (by simp [hbig]), ReaderT.run_read_bind]; dsimp only; rw [ReaderT.run_bind]
-    change ExceptT.run (ReaderT.run (readUnaryM ReadMethod.page.qualified (ReadMethod.page.wrap id.val packet) (maxPageBytes + ReadMethod.page.allowance))
-        { endpoint := endpoint, deadline := deadline, authority := some id } >>= _) a = _
-    rw [ExceptT.run_bind, show ExceptT.run (ReaderT.run (readUnaryM ReadMethod.page.qualified (ReadMethod.page.wrap id.val packet) (maxPageBytes + ReadMethod.page.allowance))
-        { endpoint := endpoint, deadline := deadline, authority := some id }) =
-        readUnary endpoint deadline ReadMethod.page.qualified (ReadMethod.page.wrap id.val packet) (maxPageBytes + ReadMethod.page.allowance) from by
-      unfold readUnary readUnaryM; rw [ReaderT.run_read_bind, ReaderT.run_read_bind]; rfl, EIO.bind_of_ok _ first]
-    exact EIO.pure_eq _ u
-
-private theorem decodePageReplyM_run (d : Nat) (label : Option String) (payload : ByteArray) :
-    ReaderT.run (decodePageReplyM attempt start limit label payload) { endpoint := endpoint, deadline := d, authority := some id } u =
-      .ok (match PageWire.decodeReply attempt start limit payload with
-        | .error err => .error (.invalidReply err)
-        | .ok res => if encodeReply attempt start res != payload then .error (.invalidReply "noncanonical journal page") else .ok (label, res)) u := by
-  unfold decodePageReplyM liftInvalidReply liftReadIO; rw [ReaderT.run_read_bind, ReaderT.run_bind]
-  change ExceptT.run (m := IO) _ u = _; rw [ExceptT.run_bind]; dsimp only [ReaderT.run, ExceptT.run_mk]
-  cases PageWire.decodeReply attempt start limit payload with
-  | error err => rw [Except.mapError, EIO.bind_of_ok _ (EIO.pure_eq _ u)]; exact EIO.pure_eq _ u
-  | ok res =>
-    rw [Except.mapError, EIO.bind_of_ok _ (EIO.pure_eq _ u)]
-    change ExceptT.run (m := IO) (ReaderT.run (m := ExceptT CallError IO) _ _) u = _
-    by_cases hcan : (encodeReply attempt start res != payload) = true
-    · simp only [Option.isSome_some, hcan, Bool.true_and, dite_eq_left trivial, ReaderT.run_bind, ReaderT.run_throw]
-      rw [ExceptT.run_bind, ExceptT.run_throw, pure_bind]; exact EIO.pure_eq _ u
-    · simp only [Option.isSome_some, hcan, Bool.true_and, Bool.false_eq_true, dite_eq_right False.elim, ReaderT.run_pure]; exact EIO.pure_eq _ u
+  · rw [ite_eq_left hbig, ite_eq_left hbig]; exact EIO.pure_eq _ _
+  · rw [ite_eq_right hbig, ite_eq_right hbig]; dsimp only
+    rw [EIO.bind_of_ok _ first]; exact EIO.pure_eq _ _
 
 private theorem ordinary {echo result}
     (call : readPageWith endpoint attempt start limit (some id) budget s = .ok (.ok (echo, result)) v)
@@ -110,7 +85,6 @@ private theorem ordinary {echo result}
     | error => simp [h, Except.mapError, EIO.pure_eq] at call
     | ok pair =>
       obtain ⟨label, payload⟩ := pair; simp only [h, Except.mapError] at call
-      rw [bind_assoc, EIO.bind_of_ok _ (decodePageReplyM_run d label payload)] at call
       cases dec : PageWire.decodeReply attempt start limit payload <;> rw [dec] at call
       · simp [EIO.pure_eq] at call
       · rename_i res; by_cases hcan : (encodeReply attempt start res != payload) = true <;> simp [hcan, EIO.pure_eq] at call

@@ -532,6 +532,7 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
 private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
   let tasks ← Std.Mutex.new (#[] : Array (Task (Except IO.Error Unit)))
+  let selected := byJob jobset.selections
   let backend := service.runtime.evaluate source
   let began ← Stamp.now
   service.updateRun index run.id fun run => { run with evaluationTiming := began.start }
@@ -544,7 +545,7 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
         | .error _ => #[]
       service.parity.atomically do
         modify fun st => st.recordEvaluated jobset.project jobset.name name reportedOutputs
-      let selections := jobset.selections.filter (·.name == name)
+      let selections := selected.get[name]?.getD []
       unless selections.isEmpty do
         let initial := Ingestion.ReportTable.initial (Terminal := Unit) source
         let (_, accepted) := initial.offer name answer

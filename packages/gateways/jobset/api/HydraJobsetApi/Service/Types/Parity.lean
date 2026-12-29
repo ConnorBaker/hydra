@@ -173,17 +173,6 @@ public structure RunComparison where
 @[expose] public def declaredInputPaths (di : DeclaredInputs) : Array String :=
   di.sources ++ di.derivations.map (·.path)
 
-/-- Left occurrences absent on the right, in order and with multiplicity. -/
-@[expose, inline] public def missingOccurrences {α : Type} [BEq α] [Hashable α] (left right : Array α) : Array α :=
-  if left.size ≤ 8 || right.size ≤ 8 then left.filter (!right.contains ·)
-  else
-    let known := Std.HashSet.ofArray right
-    left.filter (!known.contains ·)
-
-public theorem missingOccurrences_eq_filter {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (left right : Array α) :
-    missingOccurrences left right = left.filter (!right.contains ·) := by
-  simp [missingOccurrences, Std.HashSet.ofArray_eq_ofList, Std.HashSet.contains_ofList]
-
 /-- Compute the deterministic symmetric difference of selections, configured selections,
 build statuses/derivations, and retained declared inputs between `base` and `target`.
 Works across distinct jobsets and projects. -/
@@ -202,8 +191,8 @@ Works across distinct jobsets and projects. -/
       else some ⟨b.selection, .changed b.status t.status b.derivationPath t.derivationPath⟩
   let baseFor := base.run.builds.lookupByKey Build.selection target.run.builds.size
   let added := target.run.builds.filter fun t => (baseFor.get t.selection).isNone
-  let removedCfg := missingOccurrences base.selections target.selections
-  let addedCfg := missingOccurrences target.selections base.selections
+  let removedCfg := base.selections.filterMembership target.selections false
+  let addedCfg := target.selections.filterMembership base.selections false
   {
     baseProject := base.project
     baseName := base.name

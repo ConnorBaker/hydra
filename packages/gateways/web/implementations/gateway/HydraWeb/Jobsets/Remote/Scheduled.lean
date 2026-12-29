@@ -231,6 +231,18 @@ publication supplies its own path independently of historical success. -/
     let (evaluation, marker) := classifyEvaluation result
     (some winner, rows, evaluation, marker)
 
+@[expose, reducible] public def finalizePendingBuilds (receipt : DurableReceipt)
+    (status : EvaluationStatus) (accounting : DurableEvaluator.Accounting)
+    (observed : Option RunObservation) (pending : Array NamedPublication.Pending)
+    (observer : Option NamedPublication.Observer) : IO (DurableService.Displayed receipt) := do
+  -- All primary observations precede the separate page budget for diagnostics.
+  let deadline := (← IO.monoMsNow) + 1000
+  let builds ← pending.mapM fun row => row.finish deadline
+  let builds ← match observer with
+    | none => pure builds
+    | some o => NamedPublication.enrich o.deadlineMs pending builds
+  return displayRun receipt status builds accounting (observed.bind (·.message))
+
 @[expose, reducible] def finishRun (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))
     (recovery : Recovery) (receipt : DurableReceipt) (grant : Option NamedQueue.EvaluationGrant)
     (evaluation : EvaluationStatus)
@@ -252,24 +264,7 @@ publication supplies its own path independently of historical success. -/
         readAccounting accounts recovery receipt grant session terminal selected
       | none, message => pure (.pending message)
   let accounting ← calcAccounting
-  -- All primary observations precede the separate page budget for diagnostics.
-  let deadline := (← IO.monoMsNow) + 1000
-  let builds ← pending.mapM fun row => row.finish deadline
-  let builds ← match observer with
-    | none => pure builds
-    | some o => NamedPublication.enrich o.deadlineMs pending builds
-  return displayRun receipt evaluation builds accounting (observed.bind (·.message))
-
-@[expose, reducible] public def finalizePendingBuilds (receipt : DurableReceipt)
-    (status : EvaluationStatus) (accounting : DurableEvaluator.Accounting)
-    (observed : Option RunObservation) (pending : Array NamedPublication.Pending)
-    (observer : Option NamedPublication.Observer) : IO (DurableService.Displayed receipt) := do
-  let deadline := (← IO.monoMsNow) + 1000
-  let builds ← pending.mapM fun row => row.finish deadline
-  let builds ← match observer with
-    | none => pure builds
-    | some o => NamedPublication.enrich o.deadlineMs pending builds
-  return displayRun receipt status builds accounting (observed.bind (·.message))
+  finalizePendingBuilds receipt evaluation accounting observed pending observer
 
 @[expose, reducible] def finishAbandoned (receipt : DurableReceipt)
     (abandonedStatus : EvaluationStatus) (observed : Option RunObservation)

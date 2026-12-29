@@ -154,42 +154,60 @@ public def reserveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) : IO Unit :=
   reserveCheckedUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key
 
+private def grantReceiptQuery (tablePrefix : String) (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
+  s!"SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
+    WHEN expected IS NOT {Sql.assignmentLiteral request.expected} OR descriptor <> X'{descriptor}'
+      THEN 'conflict'
+    ELSE COALESCE(assignment, 'rejected') END
+  FROM {tablePrefix}_grants
+  WHERE {keyCondition key} AND operation = '{operation}'"
+
+private def unrecordedGrant (tablePrefix : String) (key : Key) (operation : UInt64) : String :=
+  s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}')"
+
+-- Snapshot the comparison once, before touching the request. A missing
+-- request compares as unknown. Neither a replay nor a refused reservation
+-- gets a fresh row, so neither can create a placeholder or reacquire a slot.
+-- Read back by operation (many rejected comparisons can have NULL assignment).
 private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String := Id.run do
+    (request : GrantRecovery.Request UInt64 String) (descriptor : String)
+    (reservation : Option String := none) (charges : Option (String × String) := none) : String :=
   let expected := Sql.assignmentLiteral request.expected
-  -- Calculate the successor without narrowing the assignment to SQLite's
-  -- integer range. The transaction compares the retained predecessor.
   let next := request.expected.elim 0 Nat.succ
-  return s!"BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
-    VALUES ('{key.request}', '{key.generation}', 'unknown') ON CONFLICT (request_id, generation) DO NOTHING;
-    {Hydra.Sql.SQLite.tempCheck "placeholder" s!"EXISTS (SELECT 1 FROM {tablePrefix}_requests
-      WHERE {keyCondition key} AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)))"}
+  let (slot, held, checked) := if reservation.isSome then
+    (", slot_held", ", assigned IS NOT NULL", "AND g.slot_held = (assigned IS NOT NULL)") else ("", "", "")
+  let (write, confirmed) := match charges with
+    | none => ("", "changes() = 1")
+    | some (insert, check) =>
+      (Hydra.Sql.SQLite.tempCheckUpdate "fresh_grant" "changes() = 1" ++ "\n" ++ insert, check)
+  s!"BEGIN IMMEDIATE;
     CREATE TEMP TABLE fresh_grant (state TEXT, winner TEXT, assigned TEXT, ok INTEGER NOT NULL DEFAULT 1 CHECK (ok = 1));
     INSERT INTO fresh_grant (state, winner, assigned)
     SELECT r.state, r.winning_operation,
       CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END
-    FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-    WHERE {keyCondition key "r."} AND NOT EXISTS (
-      SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}');
-    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment)
-    SELECT '{key.request}', '{key.generation}', '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned FROM fresh_grant;
-    UPDATE OR ROLLBACK fresh_grant SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g USING (request_id, generation)
-      WHERE {keyCondition key "r."} AND r.state = fresh_grant.state
+    FROM (SELECT 1 WHERE CASE WHEN {unrecordedGrant tablePrefix key operation}
+        THEN ({reservation.getD "1"}) ELSE 0 END)
+    LEFT JOIN {tablePrefix}_requests AS r ON {keyCondition key "r."} {winningGrantJoin tablePrefix};
+    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
+    SELECT '{key.request}', '{key.generation}', 'unknown' FROM fresh_grant WHERE state IS NULL;
+    {Hydra.Sql.SQLite.tempCheckUpdate "fresh_grant" "changes() = (state IS NULL)"}
+    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment{slot})
+    SELECT '{key.request}', '{key.generation}', '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned{held} FROM fresh_grant;
+    {write}
+    UPDATE OR ROLLBACK fresh_grant SET ok = coalesce((
+      SELECT r.state = coalesce(fresh_grant.state, 'unknown')
         AND r.winning_operation IS CASE WHEN assigned IS NULL THEN winner ELSE '{operation}' END
-        AND g.operation = '{operation}' AND g.claimant = '{request.claimant}'
-        AND g.expected IS {expected} AND g.descriptor = X'{descriptor}' AND g.assignment IS assigned);"
+        AND g.claimant = '{request.claimant}' AND g.assignment IS assigned
+        AND g.expected IS {expected} AND g.descriptor = X'{descriptor}' {checked} AND ({confirmed})
+      FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g USING (request_id, generation)
+      WHERE {keyCondition key "r."} AND g.operation = '{operation}'), 0);"
 
 /-- Reservation and receipt readback on the same SQLite connection. -/
 public def grantBatch (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
-  let expected := Sql.assignmentLiteral request.expected
   s!"{insertGrant tablePrefix key operation request descriptor}
-    SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
-      WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
-      ELSE COALESCE(assignment, 'rejected') END
-    FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}';
+    {grantReceiptQuery tablePrefix key operation request descriptor};
     COMMIT;"
 
 /-- Share the exact comparison and receipt transaction for unreserved

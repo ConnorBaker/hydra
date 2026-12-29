@@ -127,6 +127,14 @@ public theorem Preserves.trans {a b c : Map Key Request Receipt}
     (ab : Preserves a b) (bc : Preserves b c) : Preserves a c :=
   fun key record recorded => bc key record (ab key record recorded)
 
+/-- Filling an empty slot never overwrites any recorded request or receipt. -/
+public theorem preserves_insert [DecidableEq Key] {map : Map Key Request Receipt} {key : Key}
+    (emptySlot : map key = none) (row : Record Request Receipt) :
+    Preserves map (updateKey map key (some row)) := by
+  intro other prior recorded
+  have diff : other ≠ key := fun eq => by rw [eq, emptySlot] at recorded; contradiction
+  exact (ite_eq_right diff).trans recorded
+
 end Core
 
 end Hydra.Semantics.WithReceipts

@@ -21,44 +21,27 @@ variable {Key Request Receipt : Type*}
 public theorem updateKey_eq_update [DecidableEq Key]
     (map : Map Key Request Receipt) (key : Key) (value : Option (Record Request Receipt)) :
     updateKey map key value = Function.update map key value := by
-  funext k
-  by_cases h : k = key
-  · subst h; simp [updateKey]
-  · simp [updateKey, h]
+  exact funext fun k => (Function.update_apply map key value k).symm
 
 /-- Flat-domain partial order on receipt maps: `a ≤ b` iff `b` preserves every entry recorded in `a`. -/
 public scoped instance instPartialOrderMap : PartialOrder (Map Key Request Receipt) where
   le := Preserves
   le_refl := Preserves.refl
   le_trans _ _ _ := Preserves.trans
-  le_antisymm a b ab ba := by
-    funext k
-    cases ha : a k with
-    | none =>
-      cases hb : b k with
-      | none => rfl
-      | some record =>
-        have := ba k record hb
-        rw [ha] at this
-        contradiction
-    | some record =>
-      exact (ab k record ha).symm
+  le_antisymm _ _ ab ba := funext fun k => Option.ext fun r => ⟨ab k r, ba k r⟩
 
 /-- Every `replayOrGuard` step preserves all previously recorded entries. -/
 public theorem replayOrGuard_preserves [DecidableEq Key] [DecidableEq Request]
     (map : Map Key Request Receipt) (key : Key) (request : Request)
     (guard : Prop) [Decidable guard] (mkReceipt : guard → Receipt) :
     Preserves map (replayOrGuard map key request guard mkReceipt).2 := by
-  cases atKey : map key with
-  | some record =>
-    by_cases eq : record.request = request <;>
-      simpa [replayOrGuard, atKey, eq] using Preserves.refl map
-  | none =>
-    by_cases h : guard
-    · intro other rec hrec
-      have diff : other ≠ key := fun same => by subst same; rw [atKey] at hrec; contradiction
-      simpa [replayOrGuard, atKey, h, updateKey_eq_update, Function.update_of_ne diff] using hrec
-    · simpa [replayOrGuard, atKey, h] using Preserves.refl map
+  unfold replayOrGuard
+  split
+  · split <;> exact Preserves.refl map
+  · rename_i missing
+    split
+    · exact preserves_insert missing _
+    · exact Preserves.refl map
 
 /-- On a fresh key where `guard` holds, `replayOrGuard` freezes `mkReceipt h` and tags it `.fresh`. -/
 public theorem replayOrGuard_fresh [DecidableEq Key] [DecidableEq Request]
@@ -95,15 +78,10 @@ public theorem replayOrGuard_rejected [DecidableEq Key] [DecidableEq Request]
 public theorem replayOrRun_preserves [DecidableEq Key] [DecidableEq Request]
     (map : Map Key Request Receipt) (key : Key) (request : Request) (compute : Receipt) :
     Preserves map (replayOrRun map key request compute).2 := by
-  cases atKey : map key with
-  | none =>
-    intro other rec h
-    have diff : other ≠ key := by
-      intro same; subst same; rw [atKey] at h; contradiction
-    simpa [replayOrRun, atKey, updateKey_eq_update, Function.update_of_ne diff] using h
-  | some existing =>
-    by_cases eq : existing.request = request <;>
-      simpa [replayOrRun, atKey, eq] using Preserves.refl map
+  unfold replayOrRun
+  split
+  · rename_i missing; exact preserves_insert missing _
+  · split <;> exact Preserves.refl map
 
 /-- Replaying or running at a fresh key records `compute` and returns `.recorded compute`. -/
 public theorem replayOrRun_fresh [DecidableEq Key] [DecidableEq Request]

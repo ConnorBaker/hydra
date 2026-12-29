@@ -215,7 +215,7 @@ public def Grid.destinations (grid : Grid) :=
 public theorem Grid.destination_eq (grid : Grid) (worker : String) :
     grid.destinations[worker]?.getD [] =
       (List.finRange grid.series.size).filter (fun i => grid.series[i].worker == worker) :=
-  CommonDimensions.group_eq_filter ..
+  List.getElem?_groupByKey ..
 
 /-- Only destination blocks require measurement. Share the structural zero
 block until flattening in grid order, preserving gaps and issue order. -/

@@ -136,6 +136,15 @@ private def decodeReports (bytes : ByteArray) (limit : Nat) : Except String (Arr
     let wire ← hydra_evaluator_v1.ReportAt.decode entry
     return ⟨← natural "report ordinal" wire.ordinal, wire.payload⟩
 
+private def encodeTerminal (t : Journal.Terminal ByteArray) : ByteArray :=
+  hydra_evaluator_v1.Terminal.encode ⟨toString t.reportCount, t.outcome⟩
+
+private def decodeTerminal (present : Bool) (bytes : ByteArray) : Except String (Option (Journal.Terminal ByteArray)) := do
+  unless present do return none
+  discard <| singularFields bytes (denseKinds hydra_evaluator_v1.Terminal.schema)
+  let wire ← hydra_evaluator_v1.Terminal.decode bytes
+  return some ⟨← natural "terminal report count" wire.report_count, wire.outcome⟩
+
 def encodeReply (attempt : Attempt) (start : Nat) (result : BytesResult) : ByteArray :=
   let common : PageReply := {
     invocation := toString attempt.invocation
@@ -151,8 +160,7 @@ def encodeReply (attempt : Attempt) (start : Nat) (result : BytesResult) : ByteA
       disposition := 4
       source := page.source
       reports := encodeReports page.reports
-      terminal := page.terminal.elim ByteArray.empty fun terminal =>
-        hydra_evaluator_v1.Terminal.encode ⟨toString terminal.reportCount, terminal.outcome⟩ }
+      terminal := page.terminal.elim ByteArray.empty encodeTerminal }
 
 def fieldBytes (field length : Nat) : Nat :=
   if length == 0 then 0 else
@@ -182,11 +190,7 @@ private def decodeReply (attempt : Attempt) (start limit : Nat) (bytes : ByteArr
     | 3 => pure (.expired (← natural "first retained ordinal" reply.boundary))
     | 4 => do
       if hasField 5 then throw "page reply contains a non-page boundary"
-      let terminal ← if hasField 8 then do
-        discard <| singularFields reply.terminal (denseKinds hydra_evaluator_v1.Terminal.schema)
-        let wire ← hydra_evaluator_v1.Terminal.decode reply.terminal
-        pure (some (⟨← natural "terminal report count" wire.report_count, wire.outcome⟩))
-      else pure none
+      let terminal ← decodeTerminal (hasField 8) reply.terminal
       pure (.page { attempt, source := reply.source, start, reports := ← decodeReports reply.reports limit, terminal })
     | _ => throw "unrecognized page disposition"
   validateResult attempt start limit result
@@ -321,58 +325,27 @@ def decodeBlobRequest (bytes : ByteArray) (budget : Nat := maxReportBytes) :
   validateRangeWindow offset limit budget query.errorMessage
   return (attempt, query, offset, limit)
 
-def encodeBlobPayload : BlobPayload → ByteArray
+private def wireChunk {Header Seal} (query : BlobQuery) (c : Journal.BlobChunk Header Seal)
+    (primary : Nat) (source : ByteArray) : BlobChunkReply :=
+  { kind := query.wireKind, invocation := toString c.attempt.invocation, attempt := toString c.attempt.number,
+    ordinal := toString c.ordinal, offset := toString c.offset, primary_size := toString primary,
+    source, payload := c.bytes }
+
+def encodeBlobPayload (p : BlobPayload) : ByteArray :=
+  BlobChunkReply.encode <| match p with
   | .report c =>
-    BlobChunkReply.encode {
-      kind := (BlobQuery.report c.ordinal).wireKind
-      invocation := toString c.attempt.invocation
-      attempt := toString c.attempt.number
-      ordinal := toString c.ordinal
-      offset := toString c.offset
-      primary_size := toString c.header.size
-      source := c.header.source
-      terminal := c.terminal.elim ByteArray.empty fun t =>
-        hydra_evaluator_v1.Terminal.encode ⟨toString t.reportCount, t.outcome⟩
-      payload := c.bytes
-    }
+    { wireChunk p.queryOf c c.header.size c.header.source with
+      terminal := c.terminal.elim ByteArray.empty encodeTerminal }
   | .terminal c =>
-    BlobChunkReply.encode {
-      kind := (BlobQuery.terminal c.ordinal).wireKind
-      invocation := toString c.attempt.invocation
-      attempt := toString c.attempt.number
-      ordinal := toString c.ordinal
-      offset := toString c.offset
-      primary_size := toString c.header.sourceSize
-      secondary_size := toString c.header.outcomeSize
-      source := c.header.snapshot
-      payload := c.bytes
-    }
+    { wireChunk p.queryOf c c.header.sourceSize c.header.snapshot with
+      secondary_size := toString c.header.outcomeSize }
   | .record c =>
-    BlobChunkReply.encode {
-      kind := (BlobQuery.record c.ordinal c.header.field).wireKind
-      invocation := toString c.attempt.invocation
-      attempt := toString c.attempt.number
-      ordinal := toString c.ordinal
-      offset := toString c.offset
-      primary_size := toString c.header.sourceSize
+    { wireChunk p.queryOf c c.header.sourceSize c.header.snapshot with
       secondary_size := toString c.header.reportSize
-      source := c.header.snapshot
       report_count := c.terminal.elim "" (toString ·.reportCount)
       outcome_size := c.terminal.elim "" (toString ·.outcomeSize)
-      outcome_snapshot := c.terminal.elim ByteArray.empty (·.snapshot)
-      payload := c.bytes
-    }
-  | .openSource c =>
-    BlobChunkReply.encode {
-      kind := (BlobQuery.openSource c.ordinal).wireKind
-      invocation := toString c.attempt.invocation
-      attempt := toString c.attempt.number
-      ordinal := toString c.ordinal
-      offset := toString c.offset
-      primary_size := toString c.header.sourceSize
-      source := c.header.snapshot
-      payload := c.bytes
-    }
+      outcome_snapshot := c.terminal.elim ByteArray.empty (·.snapshot) }
+  | .openSource c => wireChunk p.queryOf c c.header.sourceSize c.header.snapshot
 
 def validateBlobPayload (attempt : Attempt) (query : BlobQuery) (offset limit budget : Nat)
     (p : BlobPayload) : Except String Unit := do
@@ -404,87 +377,89 @@ def validateBlobPayload (attempt : Attempt) (query : BlobQuery) (offset limit bu
     validateBoundedRange attempt query.ordinal offset limit c.header.sourceSize budget c c.header.snapshot
       "open source position differs from request" "invalid open source range length or snapshot identity"
 
-def decodeBlobPayload (attempt : Attempt) (query : BlobQuery) (offset budget : Nat)
-    (bytes : ByteArray) : Except String BlobPayload := do
+/-- A client has already selected the result family before the first byte. -/
+@[expose] def BlobQuery.Chunk : BlobQuery → Type
+  | .report _ => BytesChunk
+  | .terminal _ => Journal.TerminalChunk
+  | .record .. => Journal.RecordChunk
+  | .openSource _ => Journal.OpenSourceChunk
+
+def BlobQuery.payload : (q : BlobQuery) → q.Chunk → BlobPayload
+  | .report _ => .report
+  | .terminal _ => .terminal
+  | .record .. => .record
+  | .openSource _ => .openSource
+
+private def parseChunk (query : BlobQuery) (bytes : ByteArray) : Except String query.Chunk := do
   let fields ← singularFields bytes (denseKinds BlobChunkReply.schema)
   let wire ← BlobChunkReply.decode bytes
   unless wire.kind == query.wireKind do throw "blob chunk kind differs from request"
   let actual : Attempt := ⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩
   let ordinal ← natural "blob ordinal" wire.ordinal
   let replyOffset ← natural "blob offset" wire.offset
-  let payload ← match query with
-    | .report _ => do
-      let terminal ← if fields.any (·.number == 9) then do
-        discard <| singularFields wire.terminal (denseKinds hydra_evaluator_v1.Terminal.schema)
-        let marker ← hydra_evaluator_v1.Terminal.decode wire.terminal
-        pure (some (⟨← natural "terminal report count" marker.report_count, marker.outcome⟩ : Journal.Terminal ByteArray))
-      else pure none
-      pure (BlobPayload.report ⟨actual, ordinal, replyOffset,
-        ⟨← natural "report byte size" wire.primary_size, wire.source⟩, terminal, wire.payload⟩)
-    | .terminal _ => do
-      pure (BlobPayload.terminal ⟨actual, ordinal, replyOffset,
-        ⟨← natural "source size" wire.primary_size, ← natural "outcome size" wire.secondary_size, wire.source⟩,
-        none, wire.payload⟩)
-    | .record _ field => do
-      let terminal ← if wire.report_count.isEmpty then pure none else do
-        pure (some (⟨← natural "report count" wire.report_count, ← natural "outcome size" wire.outcome_size,
-          wire.outcome_snapshot⟩ : Journal.RecordSeal))
-      pure (BlobPayload.record ⟨actual, ordinal, replyOffset,
-        ⟨field, ← natural "source size" wire.primary_size, ← natural "report size" wire.secondary_size,
-          wire.source⟩, terminal, wire.payload⟩)
-    | .openSource _ => do
-      pure (BlobPayload.openSource ⟨actual, ordinal, replyOffset,
-        ⟨← natural "source size" wire.primary_size, wire.source⟩, none, wire.payload⟩)
+  let chunk {H S} (header : H) (marker : Option S) : Journal.BlobChunk H S :=
+    ⟨actual, ordinal, replyOffset, header, marker, wire.payload⟩
+  match (dependent := true) query with
+  | .report _ => do
+    let terminal ← decodeTerminal (fields.any (·.number == 9)) wire.terminal
+    return chunk (⟨← natural "report byte size" wire.primary_size, wire.source⟩ : Journal.ReportHeader _) terminal
+  | .terminal _ => do
+    return chunk (⟨← natural "source size" wire.primary_size, ← natural "outcome size" wire.secondary_size,
+      wire.source⟩ : Journal.TerminalHeader) (none : Option Empty)
+  | .record _ field => do
+    let terminal ← if wire.report_count.isEmpty then pure none else do
+      pure (some (⟨← natural "report count" wire.report_count, ← natural "outcome size" wire.outcome_size,
+        wire.outcome_snapshot⟩ : Journal.RecordSeal))
+    return chunk (⟨field, ← natural "source size" wire.primary_size, ← natural "report size" wire.secondary_size,
+      wire.source⟩ : Journal.RecordBlobHeader) terminal
+  | .openSource _ => do
+    return chunk (⟨← natural "source size" wire.primary_size, wire.source⟩ : Journal.OpenSourceHeader) (none : Option Empty)
+
+private def decodeChunk (attempt : Attempt) (query : BlobQuery) (offset budget : Nat)
+    (bytes : ByteArray) : Except String query.Chunk := do
+  let c ← parseChunk query bytes
+  let payload := query.payload c
   validateBlobPayload attempt query offset maxChunkBytes budget payload
   unless encodeBlobPayload payload == bytes do throw "noncanonical blob range"
-  return payload
+  return c
+
+/-- Heterogeneous observation for comparing the wire reply with a server callback. -/
+def decodeBlobPayload (attempt : Attempt) (query : BlobQuery) (offset budget : Nat)
+    (bytes : ByteArray) : Except String BlobPayload :=
+  query.payload <$> decodeChunk attempt query offset budget bytes
 
 end PageWire
 
 open PageWire
 
-private structure ReadEnv where
-  endpoint : Endpoint
-  deadline : Nat
-  authority : Option JournalAuthority.Id := none
-
-private abbrev ReadM := ReaderT ReadEnv (ExceptT CallError IO)
-
-private def liftReadIO (act : IO (Except CallError α)) : ReadM α :=
-  fun _ => ExceptT.mk act
-
-private def liftInvalidReply (x : Except String α) : ReadM α :=
-  liftReadIO (pure (x.mapError CallError.invalidReply))
-
-private def readUnaryM (rpc : String) (request : ByteArray) (maxReplyBytes : Nat) : ReadM ByteArray := do
-  let env ← read
-  let spec : Hydra.Transport.Grpc.UnaryEndpoint := ⟨service, rpc, "journal", maxReplyBytes, maxReplyBytes + 65536⟩
-  liftReadIO <| Hydra.Transport.Grpc.receiveChecked
-    (env.endpoint.callCheckedBefore spec env.deadline request) pure
-
 def readUnary (endpoint : Endpoint) (deadline : Nat) (rpc : String)
     (request : ByteArray) (maxReplyBytes : Nat) : IO (Except CallError ByteArray) :=
-  (readUnaryM rpc request maxReplyBytes).run ⟨endpoint, deadline, none⟩
-
-private def callReadM (kind : ReadMethod) (request : ByteArray) : ReadM (Option String × ByteArray) := do
-  if request.size > maxRequestBytes then throw (.invalidRequest "journal request is too large")
-  let env ← read
-  match env.authority with
-  | none =>
-    return (none, ← readUnaryM kind.name request maxPageBytes)
-  | some label =>
-    let bytes ← readUnaryM kind.qualified (kind.wrap label.val request) (maxPageBytes + kind.allowance)
-    liftInvalidReply (kind.extract label bytes)
+  let spec : Hydra.Transport.Grpc.UnaryEndpoint := ⟨service, rpc, "journal", maxReplyBytes, maxReplyBytes + 65536⟩
+  Hydra.Transport.Grpc.receiveChecked (endpoint.callCheckedBefore spec deadline request) pure
 
 def callRead (endpoint : Endpoint) (deadline : Nat) (kind : ReadMethod) (authority : Option JournalAuthority.Id)
-    (request : ByteArray) : IO (Except CallError (Option String × ByteArray)) :=
-  (callReadM kind request).run ⟨endpoint, deadline, authority⟩
+    (request : ByteArray) : IO (Except CallError (Option String × ByteArray)) := do
+  if request.size > maxRequestBytes then return .error (.invalidRequest "journal request is too large")
+  match authority with
+  | none => return (← readUnary endpoint deadline kind.name request maxPageBytes).map (none, ·)
+  | some label =>
+    let reply ← readUnary endpoint deadline kind.qualified (kind.wrap label.val request) (maxPageBytes + kind.allowance)
+    return reply.bind fun bytes => (kind.extract label bytes).mapError CallError.invalidReply
 
-private def callBlobM (attempt : Attempt) (query : BlobQuery) (offset budget : Nat) :
-    ReadM (Option String × BlobPayload) := do
-  let (echo, bytes) ← callReadM .blob (encodeBlobRequest attempt query offset maxChunkBytes)
-  let payload ← liftInvalidReply (decodeBlobPayload attempt query offset budget bytes)
-  return (echo, payload)
+/-- One RPC at the current byte position. Interpret a status at that position,
+    and project only the response family selected by the request. -/
+private def readBlob {ε α : Type} (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt) (query : BlobQuery) (offset budget : Nat) (failure : CallError → ε)
+    (accept : Option String → query.Chunk → Except ε α) : IO (Except ε α) := do
+  let reply ← callRead endpoint deadline .blob authority (encodeBlobRequest attempt query offset maxChunkBytes)
+  return do
+    let (echo, bytes) ← reply.mapError failure
+    let c ← (decodeChunk attempt query offset budget bytes).mapError (failure ∘ CallError.invalidReply)
+    accept echo c
+
+private def snapshotSlice {H S} (echo : Option String) (c : Journal.BlobChunk H S)
+    (size : Nat) (snapshot : ByteArray) : ReportRanges.Fragment :=
+  ⟨echo, ⟨c.attempt, c.ordinal, c.offset, ⟨size, snapshot⟩, none, c.bytes⟩⟩
 
 /-- Retry a qualified suffix once on an observed UNAVAILABLE status. The
 caller binds the endpoint, authority, attempt, ordinal and absolute deadline
@@ -504,19 +479,9 @@ def retryRange (authority : Option JournalAuthority.Id)
 def rangeFuel (reconstructionBytes : Nat) : Nat :=
   max 1 ((reconstructionBytes + maxChunkBytes - 1) / maxChunkBytes)
 
-private def readRangesM (attempt : Attempt) (ordinal : Nat)
-    (reconstructionBytes : Nat) :
-    ReaderT ReadEnv (ExceptT (Nat × CallError) IO) (Option String × BytesResult) := do
-  let env ← read
-  let request : ReportRanges.Request := ⟨env.authority.map (·.val), attempt, ordinal, maxChunkBytes⟩
-  let read := retryRange env.authority fun offset =>
-    (do
-      let (echo, payload) ← callBlobM attempt (.report ordinal) offset reconstructionBytes
-      let .report chunk := payload | throw (CallError.invalidReply "unexpected blob payload kind")
-      return ⟨echo, chunk⟩ : ReadM ReportRanges.Fragment).run env
-  fun _ => ExceptT.mk (ReportRanges.pullM request (rangeFuel reconstructionBytes)
-    (fun offset => do return (← read offset).mapError (offset, ·))
-    (fun msg => (0, .invalidReply msg)))
+private def reportRead (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt) (ordinal budget offset : Nat) : IO (Except CallError ReportRanges.Fragment) :=
+  readBlob endpoint deadline authority attempt (.report ordinal) offset budget id fun echo c => .ok ⟨echo, c⟩
 
 /-- Recover one report in bounded ranges under one deadline. Each range
 echoes the original identity and metadata. A seal first seen on a later range
@@ -524,7 +489,19 @@ leaves the page at its original unsealed observation. -/
 def readRanges (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal : Nat)
     (authority : Option JournalAuthority.Id)
     (reconstructionBytes : Nat) : IO (Except (Nat × CallError) (Option String × BytesResult)) :=
-  ExceptT.run ((readRangesM attempt ordinal reconstructionBytes).run ⟨endpoint, deadline, authority⟩)
+  let pos : ReportRanges.Request := ⟨authority.map (·.val), attempt, ordinal, maxChunkBytes⟩
+  let read := retryRange authority (reportRead endpoint deadline authority attempt ordinal reconstructionBytes)
+  ReportRanges.pullM pos (rangeFuel reconstructionBytes)
+    (fun offset => do return (← read offset).mapError (offset, ·)) (fun msg => (0, .invalidReply msg))
+
+private def openSlice (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt) (start budget : Nat) (absent : _root_.Grpc.Status) (offset : Nat) (_ : Unit) :
+    IO (Except CallError (ReportRanges.Fragment × Unit)) :=
+  let failure : CallError → CallError
+    | .status rpc => .status (if offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound) then absent else rpc)
+    | err => err
+  readBlob endpoint deadline authority attempt (.openSource start) offset budget failure fun echo c =>
+    .ok (snapshotSlice echo c c.header.sourceSize c.header.snapshot, ())
 
 /-- An empty open page may overflow as the decimal cursor grows. Only a
 complete set of source slices at the same frontier supplies this observation.
@@ -532,25 +509,9 @@ A peer without the method retains its original refusal. -/
 def readOpenSource (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
     (authority : Option JournalAuthority.Id) (budget : Nat) (absent : _root_.Grpc.Status) :
     IO (Except CallError (Option String × BytesResult)) :=
-  let env : ReadEnv := ⟨endpoint, deadline, authority⟩
   let pos : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
-  ReportRanges.pullBlobM (ε := CallError) pos (rangeFuel budget) ()
-    (CallError.invalidReply "open source range budget exhausted")
-    CallError.invalidReply
-    (fun offset _ => do
-      let res ← (do
-        try callBlobM attempt (.openSource start) offset budget
-        catch
-        | .status rpc =>
-          let unsupported := offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound)
-          throw (CallError.status (if unsupported then absent else rpc))
-        | err => throw err : ReadM _).run env
-      match res with
-      | .error err => return .error err
-      | .ok (echo, .openSource c) =>
-        return .ok (⟨echo, ⟨c.attempt, c.ordinal, c.offset,
-          ⟨c.header.sourceSize, c.header.snapshot⟩, none, c.bytes⟩⟩, ())
-      | .ok _ => return .error (.invalidReply "unexpected blob payload kind"))
+  ReportRanges.pullBlobM pos (rangeFuel budget) () (.invalidReply "open source range budget exhausted")
+    CallError.invalidReply (openSlice endpoint deadline authority attempt start budget absent)
     (fun _ next frag =>
       let total := next.header.elim 0 (·.size)
       if next.bytes.size == total then
@@ -573,28 +534,18 @@ component lengths. A peer without this method retains its original refusal. -/
 def readTerminal (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
     (authority : Option JournalAuthority.Id) (budget : Nat) (absent : _root_.Grpc.Status) :
     IO (Except CallError (Option String × BytesResult)) := do
-  let env : ReadEnv := ⟨endpoint, deadline, authority⟩
   let pos : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
-  let res ← ReportRanges.pullBlobM (ε := Sum CallError _root_.Grpc.Status) pos (rangeFuel budget)
-    ((none : Option Nat), (none : Option Journal.TerminalChunk))
+  let failure (offset : Nat) : CallError → Sum CallError _root_.Grpc.Status
+    | .status rpc =>
+      if offset == 0 && rpc.code == .notFound then .inr rpc
+      else .inl (.status (if offset == 0 && rpc.code == .unimplemented then absent else rpc))
+    | err => .inl err
+  let res ← ReportRanges.pullBlobM pos (rangeFuel budget) (none : Option Journal.TerminalChunk)
     (.inl (.invalidReply "terminal range budget exhausted")) (fun msg => .inl (.invalidReply msg))
-    (fun offset (boundary, _) => do
-      match ← (callBlobM attempt (.terminal start) offset budget).run env with
-      | .error (.status rpc) =>
-        if offset == 0 && rpc.code == .notFound then return .error (.inr rpc)
-        return .error (.inl (.status (if offset == 0 && rpc.code == .unimplemented then absent else rpc)))
-      | .error failure => return .error (.inl failure)
-      | .ok (echo, .terminal c) =>
-        if boundary.any (· != c.header.sourceSize) then
-          return .error (.inl (.invalidReply "terminal split changed"))
-        let total := c.header.sourceSize + c.header.outcomeSize
-        return .ok (⟨echo, ⟨c.attempt, c.ordinal, c.offset, ⟨total, c.header.snapshot⟩, none, c.bytes⟩⟩,
-          (some c.header.sourceSize, some c))
-      | .ok _ => return .error (.inl (.invalidReply "unexpected blob payload kind")))
-    (fun (_, last?) next frag =>
-      match last? with
-      | some c => .ok ((terminalPage? attempt start c next.bytes).map (frag.echo, ·))
-      | none => .ok none)
+    (fun offset prev => readBlob endpoint deadline authority attempt (.terminal start) offset budget (failure offset) fun echo c =>
+      if prev.any (·.header.sourceSize != c.header.sourceSize) then .error (.inl (.invalidReply "terminal split changed"))
+      else .ok (snapshotSlice echo c (c.header.sourceSize + c.header.outcomeSize) c.header.snapshot, some c))
+    (fun last next frag => .ok <| last.bind fun c => (terminalPage? attempt start c next.bytes).map (frag.echo, ·))
   match res with
   | .ok page => return .ok page
   | .error (.inl err) => return .error err
@@ -623,73 +574,55 @@ def RecordHeader.advance (h : RecordHeader) (c : Journal.RecordChunk) : Except C
   else
     .ok ⟨some pair, if h.identity.isNone then c.terminal else h.initial, c.terminal⟩
 
+private def componentSlice (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt) (start budget : Nat) (refused : _root_.Grpc.Status) (field : Journal.RecordField)
+    (offset : Nat) (st : RecordHeader × Nat) : IO (Except CallError (ReportRanges.Fragment × RecordHeader × Nat)) :=
+  let failure : CallError → CallError
+    | .status rpc => .status (if st.1.identity.isNone && rpc.code == .unimplemented then refused else rpc)
+    | err => err
+  readBlob endpoint deadline authority attempt (.record start field) offset budget failure fun echo c => do
+    let updated ← st.1.advance c
+    let some size := c.size? | throw (.invalidReply "missing outcome")
+    return (snapshotSlice echo c size c.header.snapshot, updated, size)
+
 def readComponent (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
     (authority : Option JournalAuthority.Id) (budget : Nat) (refused : _root_.Grpc.Status)
     (field : Journal.RecordField) (header : RecordHeader) : IO (Except CallError (RecordHeader × ByteArray)) :=
-  let env : ReadEnv := ⟨endpoint, deadline, authority⟩
   let pos : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
-  ReportRanges.pullBlobM (ε := CallError) pos (rangeFuel budget) (header, 0)
-    (CallError.invalidReply "record range budget exhausted") CallError.invalidReply
-    (fun offset (h, _) => do
-      match ← (do
-        try callBlobM attempt (.record start field) offset budget
-        catch
-        | .status rpc =>
-          throw (CallError.status (if h.identity.isNone && rpc.code == .unimplemented then refused else rpc))
-        | err => throw err : ReadM _).run env with
-      | .error failure => return .error failure
-      | .ok (echo, .record c) =>
-        match h.advance c, c.size? with
-        | .error e, _ => return .error e
-        | .ok _updated, none => return .error (.invalidReply "missing outcome")
-        | .ok updated, some size =>
-          return .ok (⟨echo, ⟨c.attempt, c.ordinal, offset, ⟨size, c.header.snapshot⟩, none, c.bytes⟩⟩,
-            (updated, size))
-      | .ok _ => return .error (.invalidReply "unexpected blob payload kind"))
+  ReportRanges.pullBlobM pos (rangeFuel budget) (header, 0) (.invalidReply "record range budget exhausted")
+    CallError.invalidReply (componentSlice endpoint deadline authority attempt start budget refused field)
     (fun (updated, size) next _ =>
       if next.bytes.size == size then .ok (some (updated, next.bytes)) else .ok none)
-
-private def readRecordM (attempt : Attempt) (start budget : Nat)
-    (refused : _root_.Grpc.Status) : ReadM (Option String × BytesResult) := do
-  let env ← read
-  let readField field header :=
-    liftReadIO (readComponent env.endpoint env.deadline attempt start env.authority budget refused field header)
-  let (first, source) ← readField .source {}
-  let (second, report) ← readField .report first
-  let outcome ← if first.initial.isNone then pure ByteArray.empty else do
-    let (_, outcome) ← readField .outcome second
-    pure outcome
-  return (env.authority.map (·.val), recordPage attempt start first.initial source report outcome)
 
 /-- Read each component at its own byte cursor, with one position and
 snapshot across all three. A later seal must remain consistent, but only
 a seal at source offset zero contributes an outcome to this page. -/
 def readRecord (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
     (authority : Option JournalAuthority.Id) (budget : Nat) (refused : _root_.Grpc.Status) :
-    IO (Except CallError (Option String × BytesResult)) :=
-  (readRecordM attempt start budget refused).run ⟨endpoint, deadline, authority⟩
+    IO (Except CallError (Option String × BytesResult)) := do
+  let readField := readComponent endpoint deadline attempt start authority budget refused
+  match ← readField .source {} with
+  | .error e => return .error e
+  | .ok (first, source) =>
+    match ← readField .report first with
+    | .error e => return .error e
+    | .ok (second, report) =>
+      let page outcome := (authority.map (·.val), recordPage attempt start first.initial source report outcome)
+      if first.initial.isNone then return .ok (page .empty)
+      return (← readField .outcome second).map (page ·.2)
 
-private def readPageFallbackM (attempt : Attempt) (start reconstructionBytes : Nat)
-    (status : _root_.Grpc.Status) : ReadM (Option String × BytesResult) := do
-  let env ← read
-  let pulled ← (liftM (m := IO) (ExceptT.run ((readRangesM attempt start reconstructionBytes).run env)) : ReadM _)
-  match pulled with
-  | .ok recovered => return recovered
+private def readPageFallback (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (budget : Nat) (status : _root_.Grpc.Status) :
+    IO (Except CallError (Option String × BytesResult)) := do
+  match ← readRanges endpoint deadline attempt start authority budget with
+  | .ok recovered => return .ok recovered
   | .error (offset, .status rpc) =>
     if offset == 0 && rpc.code == .resourceExhausted then
-      readRecordM attempt start reconstructionBytes rpc
+      readRecord endpoint deadline attempt start authority budget rpc
     else if offset == 0 && rpc.code == .notFound then
-      liftReadIO (readTerminal env.endpoint env.deadline attempt start env.authority reconstructionBytes rpc)
-    else throw (.status (if env.authority.isNone && rpc.code == .unimplemented then status else rpc))
-  | .error (_, failure) => throw failure
-
-private def decodePageReplyM (attempt : Attempt) (start requested : Nat)
-    (echo : Option String) (bytes : ByteArray) : ReadM (Option String × BytesResult) := do
-  let env ← read
-  let result ← liftInvalidReply (decodeReply attempt start requested bytes)
-  if env.authority.isSome && encodeReply attempt start result != bytes then
-    throw (.invalidReply "noncanonical journal page")
-  return (echo, result)
+      readTerminal endpoint deadline attempt start authority budget rpc
+    else return .error (.status (if authority.isNone && rpc.code == .unimplemented then status else rpc))
+  | .error (_, failure) => return .error failure
 
 /-- Read one page over a native Lean channel. The journal source is returned
 for binding checks by the caller. A server can return a smaller contiguous
@@ -704,7 +637,6 @@ private def readPageWith (endpoint : Endpoint) (attempt : Attempt) (start limit 
     (reconstructionBytes : Nat) : IO (Except CallError (Option String × BytesResult)) := do
   if let .error message := validateLimit limit then return .error (.invalidRequest message)
   let deadline ← endpoint.deadline
-  let env : ReadEnv := ⟨endpoint, deadline, authority⟩
   let mut requested := limit
   repeat
     match ← callRead endpoint deadline .page authority (encodeRequest attempt start requested) with
@@ -713,10 +645,15 @@ private def readPageWith (endpoint : Endpoint) (attempt : Attempt) (start limit 
       if requested > 1 then
         requested := requested / 2
       else
-        return ← (readPageFallbackM attempt start reconstructionBytes status).run env
+        return ← readPageFallback endpoint deadline attempt start authority reconstructionBytes status
     | .error cause => return .error cause
     | .ok (echo, bytes) =>
-      return ← (decodePageReplyM attempt start requested echo bytes).run env
+      match decodeReply attempt start requested bytes with
+      | .error err => return .error (.invalidReply err)
+      | .ok result =>
+        if authority.isSome && encodeReply attempt start result != bytes then
+          return .error (.invalidReply "noncanonical journal page")
+        return .ok (echo, result)
 
 /-- Recover a legacy report in bounded ranges under one deadline. -/
 def readRetainedReport (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal : Nat)

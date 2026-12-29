@@ -49,6 +49,16 @@ public structure Acknowledgements where
   /-- The first exact operation to close this incarnation's admission. -/
   closedBy : Option Request := none
 
+-- A closed reply gate and a stopped, held supervisor both allow retries,
+-- but each such transition is a self-loop. Lift that fact once for both.
+private theorem fixed {S : Type} {step : S → S → Prop} {start finish : S}
+    (stay : ∀ {t}, step start t → t = start)
+    (path : Relation.ReflTransGen step start finish) : finish = start := by
+  have stable : Relation.Preserves step (· = start) := by
+    rintro _ _ edge rfl
+    exact stay edge
+  exact Relation.preserves_reflTransGen_iff.mpr stable path rfl
+
 namespace Acknowledgements
 
 /-- Protect the position of a reply before exposing it. The caller supplies a
@@ -127,28 +137,16 @@ public theorem closed_fences_replies {before next later : Acknowledgements}
       (∀ scope writer pos, later.authorize scope writer pos = (false, later)) ∧
       later.close req = (some cut, later) ∧
       (∀ other, other ≠ req → later.close other = (none, later)) := by
-  have ⟨cutEq, wmEq, cbEq⟩ := close_effect closed
-  have inv : ∀ {s : Acknowledgements}, s.closedBy = some req → s.watermark = cut.watermark →
-      ∀ {t : Acknowledgements}, Relation.ReflTransGen Step s t →
-        t.closedBy = some req ∧ t.watermark = cut.watermark := by
-    intro s hs hw t steps
-    induction steps with
-    | refl => exact ⟨hs, hw⟩
-    | tail _ step ih =>
-      obtain ⟨hclosed, hwm⟩ := ih
-      cases step with
-      | authorize _ _ _ auth =>
-        unfold authorize at auth; simp [hclosed] at auth
-      | close op c hcl =>
-        simp only [close, hclosed] at hcl
-        split at hcl
-        · rename_i same; cases hcl; exact ⟨hclosed, hwm⟩
-        · cases hcl
-  obtain ⟨fc, fw⟩ := inv cbEq (by rw [cutEq, wmEq]) history
-  refine ⟨fc, fw, fun scope writer pos => ?_, ?_, fun other ne => ?_⟩
-  · simp [authorize, fc]
-  · simp [close, fc, fw, cutEq]
-  · simp [close, fc, Ne.symm ne]
+  obtain ⟨rfl, watermark, held⟩ := close_effect closed
+  have stay {t} (edge : Step next t) : t = next := by
+    cases edge with
+    | authorize _ _ _ auth => simp [authorize, held] at auth
+    | close _ _ replay =>
+      simp only [close, held] at replay
+      split at replay <;> cases replay; rfl
+  obtain rfl := fixed stay history
+  exact ⟨held, watermark, fun _ _ _ => by simp [authorize, held],
+    by simp [close, held, watermark], fun _ ne => by simp [close, held, Ne.symm ne]⟩
 
 end Acknowledgements
 
@@ -221,33 +219,17 @@ public theorem confirm_excludes_commits {s : Supervisor} {req : Request}
       later.confirm req = some ⟨req⟩ ∧
       (∀ t, ¬ Step later t ∨ t = later) ∧
       (∀ {t}, Step later t → t.heldBy = some req ∧ t.stopped = true) := by
-  have ⟨hw, hh, hs⟩ : s.writer = req.expected ∧ s.heldBy = some req ∧ s.stopped = true := by
-    unfold confirm at excluded; split at excluded
-    · assumption
-    · contradiction
-  have stay : ∀ {t : Supervisor}, Relation.ReflTransGen Step s t →
-      t.writer = req.expected ∧ t.heldBy = some req ∧ t.stopped = true := by
-    intro t steps
-    induction steps with
-    | refl => exact ⟨hw, hh, hs⟩
-    | tail _ step ih =>
-      obtain ⟨tw, th, ts⟩ := ih
-      cases step with
-      | hold _ _ free => simp [th] at free
-      | stop => exact ⟨tw, th, rfl⟩
-      | launch free => simp [th] at free
-      | commit live => simp [ts] at live
+  obtain ⟨_, held, stopped⟩ : s.writer = req.expected ∧ s.heldBy = some req ∧ s.stopped = true := by
+    unfold confirm at excluded; split at excluded <;> [assumption; contradiction]
+  have stay {t} (edge : Step s t) : t = s := by
+    cases edge with
+    | hold _ _ free | launch free => simp [held] at free
+    | stop => cases s; simp only at stopped; subst stopped; rfl
+    | commit live => simp [stopped] at live
   intro later steps
-  obtain ⟨lw, lh, ls⟩ := stay steps
-  refine ⟨lh, ls, by simp [confirm, lw, lh, ls], fun t => ?_, fun step => (stay (steps.tail step)).2⟩
-  by_cases h : Step later t
-  · right
-    cases h with
-    | hold _ _ free => simp [lh] at free
-    | stop => cases later; simp only at ls; subst ls; rfl
-    | launch free => simp [lh] at free
-    | commit live => simp [ls] at live
-  · left; exact h
+  obtain rfl := fixed stay steps
+  exact ⟨held, stopped, excluded, fun _ => imp_iff_not_or.mp stay,
+    fun edge => stay edge ▸ ⟨held, stopped⟩⟩
 
 end Supervisor
 

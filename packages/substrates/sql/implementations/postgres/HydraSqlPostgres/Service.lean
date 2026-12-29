@@ -38,15 +38,6 @@ public def ServiceTarget.connection (target : ServiceTarget) (psql : System.File
 public def isValidServiceName (service : String) : Bool :=
   Hydra.Sql.PostgresFfi.isValidServiceName service
 
-/-- Validate a simple libpq service name without reading credentials. -/
-public def validateServiceName (service : String) : IO Unit :=
-  Hydra.Sql.PostgresFfi.validateServiceName service
-
-/-- Validate an explicit libpq service file path and simple service name
-without reading credentials. -/
-public def validateServiceTarget (serviceFile : System.FilePath) (service : String) : IO Unit :=
-  Hydra.Sql.PostgresFfi.validateService serviceFile service
-
 /-- Whether a configured PostgreSQL client should use the persistent in-process
 `libpq` C-FFI connection pool. Custom wrapper scripts (e.g., fault-injection
 proxies) and `HYDRA_SQL_DISABLE_FFI` transparently fall back to spawning `psql`. -/
@@ -65,12 +56,12 @@ public def pooledTransaction (serviceFile : System.FilePath) (service : String)
 public def Service.validate (service : Service) : IO Unit := do
   unless service.psql.isAbsolute do
     throw (IO.userError "managed PostgreSQL requires an absolute psql path")
-  validateServiceTarget service.serviceFile service.name
+  PostgresFfi.validateService service.serviceFile service.name
   Hydra.Sql.PostgresFfi.checkServicePermissions service.serviceFile service.name
 
 /-- Validate the service target reference without reading credentials. -/
 public def ServiceTarget.validate (target : ServiceTarget) : IO Unit :=
-  validateServiceTarget target.serviceFile target.service
+  PostgresFfi.validateService target.serviceFile target.service
 
 /-- Select the explicit libpq service without inheriting ambient connection
 settings. The same client serves fixed and guarded transactions. -/
@@ -85,9 +76,9 @@ public def Service.client (service : Service) : IO IO.Process.SpawnArgs := do
 
 private def runTransaction (service : Service) (repeatable : Bool) : Postgres.Transaction := fun sql ro => do
   service.validate
-  if ← useFfiClient service.psql then Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name repeatable sql ro
-  else if repeatable then Postgres.transactionOnRepeatableRead (← service.client) sql ro
-  else Postgres.transactionOn (← service.client) sql ro
+  if ← useFfiClient service.psql then
+    pooledTransaction service.serviceFile service.name repeatable sql ro
+  else Postgres.transactionWithIsolation (← service.client) repeatable sql ro
 
 /-- Fixed service, using libpq for stock psql and the configured client otherwise. -/
 public def Service.transaction (service : Service) := runTransaction service false
@@ -95,10 +86,6 @@ public def Service.transaction (service : Service) := runTransaction service fal
 /-- Supply a capability-typed read-only transaction handle for `service`. -/
 public def Service.readTx (service : Service) : Hydra.Sql.ReadOnlyTx :=
   Hydra.Sql.Transaction.toReadOnly service.transaction
-
-/-- Supply a capability-typed read-write transaction handle for `service`. -/
-public def Service.writeTx (service : Service) : Hydra.Sql.WriteTx :=
-  Hydra.Sql.Transaction.toWrite service.transaction
 
 /-- Supply one fixed-writer transaction runner whose read-only calls run at
 `REPEATABLE READ READ ONLY` so multi-statement reads observe one consistent

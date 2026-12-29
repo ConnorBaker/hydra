@@ -141,19 +141,15 @@ private def encodeParams (params : Array Param) :
 /-- Check whether `service` is a non-empty simple libpq service name
 containing only alphanumerics, `_`, or `-`. -/
 public def isValidServiceName (service : String) : Bool :=
-  !service.isEmpty && service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-')
-
-/-- Validate a simple libpq service name without reading credentials. -/
-public def validateServiceName (service : String) : IO Unit := do
-  unless isValidServiceName service do
-    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+  !service.isEmpty && service.all (fun (c : Char) => c.isAlphanum || c == '_' || c == '-')
 
 /-- Validate an explicit libpq service file path and simple service name
 without reading credentials. -/
 public def validateService (serviceFile : System.FilePath) (service : String) : IO Unit := do
   unless serviceFile.isAbsolute do
     throw (IO.userError "managed PostgreSQL requires an absolute service file path")
-  validateServiceName service
+  unless isValidServiceName service do
+    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
 
 /-- Reject a group- or world-accessible `pg_service.conf` only when the
 selected `[service]` section embeds an inline `password` entry. Missing or
@@ -196,6 +192,11 @@ public opaque close (conn : @& Connection) : IO Unit
 rejecting errors and unexpected warnings. -/
 @[extern "hydra_pg_exec"]
 public opaque exec (conn : @& Connection) (sql : @& String) : IO Unit
+
+/-- Require an open transaction and the `COMMIT` command tag. PostgreSQL can
+successfully execute a request to commit an aborted transaction as `ROLLBACK`. -/
+@[extern "hydra_pg_commit"]
+public opaque commit (conn : @& Connection) : IO Unit
 
 /-- Execute trusted SQL via `PQsendQuery` (supporting multi-statement batches)
 and return trimmed `|`-delimited rows. -/
@@ -280,34 +281,20 @@ public opaque isOk (conn : @& Connection) : IO Bool
 
 /-- Open a connection, pass it to `act`, and always close it on exit. -/
 public def withConnection {α : Type} (serviceFile : System.FilePath) (service : String)
-    (act : Connection → IO α) (connectTimeoutSec : UInt32 := 5) : IO α := do
-  let conn ← «open» serviceFile service connectTimeoutSec
-  try
-    act conn
-  finally
-    conn.close
+    (act : Connection → IO α) (connectTimeoutSec : UInt32 := 5) : IO α :=
+  withHandle («open» serviceFile service connectTimeoutSec) (·.close) act
 
 /-- Run `act` inside a `READ COMMITTED` (or `REPEATABLE READ` when `repeatableRead`)
 transaction with `search_path = pg_catalog, pg_temp`, `synchronous_commit = on`,
 and `client_min_messages = warning`. Commits on normal return and issues `ROLLBACK`
-on exception when a transaction is active. -/
+on exception when a transaction is active. The trusted callback must not end
+or replace the transaction or share the connection with other callers. -/
 public def withTransaction {α : Type} (conn : Connection)
     (act : Connection → IO α) (readOnly : Bool := false)
     (repeatableRead : Bool := false) : IO α := do
-  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  try
-    conn.exec s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
-    let value ← act conn
-    conn.exec "COMMIT;"
-    return value
-  catch err =>
-    try
-      if ← conn.inTransaction then
-        conn.exec "ROLLBACK;"
-    catch _ =>
-      pure ()
-    throw err
+  commitOnSuccess conn.commit (conn.exec "ROLLBACK;") conn.inTransaction do
+    conn.exec (beginTransactionSql readOnly repeatableRead)
+    act conn
 
 /-- Execute trusted adapter SQL in one PostgreSQL transaction matching
 `Hydra.Sql.Postgres.transactionOn` semantics. -/
@@ -316,25 +303,19 @@ public def transaction (conn : Connection) (statement : String)
   conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
     c.queryLines statement
 
-/-- Supply a capability-typed read-only transaction handle for `conn`. -/
-public def readTx (conn : Connection) : Hydra.Sql.ReadOnlyTx :=
-  Hydra.Sql.Transaction.toReadOnly (fun sql ro => conn.transaction sql ro)
-
-/-- Supply a capability-typed read-write transaction handle for `conn`. -/
-public def writeTx (conn : Connection) : Hydra.Sql.WriteTx :=
-  Hydra.Sql.Transaction.toWrite (fun sql ro => conn.transaction sql ro)
+/-- Apply an optional statement budget *inside* an open transaction. An
+unparameterized batch uses the multi-statement path, not PQexecParams. -/
+public def queryWithBudget (conn : Connection) (sql : String)
+    (params : Array (Option String)) (timeoutMs : Nat) : IO String := do
+  if timeoutMs > 0 then
+    conn.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
+  if params.isEmpty then conn.queryLines sql else conn.queryLinesParams sql params
 
 /-- Execute a parameterized read-only query inside a `READ ONLY` transaction with
 an optional local `statement_timeout` (in milliseconds). -/
 public def readOnlyQuery (conn : Connection) (sql : String)
     (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=
-  conn.withTransaction (readOnly := true) fun c => do
-    if timeoutMs > 0 then
-      c.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
-    if params.isEmpty then
-      c.queryLines sql
-    else
-      c.queryLinesParams sql params
+  conn.withTransaction (readOnly := true) (·.queryWithBudget sql params timeoutMs)
 
 end Connection
 

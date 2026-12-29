@@ -16,7 +16,7 @@ public structure Origin (Attempt Name Selection : Type*) where
   name : Name
   /-- The request under the caller's chosen identity policy. -/
   selection : Selection
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 /-- An accepted selection together with the immutable evidence that justifies it. -/
 public structure Intent (Attempt Name Selection Evidence : Type*) where

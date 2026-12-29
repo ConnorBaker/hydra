@@ -22,7 +22,7 @@ public inductive EvaluationOutcome where
   | succeeded
   | refused (diagnostic : String)
   | failed (diagnostic : String)
-  deriving DecidableEq, BEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- Observations of the authoritative journal for a previously registered invocation. -/
 public inductive DurableEvaluation where
@@ -138,22 +138,13 @@ private def observeAt [DecidableEq Event] (target : Attempt)
   | .ok .pending => return .boundOpen
   | .ok (.sealed evidence) => return .sealed evidence.terminal
 
-/-- Apply the exact report and output-selection policy for the retained receipt. -/
-private def applyPage [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
-    (checkpoint : Checkpoint Event Job Diagnostic) (registry : Register Evidence) (limit : Nat)
-    (onReceipt : OnReceipt Evidence := fun _ _ => pure ()) :
-    IO (Except ReadError (AppliedPage Event Job Diagnostic Evidence)) := do
-  let progress ← ReportMaterialization.Core.step .batch
-    evaluator.reader evaluator.interpret evaluator.observeJob registry checkpoint limit
-    (fun report => run.selectedOutputs report.name (evaluator.outputs report.job))
-    evaluator.evidence onReceipt
-  return progress.mapError .materialization
-
 /-- Attach launch and settlement to report consumption at `target`. Confirm each durable
 selection as soon as it registers, including while the evaluator stays open. -/
 private def coordinateAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (target : Attempt) (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
+    (target : Attempt) (initial : Checkpoint Event Job Diagnostic)
+    (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
+    (advance : Register Evidence → Nat → OnReceipt Evidence → Checkpoint Event Job Diagnostic →
+      IO (Except ReadError (AppliedPage Event Job Diagnostic Evidence)))
     (registry : Register Evidence) (limit : Nat) (polling : Remote.Polling) (onReceipt : OnReceipt Evidence) :
     IO (Except ReadError (Terminal EvaluationOutcome)) := ExceptT.run do
   let closedAtStart ← match ← ExceptT.lift (observeAt target evaluator) with
@@ -168,8 +159,7 @@ private def coordinateAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diag
       evaluator.confirmTerminal
       pure true
     | .error cause => throw (.polling cause)
-  let (checkpoint, consumed) ← consume (initialAt target run evaluator)
-    (fun state => applyPage run evaluator state registry limit onReceipt) polling
+  let (checkpoint, consumed) ← consume initial (advance registry limit onReceipt) polling
   let settlement ← (unless closedAtStart do evaluator.confirmTerminal).toBaseIO
   let _ ← ExceptT.mk (pure consumed)
   ExceptT.lift (IO.ofExcept settlement)
@@ -177,15 +167,14 @@ private def coordinateAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diag
     | ExceptT.lift (throw (IO.userError "No producer marker after accounting for the complete report prefix"))
   return marker
 
-private def accountFrom [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
-    (registry : Register Evidence) (limit : Nat) (marker : Terminal EvaluationOutcome) (registered : Nat)
-    (initialState : Checkpoint Event Job Diagnostic) : IO Accounting := do
+private def accountFrom (initialState : Checkpoint Event Job Diagnostic)
+    (advance : Checkpoint Event Job Diagnostic → IO (Except ReadError (AppliedPage Event Job Diagnostic Evidence)))
+    (marker : Terminal EvaluationOutcome) (registered : Nat) : IO Accounting := do
   let mut checkpoint := initialState
   let mut matched := 0
   repeat
     if ← IO.checkCanceled then return .pending (some "Report accounting was interrupted") true
-    let result ← (applyPage run evaluator checkpoint registry limit).toBaseIO
+    let result ← (advance checkpoint).toBaseIO
     let page ← match result with
       | .error cause => return .pending (some s!"Cannot account for the evaluator reports: {cause}") true
       | .ok (.error (.materialization (.conflictingReport ordinal name))) =>
@@ -204,19 +193,20 @@ private def accountFrom [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagn
       return .pending (some "The evaluator journal has not supplied its complete sealed prefix") true
     checkpoint := page.state
 
-private def accountAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (target : Attempt) (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
-    (registry : Register Evidence) (limit : Nat) (marker : Terminal EvaluationOutcome) (registered : Nat) :
-    IO Accounting :=
-  accountFrom run evaluator registry limit marker registered (initialAt target run evaluator)
-
 /-- Bind a typed evaluator at an explicit attempt while keeping the
 original durable jobset receipt identity for registration and status display. -/
 public def sessionAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (run : DurableReceipt) (target : Attempt)
     (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) : Session Evidence :=
-  ⟨run, evaluator.source, observeAt target evaluator, coordinateAt target run evaluator,
-    accountAt target run evaluator⟩
+  let initial := initialAt target run evaluator
+  let groups := byJob run.binding.selections
+  let advance := fun registry limit onReceipt (checkpoint : Checkpoint Event Job Diagnostic) => do
+    let page ← ReportMaterialization.Core.step .batch evaluator.reader evaluator.interpret
+      evaluator.observeJob registry checkpoint limit
+      (fun report => selectedOutputs groups report.name (evaluator.outputs report.job)) evaluator.evidence onReceipt
+    return page.mapError ReadError.materialization
+  ⟨run, evaluator.source, observeAt target evaluator, coordinateAt target initial evaluator advance,
+    fun reg limit => accountFrom initial (advance reg limit fun _ _ => pure ())⟩
 
 /-- Bind a typed evaluator, including its exact report identity and original-evidence
 projection, to the same durable jobset receipt used for launch and replay. -/

@@ -10,7 +10,11 @@ def trace_client(work, bash, psql):
     trace = work / "transactions"
     trace.mkdir(mode=0o700)
     client = work / "trace-psql"
-    client.write_text(f'#!{bash}\nexec {shlex.quote(psql)} --log-file={shlex.quote(str(trace))}/$$ "$@"\n')
+    client.write_text(f'''#!{bash}
+log={shlex.quote(str(trace))}/$$
+{shlex.quote(psql)} --log-file="$log" "$@" || exit $?
+printf '%s\\n' client-finished >> "$log"
+''')
     client.chmod(0o700)
     return str(client)
 
@@ -47,10 +51,15 @@ def wait_for_refusal(work, query, schema, invocation, until):
 
     def refused():
         for path in (work / "transactions").iterdir():
-            text = path.read_text()
-            lines = text.strip().splitlines()
-            if (lines and lines[-1] == "COMMIT" and call in "".join(text.split())
-                    and any(line.strip() == "reservation-refused" for line in lines)):
+            raw = path.read_bytes()
+            if not raw.endswith(b"client-finished\n"):
+                continue
+            text = raw.decode()
+            lines = [line.strip() for line in text.splitlines()
+                     if line.strip() and not line.startswith("/*")]
+            if (call in "".join(text.split()) and lines[-6:] == [
+                    "reservation-refused", "COMMIT;", "COMMIT", "SELECT 'hydra-journal-committed';",
+                    "hydra-journal-committed", "client-finished"]):
                 return True
         return False
 

@@ -166,10 +166,9 @@ def scanRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation
         pending := pending.push (observation.intent evidence selection)
   return (table, pending, none)
 
-/-- Submit intents from the valid prefix in one `ensureBatch` call. Both
-native and fallback batches may process later intents after rejection,
-even committing fresh ones after a conflict. Receipt delivery stops at
-the first rejection, which takes precedence over a trailing `selectRow` error. -/
+/-- Submit the valid prefix once. Even the fallback can commit later intents
+after a conflict. Deliver receipts until a rejection or missing reply, before
+reporting any trailing `selectRow` error. Ignore surplus replies. -/
 def registerRowsBatch [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (interpret : Event → List String × Except Diagnostic Job)
     (observe : Job → Observation)
@@ -189,13 +188,12 @@ def registerRowsBatch [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Ob
     let results ← match ← (registry.ensureBatch pending).toBaseIO with
       | .ok rs => pure rs
       | .error cause => return .error (.registrationIO first.ordinal cause)
-    for result in results, intent in pending do
-      match result with
-      | .registered key => onReceipt intent key; registrations := registrations.push (intent, key)
-      | .conflict => return .error (.registrationConflict intent.ordinal)
-      | .exhausted => return .error (.registrationExhausted intent.ordinal)
-    if results.size < pending.size then
-      throw (IO.userError "batch ensure returned fewer results than intents")
+    for intent in pending do
+      match results[registrations.size]? with
+      | none => throw (IO.userError "batch ensure returned fewer results than intents")
+      | some (.registered key) => onReceipt intent key; registrations := registrations.push (intent, key)
+      | some .conflict => return .error (.registrationConflict intent.ordinal)
+      | some .exhausted => return .error (.registrationExhausted intent.ordinal)
   if let some err := trailingError? then return .error err
   return .ok (validTable, registrations)
 

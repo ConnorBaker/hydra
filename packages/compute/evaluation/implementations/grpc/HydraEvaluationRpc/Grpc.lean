@@ -106,25 +106,23 @@ structure BlobHandlers where
 private def serveBlobResult {Header Seal : Type}
     (attempt : Attempt) (query : BlobQuery) (offset limit budget : Nat)
     (notFound : String) (read : IO (BlobChunkResult Header Seal))
-    (check : Journal.BlobChunk Header Seal → Except String BlobPayload) :
+    (pack : Journal.BlobChunk Header Seal → BlobPayload) :
     IO (ByteArray × _root_.Grpc.Status) := do
   match ← read.toBaseIO with
   | .error _ => return (ByteArray.empty, .unavailable "blob range read failed")
   | .ok .absent => return (ByteArray.empty, { code := .notFound, message := notFound })
   | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "blob range exceeds budget")
   | .ok (.chunk chunk) =>
-    match check chunk with
-    | .error message => return (ByteArray.empty, .internal message)
-    | .ok payload =>
-      if let .report r := payload then
-        if r.header.size > budget then
-          return (ByteArray.empty, .resourceExhausted "retained report exceeds the reconstruction limit")
-      if let .error message := validateBlobPayload attempt query offset limit budget payload then
-        return (ByteArray.empty, .internal message)
-      let bytes := encodeBlobPayload payload
-      if bytes.size > maxPageBytes then
-        return (ByteArray.empty, .resourceExhausted "blob range reply is too large")
-      return (bytes, .ok)
+    let payload := pack chunk
+    if let .report r := payload then
+      if r.header.size > budget then
+        return (ByteArray.empty, .resourceExhausted "retained report exceeds the reconstruction limit")
+    if let .error message := validateBlobPayload attempt query offset limit budget payload then
+      return (ByteArray.empty, .internal message)
+    let bytes := encodeBlobPayload payload
+    if bytes.size > maxPageBytes then
+      return (ByteArray.empty, .resourceExhausted "blob range reply is too large")
+    return (bytes, .ok)
 
 /-- Register the unified `ReadBlobChunk` (and optional `ReadBlobChunkAtAuthority`)
 RPC dispatching over the configured `BlobHandlers`. Unconfigured kinds reply with
@@ -143,21 +141,21 @@ def registerBlobChunks (base : _root_.Grpc.Server) (handlers : BlobHandlers)
         let some read := handlers.report?
           | return (ByteArray.empty, { code := .unimplemented, message := "report chunks unsupported" })
         serveBlobResult attempt query offset limit reconstructionBytes "the exact report range is not retained"
-          (read attempt ordinal offset limit maxMetadataBytes) (fun c => .ok (.report c))
+          (read attempt ordinal offset limit maxMetadataBytes) .report
       | .terminal count =>
         let some read := handlers.terminal?
           | return (ByteArray.empty, { code := .unimplemented, message := "terminal chunks unsupported" })
         serveBlobResult attempt query offset limit reconstructionBytes "no retained terminal at this report count"
-          (read attempt count offset limit reconstructionBytes) (fun c => .ok (.terminal c))
+          (read attempt count offset limit reconstructionBytes) .terminal
       | .record ordinal field =>
         let some read := handlers.record?
           | return (ByteArray.empty, { code := .unimplemented, message := "record chunks unsupported" })
         serveBlobResult attempt query offset limit reconstructionBytes "no retained record at this position"
-          (read attempt ordinal field offset limit reconstructionBytes) (fun c => .ok (.record c))
+          (read attempt ordinal field offset limit reconstructionBytes) .record
       | .openSource next =>
         let some read := handlers.openSource?
           | return (ByteArray.empty, { code := .unimplemented, message := "open source chunks unsupported" })
         serveBlobResult attempt query offset limit reconstructionBytes "no open source at this ordinal"
-          (read attempt next offset limit reconstructionBytes) (fun c => .ok (.openSource c))
+          (read attempt next offset limit reconstructionBytes) .openSource
 
 end Hydra.Evaluator.Grpc

@@ -102,6 +102,18 @@ Native gRPC trigger registries bind authority, `scopeOwners`, and canonical invo
 Protected authority transfers recover original registrations, point lookups, and paged scans (`History.Cut.transfer`); exact retries replay original bindings and in-range invocations across candidate changes, exhaustion, and scope-owner delegation (`protected_retry`, `authorized_retry`).
 :::
 
+:::theorem "gateway-batch-attribution" (parent := "jobset-web-implementation") (uses := "report-row-classification, named-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Runtime.step_batch_returns, Hydra.Controller.ReportMaterialization.Runtime.BatchRounds.notified, Hydra.Web.Jobsets.NativeAttribution.batch_positive")
+For a successful batch step, polling supplies the rows and the fold supplies the ordered intents. Each returned pair belongs to the submitted batch, with a matching registered reply in its prefix and a successful callback between the preceding and following callbacks. In the ordinary Iets specialization with the matching open cursor, each pair cites a positive row on that same page. The reply may have a surplus suffix. No provider commit or behavior after a failed step follows from this theorem.
+:::
+
+:::theorem "indexed-gateway-observations" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, gateway-batch-attribution") (lean := "Hydra.Web.Jobsets.selectedOutputs_eq, Hydra.Web.Jobsets.ScheduledRead.registrationAt_eq, Hydra.Web.Jobsets.ScheduledRead.accounting_exact")
+Filtering by segmented job name and offered output preserves configured order and multiplicity. Replay uses the first retained logical origin, substituting only the parent attempt on takeover. It cannot skip that row to find more favorable evidence. Reusing a completed accounting result requires equal snapshots, including the ordered inventory.
+:::
+
+:::theorem "visible-proposal-ranks" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration") (lean := "Hydra.Controller.ProposalBatch.Batch.index_exact, Hydra.Web.Jobsets.ScheduledRead.rankIndex_eq")
+A successful batch lookup witnesses the checked scope and full proposal row at the reported index. Within the already filtered page, the index for a visible position counts strictly smaller visible occurrences. Ties share a rank and still count separately before later entries. The displayed ordinal adds one; it grants no authority.
+:::
+
 :::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, nix-store-interval, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.NativeAttribution.historical_publication, Hydra.Web.Jobsets.Publication.reserved_get, Hydra.Web.Jobsets.PublicationReads.run_eligible_iff")
 Matching a durable trigger 202 to an HTTP 200 historical GET ties every published build row to its attempt-filtered inventory, terminal decision, grant receipt, dispatch, and verified receiving capture (`historical_publication`, `reserved_get`); multi-output reads require one coherent receiving view accepting the union of closures (`run_eligible_iff`).
 :::

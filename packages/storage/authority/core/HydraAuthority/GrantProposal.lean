@@ -122,24 +122,11 @@ public theorem other_response_keeps_pending (call submitted : Call OperationId C
 private theorem advance_preserves_prepared (state : State OperationId Claimant Descriptor)
     (event : Event OperationId Claimant Descriptor) (call : Call OperationId Claimant Descriptor)
     (known : state.prepared = some call) : (state.advance event).prepared = some call := by
-  cases state with
-  | unprepared => contradiction
-  | settled => cases event <;> exact known
-  | pending current =>
-    cases event with
-    | prepare => exact known
-    | response submitted reply =>
-      cases reply with
-      | none => exact known
-      | some result =>
-        cases result with
-        | reservationRefused => exact known
-        | grant result =>
-          cases result with
-          | conflict | claimantMismatch => exact known
-          | recorded receipt =>
-            simp only [advance]
-            split <;> exact known
+  unfold advance
+  split
+  · contradiction
+  · split <;> exact known
+  · exact known
 
 /-- Every later sequence retains the exact prepared submission. -/
 public theorem prepared_through_events (state : State OperationId Claimant Descriptor)
@@ -147,9 +134,8 @@ public theorem prepared_through_events (state : State OperationId Claimant Descr
     (call : Call OperationId Claimant Descriptor)
     (known : state.prepared = some call) :
     (events.foldl advance state).prepared = some call := by
-  induction events generalizing state with
-  | nil => exact known
-  | cons event events ih => exact ih _ (advance_preserves_prepared state event call known)
+  exact events.foldlRecOn (motive := fun s => s.prepared = some call) advance known
+    (fun s retained event _ => advance_preserves_prepared s event call retained)
 
 /-- After any observations that still leave the receipt unknown, recovery can
 make the original submission despite changes in planning inputs. -/

@@ -311,19 +311,10 @@ private theorem unit_fits (s : State) (name : String) (cap : Nat)
     s.fitsPolicy = true ↔ s.grants.countP HoldEntry.held ≤ cap := by
   have sum : effectiveDemand s.grants name = s.grants.countP HoldEntry.held := by
     rw [effectiveDemand_eq_sum_of_no_swaps s.grants name (fun e h => (unit e (Array.mem_toList_iff.mp h)).1),
-      ← Array.foldl_toList, ← Array.countP_toList]
-    generalize h : s.grants.toList = xs
-    have units : ∀ e ∈ xs, chargeFor e.demand name = 1 := by
-      subst xs; exact fun e h => (unit e (Array.mem_toList_iff.mp h)).2
-    clear h
-    have eq (n : Nat) : xs.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) n =
-        n + xs.countP HoldEntry.held := by
-      induction xs generalizing n with
-      | nil => simp
-      | cons x xs ih =>
-        rw [List.foldl_cons, ih (fun e h => units e (by simp [h])), units x (by simp)]
-        cases h : x.held <;> simp [h]; omega
-    simpa using eq 0
+      ← Array.countP_reverse, Array.countP, Array.foldr_eq_foldl_reverse, Array.reverse_reverse]
+    refine Array.foldl_rel (r := Eq) rfl ?_
+    intro e he n m eq
+    simp only [eq, (unit e he).2, Bool.cond_eq_ite]
   simp only [fitsPolicy_iff, withinLimits, Policy.mem_canonicalLimits]
   simp [limits, uncapped, sum]
 

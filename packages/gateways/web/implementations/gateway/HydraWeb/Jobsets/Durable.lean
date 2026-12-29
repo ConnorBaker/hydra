@@ -341,12 +341,6 @@ public def DurableService.inventoryPage (service : DurableService) (scope : Scop
 public def DurableService.latest (service : DurableService) (scope : Scope) : IO (Option DurableReceipt) := do
   (← service.registry.latest (encode scope)).mapM (readReceipt scope)
 
-/-- The configured outputs that a positive report with these output names can justify. -/
-public def DurableReceipt.selectedOutputs (run : DurableReceipt) (name : List String) (outputs : Array String) :
-    Array String :=
-  (run.binding.selections.filter fun selection => selection.name == name &&
-    outputs.contains selection.output).map (·.output)
-
 /-- Recover the retained registration at the exact public link. Gaps and stale
 epochs cannot select a different parent. No producer is contacted. -/
 private def DurableService.parent (service : DurableService) (scope : Scope) (request : Restart) :

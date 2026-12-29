@@ -11,6 +11,7 @@ public import HydraSqlApi.Batch
 public import HydraSqlSQLite.Client
 public import HydraWeb.Jobsets.CatalogSql
 import HydraFoundation.Hex
+import Init.Data.Array.Sort
 
 public section
 
@@ -117,9 +118,10 @@ private def enrollments (sqlite database : System.FilePath) (config : NamedQueue
     IO (Array Enrollment × Bool × String) := do
   let (runs, more, intents, binding) ← scheduledPage sqlite database
     identity (scopes.map fun s => (toJson s).compress.toUTF8) before limit (registration scopes)
+  let byAttempt := intents.toList.groupByKey (·.1.origin.attempt)
   let entries ← runs.mapM fun (run, raw) => do
     let roster ← IO.ofExcept (NamedQueue.decodeOffers config raw run.attempt)
-    return (⟨run, roster, intents.filter (·.1.origin.attempt == run.attempt)⟩ : Enrollment)
+    return (⟨run, roster, (byAttempt[run.attempt]?.getD []).toArray⟩ : Enrollment)
   return (entries, more, binding)
 
 private def assignment : Authorized.Entry → Option Nat
@@ -139,16 +141,19 @@ def correlated (entry : Authorized.Entry) (reads : List GrantRead) :
 
 /-- Attach only the batch token and checked ordinal to an already visible
 winning route. Registration, grant and proposal are independent observations. -/
-private def annotate (batch : Option ProposalBatch.Batch) (scope : ProposalBatch.Scope)
+private def annotate (batch : Option (Σ b : ProposalBatch.Batch, Array.KeyLookup ProposalBatch.Row (Fin b.rows.size)))
     (evaluation : Bool) (key : Key) (work : Work)
     (enrolled : GrantObservation → IO Bool) : IO Work := do
-  let some batch := batch | return work
+  let some ⟨batch, index⟩ := batch | return work
   let some grant := work.grant | return work
   let row : ProposalBatch.Row :=
     ⟨evaluation, key.request, key.generation, grant.operation, grant.claimant⟩
-  let some index := batch.index? scope row | return work
+  let some index := index.get row | return work
   unless (← (enrolled grant).toBaseIO).toOption == some true do return work
-  return { work with proposal := some ⟨batch.token, index + 1⟩ }
+  return { work with proposal := some ⟨batch.token, index.val + 1⟩ }
+
+/-- Equal visible ordinals share a rank but occupy distinct places before later ones. -/
+@[expose] def rankIndex (xs : Array Nat) := xs.mergeSort.positionsBy id xs.size
 
 /-- Reindex within one already filtered catalog page. Retain the order of
 matching proposals without publishing how many other jobs came before them. -/
@@ -156,9 +161,10 @@ def visiblePositions (runs : Array CatalogRun) : Array CatalogRun :=
   let positions := runs.flatMap fun run =>
     (#[run.evaluation] ++ run.builds.map (·.work)).filterMap fun work =>
       work.proposal.map (·.position)
+  let ranks := rankIndex positions
   let update := fun (work : Work) =>
     { work with proposal := work.proposal.map fun p =>
-      { p with position := 1 + (positions.filter (· < p.position)).size } }
+      { p with position := 1 + ((ranks.get p.position).map Fin.val).getD 0 } }
   runs.map fun run =>
     { run with
       evaluation := update run.evaluation
@@ -178,21 +184,24 @@ private def ledger (readGrants : Bool) (sqlite : System.FilePath) (config : Name
   let batch ← match readGrants, reader with
     | true, some read => do pure (← (read scope).toBaseIO).toOption.join
     | _, _ => pure none
+  let batch := batch.map fun b => Sigma.mk (β := fun t : ProposalBatch.Batch =>
+    Array.KeyLookup ProposalBatch.Row (Fin t.rows.size)) b (b.index scope requests.size)
   let mut runs := #[]
   for e in entries do
     let (key, entry, winner, reads) :: xs := rest | throw invalid
     unless key == e.key do throw invalid
-    let evaluation ← annotate batch scope true key (winner.getD (CatalogSql.work key entry)) fun g =>
+    let evaluation ← annotate batch true key (winner.getD (CatalogSql.work key entry)) fun g =>
       pure (e.roster.any fun (_, op, call) => op == g.operation && call.claimant == g.claimant)
     rest := xs
     let grant ← IO.ofExcept (correlated entry reads)
+    let check := (NamedQueue.citations e.run e.intents.size).val
     let mut builds := #[]
     for (intent, key) in e.intents do
       let some (authority, op, n) := grant | throw invalid
-      discard <| IO.ofExcept (NamedQueue.citedReport e.run authority op n intent)
+      discard <| IO.ofExcept (check authority op n intent)
       let (actual, decision, winner, []) :: xs := rest | throw invalid
       unless actual == key do throw invalid
-      let work ← annotate batch scope false key (winner.getD (CatalogSql.work key decision)) fun g => do
+      let work ← annotate batch false key (winner.getD (CatalogSql.work key decision)) fun g => do
         let offers ← DurableQueue.placements (.named config.resourceLimits) intent.evidence (intent := some intent)
         return offers.any (fun offer => offer.operation == g.operation && offer.claimant == g.claimant)
       rest := xs

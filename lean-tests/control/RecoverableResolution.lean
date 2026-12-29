@@ -187,6 +187,18 @@ private def cutSQLite (exe db : String) : IO Unit := do
     let .error e ← (Hydra.Sql.SQLite.queryLines exe path sql).toBaseIO
       | throw (IO.userError "accepted a resolution without the completion marker")
     unless e.toString == "SQLite batch missing completion marker" do throw e
+    -- The generic runner also switches to stdin above 64 KiB. A precommit
+    -- token in that transport must not escape as a receipt either. Force
+    -- the CLI via the non-FFI command path even in the native fixture.
+    let large := s!"-- {String.ofList (List.replicate 65536 'x')}\n{sql}"
+    let cli := path ++ ".cli"
+    discard <| IO.Process.run { cmd := "ln", args := #["-s", (← IO.FS.realPath exe).toString, cli] }
+    let .error e ← (Hydra.Sql.SQLite.query cli path large).toBaseIO
+      | throw (IO.userError "accepted a large SQLite batch without confirmation")
+    unless e.toString == "SQLite batch missing completion marker" do throw e
+    let .error e ← (Hydra.Sql.SQLite.queryStrict exe path sql "strict").toBaseIO
+      | throw (IO.userError "accepted strict stdin without confirmation")
+    unless e.toString == "strict\nSQLite batch missing completion marker" do throw e
     let store ← SQLite.openRecoverableStore exe path
     if committed then
       let .terminal .succeeded ← store.read key | throw (IO.userError "lost the committed decision")

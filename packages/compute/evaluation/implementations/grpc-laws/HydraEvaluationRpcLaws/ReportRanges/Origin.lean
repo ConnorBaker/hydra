@@ -31,24 +31,20 @@ private theorem Step.supplies (step : Step r kind prior next h k a b c size) (sa
   exact ⟨width, _, accepted, fun _ _ _ => ⟨same, width, contents⟩⟩
 
 private theorem advance_initial {c : RecordChunk} (adv : h.advance c = .ok k) : k.initial = if h.identity.isNone then c.terminal else h.initial := by
-  dsimp only [RecordHeader.advance] at adv
-  split at adv
-  · contradiction
-  split at adv
-  · contradiction
-  cases adv; rfl
+  obtain ⟨_, _, _, _, kept, first⟩ := advance_ok adv
+  cases eq : h.identity with
+  | none => exact first eq
+  | some _ => exact kept (by rw [eq]; rfl)
 
 private theorem Component.initial (run : Component r kind prior h a cs k bytes b) :
     ∃ head rest, cs = head :: rest ∧ k.initial = if h.identity.isNone then head.terminal else h.initial := by
   induction run with
   | done step => obtain ⟨_, _, _, _, adv, _⟩ := step; exact ⟨_, _, rfl, advance_initial adv⟩
   | more step _ _ ih =>
-    obtain ⟨_, _, _, _, adv, _⟩ := step; obtain ⟨_, _, _, kept⟩ := ih; dsimp only [RecordHeader.advance] at adv
-    split at adv
-    · contradiction
-    split at adv
-    · contradiction
-    cases adv; exact ⟨_, _, rfl, kept⟩
+    obtain ⟨_, _, _, _, adv, _⟩ := step
+    obtain ⟨_, _, _, kept⟩ := ih
+    rw [(advance_ok adv).2.2.1] at kept
+    exact ⟨_, _, rfl, kept.trans (advance_initial adv)⟩
 
 variable {p : Pull}
 
@@ -102,11 +98,7 @@ private theorem Component.sequence (run : Component r kind prior h a cs k bytes 
     cs ≠ [] ∧ (∀ c ∈ cs, c.header.field = kind) ∧ BlobRange.RangeSequence (fun c : RecordChunk => c.offset) (·.bytes) prior.bytes cs bytes := by
   have stepBytes : ∀ {prior next h h1 a w1 c sz}, Step r kind prior next h h1 a w1 c sz → c.header.field = kind ∧ c.offset = prior.bytes.size ∧ next.bytes = prior.bytes ++ c.bytes := by
     intro prior next h h1 a w1 c sz step; obtain ⟨_, _, _, dec, _, _, accepted⟩ := step; obtain ⟨hf, hoff, _⟩ := checked (Qualified.decodeBlobPayload_ok dec).1
-    refine ⟨hf, hoff, ?_⟩; unfold Session.accept at accepted; split at accepted
-    · cases accepted; dsimp only; split
-      · change ByteArray.empty ++ prior.bytes ++ c.bytes = _; simp
-      · rfl
-    · contradiction
+    exact ⟨hf, hoff, (ReportRanges.accept_spec accepted).2.2.1⟩
   induction run with
   | done read => obtain ⟨hf, hoff, hb⟩ := stepBytes read; exact ⟨by simp, by simp [hf], hb ▸ .cons hoff .nil⟩
   | more read _ _ ih => obtain ⟨hf, hoff, hb⟩ := stepBytes read; obtain ⟨_, allK, seq⟩ := ih; exact ⟨by simp, by intro d mem; rcases List.mem_cons.mp mem with rfl | m; exacts [hf, allK d m], .cons hoff (hb ▸ seq)⟩

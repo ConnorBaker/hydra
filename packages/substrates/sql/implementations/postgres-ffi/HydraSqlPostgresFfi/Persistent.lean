@@ -1,10 +1,8 @@
 module
 
 import HydraFoundationIo.Time
-public import HydraSqlApi.Batch
 public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Connection
-public import Std.Sync.Mutex
 
 /-! Thread-safe, auto-reconnecting persistent `libpq` adapter matching
 `Hydra.Sql.Postgres.Transaction`. Reconnects transparently when an idle
@@ -12,14 +10,6 @@ connection drops before `BEGIN`, and drops broken handles after mid-transaction
 failures without retrying uncertain writes. -/
 
 namespace Hydra.Sql.PostgresFfi
-
-/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
-public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
-  Hydra.Sql.beginTransactionSql readOnly repeatableRead
-
-/-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
-requests a read-only transaction. -/
-public abbrev Transaction := Hydra.Sql.Transaction
 
 /-- Configuration for a persistent reconnecting PostgreSQL FFI client. -/
 public structure ClientConfig where
@@ -37,7 +27,7 @@ failures whose commit outcome could be uncertain. -/
 public structure PersistentClient where
   private mk ::
   config : ClientConfig
-  private state : Std.Mutex (Hydra.Sql.SlotState Connection)
+  private state : Std.Mutex (SlotState Connection)
 
 namespace PersistentClient
 
@@ -47,84 +37,63 @@ private def isHealthy (conn : Connection) : IO Bool :=
   catch _ =>
     pure false
 
-private def dropSlot : Hydra.Sql.SlotState Connection → IO (Hydra.Sql.SlotState Connection) :=
-  Hydra.Sql.SlotState.drop (·.close)
+private def dropSlot : Std.AtomicT (SlotState Connection) IO Unit := do
+  set (← (← get).drop Connection.close)
 
 private def acquire (config : ClientConfig) (deadlineMs? : Option UInt32 := none) :
-    Std.AtomicT (Hydra.Sql.SlotState Connection) IO Connection :=
-  Hydra.Sql.SlotState.acquire "PostgreSQL" (·.close) isHealthy <|
+    Std.AtomicT (SlotState Connection) IO Connection :=
+  SlotState.acquire "PostgreSQL" (·.close) isHealthy <|
     match deadlineMs? with
     | none => Connection.open config.serviceFile config.service config.connectTimeoutSec
     | some ms => Connection.openTimeout config.serviceFile config.service ms
 
-private def cleanupBroken : Connection → Std.AtomicT (Hydra.Sql.SlotState Connection) IO Unit :=
-  Hydra.Sql.SlotState.cleanup (·.close) isHealthy
+private def cleanupBroken : Connection → Std.AtomicT (SlotState Connection) IO Unit :=
+  SlotState.cleanup (·.close) isHealthy
 
-/-- Validate configuration and open a persistent reconnecting PostgreSQL client. -/
-public def «open» (serviceFile : System.FilePath) (service : String)
-    (connectTimeoutSec : UInt32 := 5) : IO PersistentClient := do
-  validateService serviceFile service
-  let conn ← Connection.open serviceFile service connectTimeoutSec
-  let mutex ← Std.Mutex.new { conn := some conn }
-  return ⟨⟨serviceFile, service, connectTimeoutSec⟩, mutex⟩
-
-/-- Validate configuration and create a persistent client that connects lazily
-on first use (so pooled read-only deadlines do not eagerly open unused slots). -/
-public def openLazy (serviceFile : System.FilePath) (service : String)
-    (connectTimeoutSec : UInt32 := 5) : IO PersistentClient := do
-  validateService serviceFile service
-  let mutex ← Std.Mutex.new { conn := none }
-  return ⟨⟨serviceFile, service, connectTimeoutSec⟩, mutex⟩
+/-- Validate the target up front, but defer connecting pooled slots so that
+read deadlines also cover the initial connection. -/
+public def «open» (config : ClientConfig) (eager : Bool := true) : IO PersistentClient := do
+  let conn ← if eager then
+    some <$> Connection.open config.serviceFile config.service config.connectTimeoutSec
+  else do
+    validateService config.serviceFile config.service
+    pure none
+  return ⟨config, ← Std.Mutex.new { conn }⟩
 
 /-- Close any underlying native `PGconn` and prevent further operations. Idempotent. -/
 public def close (client : PersistentClient) : IO Unit :=
-  Hydra.Sql.SlotState.close (·.close) client.state
+  SlotState.close (·.close) client.state
 
 /-- Open a persistent client, run `act`, and always close the client on exit. -/
 public def withClient {α : Type} (serviceFile : System.FilePath) (service : String)
-    (act : PersistentClient → IO α) (connectTimeoutSec : UInt32 := 5) : IO α := do
-  let client ← «open» serviceFile service connectTimeoutSec
-  try
-    act client
-  finally
-    client.close
+    (act : PersistentClient → IO α) (connectTimeoutSec : UInt32 := 5) : IO α :=
+  withHandle («open» ⟨serviceFile, service, connectTimeoutSec⟩) (·.close) act
 
-/-- Run `act` inside a serialized PostgreSQL transaction, reconnecting once if an
-idle cached connection fails before `BEGIN` starts. Once `BEGIN` succeeds, any
-error rolls back if possible, drops broken connections, and rethrows without retry. -/
+/-- Only a failed `BEGIN` gets a second chance. An acquisition error on
+*either* attempt propagates directly. Discard each failed handle. -/
+private def beginWithReconnect (config : ClientConfig) (sql : String) :
+    Std.AtomicT (SlotState Connection) IO Connection := do
+  let conn ← acquire config
+  try
+    conn.exec sql
+    return conn
+  catch _ =>
+    dropSlot
+    let fresh ← acquire config
+    try
+      fresh.exec sql
+      return fresh
+    catch err =>
+      dropSlot
+      throw err
+
+/-- Serialize through commit, checking the handle after any failed body or commit. -/
 public def withTransaction {α : Type} (client : PersistentClient)
     (act : Connection → IO α) (readOnly : Bool := false)
     (repeatableRead : Bool := false) : IO α :=
-  client.state.atomically do
-    let beginSql := beginTransactionSql readOnly repeatableRead
-    let mut conn ← acquire client.config
-    try
-      conn.exec beginSql
-    catch _ =>
-      set (← dropSlot (← get))
-      conn ← acquire client.config
-      try
-        conn.exec beginSql
-      catch err =>
-        set (← dropSlot (← get))
-        throw err
-    try
-      let value ← act conn
-      conn.exec "COMMIT;"
-      return value
-    catch err =>
-      try
-        if ← conn.inTransaction then
-          conn.exec "ROLLBACK;"
-      catch _ =>
-        pure ()
-      cleanupBroken conn
-      throw err
-
-/-- View this persistent client as a `Hydra.Sql.Postgres.Transaction` runner. -/
-public def transaction (client : PersistentClient) : Transaction :=
-  fun statement readOnly =>
-    client.withTransaction (readOnly := readOnly) fun c => c.queryLines statement
+  let beginTx := beginWithReconnect client.config (beginTransactionSql readOnly repeatableRead)
+  SlotState.run client.state beginTx cleanupBroken fun conn =>
+    commitOnSuccess conn.commit (conn.exec "ROLLBACK;") conn.inTransaction (act conn)
 
 /-- Execute multiple typed prepared-statement queries inside one serialized
 persistent transaction using the connection's 64-slot LRU prepared statement
@@ -133,30 +102,16 @@ public def transactionPrepared {α : Type} (client : PersistentClient)
     (run : (String → Array Param → IO (Array String)) → IO α)
     (readOnly : Bool := false) (repeatableRead : Bool := false) : IO α :=
   client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
-    run (fun sql params => c.queryRowsPrepared sql params)
-
-/-- Execute multiple null-preserving prepared-statement queries and DDL/lock
-statements inside one serialized persistent transaction. -/
-public def transactionCells {α : Type} (client : PersistentClient)
-    (run : (String → Array Param → IO (Array (Array (Option String)))) → (String → IO Unit) → IO α)
-    (readOnly : Bool := false) (repeatableRead : Bool := false) : IO α :=
-  client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
-    run (fun sql params => c.queryCellsPrepared sql params) (fun sql => c.exec sql)
+    run c.queryRowsPrepared
 
 /-- Execute a parameterized `READ ONLY` query with an optional local `statement_timeout`. -/
 public def readOnlyQuery (client : PersistentClient) (sql : String)
     (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=
-  client.withTransaction (readOnly := true) fun c => do
-    if timeoutMs > 0 then
-      c.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
-    if params.isEmpty then
-      c.queryLines sql
-    else
-      c.queryLinesParams sql params
+  client.withTransaction (readOnly := true) (·.queryWithBudget sql params timeoutMs)
 
 private def runReadAttempt (config : ClientConfig) (deadline : Nat)
     (sql : String) (expired : IO.Error) :
-    Std.AtomicT (Hydra.Sql.SlotState Connection) IO (Connection × Except IO.Error String) := do
+    Std.AtomicT (SlotState Connection) IO (Connection × Except IO.Error String) := do
   let rem ← Hydra.Time.remainingMs deadline expired
   let conn ← acquire config (some (Hydra.Time.clampPollMs rem))
   let budget ← Hydra.Time.remainingMs deadline expired
@@ -183,7 +138,7 @@ public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String)
       -- If a cached idle socket died before PQsendQuery could transmit, retry once
       -- on a fresh connection when time remains.
       if err.toString == "PostgreSQL query send failed" then
-        set (← dropSlot (← get))
+        dropSlot
         let (conn2, res2) ← runReadAttempt client.config deadline sql expired
         cleanupBroken conn2
         IO.ofExcept res2

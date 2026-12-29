@@ -83,7 +83,8 @@ def park_pulse(owner, epoch):
     parked_epoch, pulse = scaler_progress()
     assert parked_epoch == epoch and f"WHERE f.epoch = {epoch} AND" in statement
     assert "UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1" in statement
-    assert statement.endswith(f"WHERE pulse = {pulse} RETURNING pulse;\nCOMMIT;\n")
+    assert statement.endswith(f"WHERE pulse = {pulse} AND elected RETURNING pulse;\n"
+                              "COMMIT;\nSELECT 'hydra-journal-committed';\n")
     assert pod_identity(scaler_pods()[owner]) == pair[owner]
     return pulse, write("parked-pulse", encoded)
 

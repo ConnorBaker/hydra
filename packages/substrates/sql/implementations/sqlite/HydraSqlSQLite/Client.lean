@@ -90,9 +90,6 @@ public def tempCheckUpdate (table cond : String) : String :=
   else
     "PRAGMA synchronous = EXTRA;"
 
-/-- SQLite transaction runner `(sql, readOnly) → IO String` matching `Postgres.Transaction`. -/
-public abbrev Transaction := Hydra.Sql.Transaction
-
 /-- Standard batch arguments for the SQLite CLI. -/
 @[expose] public def batchArgs (database : System.FilePath)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : Nat := 5000) :
@@ -104,47 +101,56 @@ public abbrev Transaction := Hydra.Sql.Transaction
   let options := if readOnly then options.push "-readonly" else options
   options ++ #["--", database.toString]
 
-/-- Execute a SQLite stdin batch and reject both nonzero exit status and
-any stderr warning. -/
-@[expose] public def runStrictInput (executable database : System.FilePath)
-    (input errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
-    (busyMs : Nat := 5000) : IO String := do
-  let args := batchArgs database create readOnly busyMs
+private def marker := "hydra-batch-finished"
+
+/-- Force stdin even for short batches so -bail stops before the next statement.
+Each statement must end on its own line. The raw exchange is also observable
+on premature EOF; `queryLines` requires the separate completion marker. -/
+public def linesInput (exe db : System.FilePath) (sql : String) (create := false)
+    (busyMs := 5000) (readOnly := false) (foreignKeys := true) : IO String :=
+  Sql.runInput exe (batchArgs db create readOnly busyMs)
+    (durabilityPragmas foreignKeys ++ "\n\n" ++ sql ++ s!"\nSELECT '{marker}';\n") (rejectStderr := true)
+
+private def completed (output : IO String) : IO String := do
+  confirmedOutput marker "SQLite batch missing completion marker" (← output)
+
+/-- Do not mistake a precommit `SELECT` for a completed batch. -/
+public def queryLines (executable database : System.FilePath) (sql : String)
+    (create := false) : IO String :=
+  completed (linesInput executable database sql create)
+
+/-- Confirm the entire stdin batch, not just a plausible count of rows
+before its commit. The final `hydra-batch-finished` line is reserved. -/
+public def queryStrict (executable database : System.FilePath)
+    (sql errorPrefix : String) (create := false) (readOnly := false)
+    (foreignKeys : Bool := false) (busyMs : Nat := 5000) : IO String := do
   try
-    Sql.runConfiguredInput { cmd := executable.toString, args } input (rejectStderr := true)
+    completed (linesInput executable database (sql ++ "\n;") create busyMs readOnly foreignKeys)
   catch err =>
     throw (IO.userError s!"{errorPrefix}\n{err}")
 
-/-- Execute a SQLite query over stdin with `PRAGMA synchronous = EXTRA;` and
-optional `PRAGMA foreign_keys = ON;`. -/
-@[expose] public def queryStrict (executable database : System.FilePath)
-    (sql errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
-    (foreignKeys : Bool := false) : IO String :=
-  runStrictInput executable database (durabilityPragmas foreignKeys ++ "\n" ++ sql ++ "\n")
-    errorPrefix create readOnly
-
-/-- Run a SQLite batch and verify it reports `delete` journal mode. -/
-@[expose] public def requireDeleteMode (executable database : System.FilePath)
-    (sql commandErrorPrefix modeError : String)
-    (create : Bool := false) (readOnly : Bool := false) (foreignKeys : Bool := false) :
-    IO Unit := do
-  unless (← queryStrict executable database sql commandErrorPrefix create readOnly foreignKeys) == "delete" do
-    throw (IO.userError modeError)
+/-- Choose exactly one transport. Fault redirection and output transformation
+are outside the strict query error context and only affect pooled calls. -/
+private def queryUsing (executable database : System.FilePath) (sql : String)
+    (fallback : Unit → IO String) (create readOnly : Bool := false) (foreignKeys := true)
+    (busyMs := 5000) (errorPrefix : Option String := none) : IO String := do
+  unless ← useFfi executable do return ← fallback ()
+  let target ← faultRedirect database readOnly
+  let query := SQLiteFfi.Pool.pooledQueryLines target sql create readOnly
+    (min busyMs 2147483647).toUInt32 foreignKeys
+  let out ← match errorPrefix with
+    | none => query
+    | some context => try query catch err => throw (IO.userError s!"{context}\n{err}")
+  faultTransformOutput sql out readOnly
 
 /-- Execute a SQLite query via the persistent `libsqlite3` pool when `useFfi`
 permits it, otherwise fall back to spawning `executable`. -/
 public def queryStrictPooled (executable database : System.FilePath)
     (sql errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
-    (busyMs : Nat := 5000) (foreignKeys : Bool := true) : IO String := do
-  if ← useFfi executable then
-    let target ← faultRedirect database readOnly
-    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryStrict target sql errorPrefix
-      (create := create) (readOnly := readOnly)
-      (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := foreignKeys)
-    faultTransformOutput sql out readOnly
-  else
-    runStrictInput executable database (durabilityPragmas foreignKeys ++ "\n" ++ sql ++ "\n")
-      errorPrefix create readOnly busyMs
+    (busyMs : Nat := 5000) (foreignKeys : Bool := true) : IO String :=
+  queryUsing executable database sql
+    (fun _ => queryStrict executable database sql errorPrefix create readOnly foreignKeys busyMs)
+    create readOnly foreignKeys busyMs (some errorPrefix)
 
 /-- Run a pooled SQLite batch and verify it reports `delete` journal mode. -/
 public def requireDeleteModePooled (executable database : System.FilePath)
@@ -160,13 +166,8 @@ namespace Hydra.Sql
 
 /-- Run a read-only SQLite batch against an existing database. Ignore the
 user's startup file and reject warnings as well as unsuccessful exits. -/
-public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String := do
-  if ← SQLite.useFfi sqlite then
-    let out ← SQLiteFfi.Pool.pooledQueryLines file sql
-      (create := false) (readOnly := true) (busyMs := 5000)
-      (foreignKeys := false) (requireDeleteMode := false)
-    SQLite.faultTransformOutput sql out true
-  else
+public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String :=
+  SQLite.queryUsing sqlite file sql (readOnly := true) (foreignKeys := false) fun _ =>
     Sql.runInput sqlite (SQLite.batchArgs file (readOnly := true)) sql (rejectStderr := true)
 
 end Hydra.Sql
@@ -174,8 +175,7 @@ end Hydra.Sql
 namespace Hydra.Sql.SQLite
 
 private def run (executable database : System.FilePath) (commands : Array String)
-    (create : Bool) (setup : String := "") (busyMs : Nat := 5000)
-    (lines := false) : IO String := do
+    (create : Bool) (setup : String := "") (busyMs : Nat := 5000) : IO String := do
   -- SQLite 3.53.3 can continue within a single argument after a
   -- constraint error even with -bail. Keep each supplied command in a
   -- separate argument or on a fresh input line in the same shell.
@@ -183,49 +183,24 @@ private def run (executable database : System.FilePath) (commands : Array String
   let args := batchArgs database create (busyMs := busyMs)
   let header := pragmas ++ setup
   let size := commands.foldl (fun n command => n + command.utf8ByteSize) header.utf8ByteSize
-  if !lines && size < 64 * 1024 then
+  if size < 64 * 1024 then
     let args := match setup.isEmpty, commands with
       | true, #[sql] => args.push (header ++ sql)
       | _, _ => args ++ #[header] ++ commands
     Sql.run executable args (rejectStderr := true)
   else
-    Sql.runInput executable args (header ++ "\n" ++ String.intercalate "\n" commands.toList)
-      (rejectStderr := true)
+    -- A successful EOF after SELECT but before COMMIT is not a receipt.
+    -- Terminate even an unpunctuated final statement before the sentinel.
+    let batch := setup ++ "\n" ++ String.intercalate "\n" commands.toList ++ "\n;"
+    completed (linesInput executable database batch create busyMs)
 
 /-- Run one SQLite batch with the same connection settings for both input
-transports. Send large batches over standard input to fit OS argument limits. -/
+transports. Send large batches over standard input to fit OS argument limits;
+reserve the final `hydra-batch-finished` line for confirmation. -/
 public def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String := do
-  if ← useFfi executable then
-    let target ← faultRedirect database false
-    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines target sql
-      (create := create) (readOnly := false) (busyMs := 5000)
-      (foreignKeys := true) (requireDeleteMode := false)
-    faultTransformOutput sql out false
-  else
+    (create := false) : IO String :=
+  queryUsing executable database sql (create := create) fun _ =>
     run executable database #[sql] create
-
-/-- Force stdin even for short batches so that -bail stops before the next
-statement. Each statement must end on its own line. Require a final
-marker outside the result alphabet so EOF before COMMIT cannot make a
-precommit SELECT alone look like a completed batch. -/
-public def queryLines (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String := do
-  let marker := "hydra-batch-finished"
-  let output ← run executable database #[sql ++ s!"\nSELECT '{marker}';\n"] create (lines := true)
-  if output = marker then return ""
-  unless output.endsWith ("\n" ++ marker) do
-    throw (IO.userError "SQLite batch missing completion marker")
-  return (output.dropEnd (marker.length + 1)).toString.trimAscii.toString
-
-/-- The exact stdin exchange for an existing file, including the final
-statement whose output distinguishes success from premature EOF. -/
-public def linesInput (exe db : System.FilePath) (sql : String) : IO String :=
-  let marker := "hydra-batch-finished"
-  let setup := ""
-  Sql.runInput exe (batchArgs db)
-    (durabilityPragmas true ++ "\n" ++ setup ++ "\n" ++
-      String.intercalate "\n" [sql ++ s!"\nSELECT '{marker}';\n"]) (rejectStderr := true)
 
 /-- Resolve a relative database path against the process's working directory. -/
 @[expose] public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath :=
@@ -250,14 +225,8 @@ public def initializeStore (executable database : System.FilePath) (schema : Str
 when `useFfi` permits it, otherwise fall back to `queryLines` (which verifies
 the subprocess completion marker). -/
 public def queryLinesPooled (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String := do
-  if ← useFfi executable then
-    let target ← faultRedirect database false
-    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines target sql
-      (create := create) (readOnly := false) (busyMs := 5000)
-      (foreignKeys := true) (requireDeleteMode := false)
-    faultTransformOutput sql out false
-  else
+    (create := false) : IO String :=
+  queryUsing executable database sql (create := create) fun _ =>
     queryLines executable database sql create
 
 /-- Apply a schema with each statement terminated on its own line. -/

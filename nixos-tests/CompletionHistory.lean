@@ -380,7 +380,7 @@ open Hydra.Evaluator in
 private def promotedSeal : Journal.Terminal ByteArray := ⟨1, ⟨#[109, 0, 255]⟩⟩
 
 open Hydra.Evaluator in
-private def withJournalSession {α : Type} (executable : System.FilePath)
+private def withJournalSession {α : Type} (executable : System.FilePath) (sealing : Bool)
     (act : Hydra.Sql.Session → IO α) : IO α := IO.FS.withTempDir fun dir => do
   let host ← IO.getEnv "PGHOST" >>= fun
     | some h => pure h | none => throw (IO.userError "missing PGHOST")
@@ -390,7 +390,10 @@ private def withJournalSession {α : Type} (executable : System.FilePath)
   let user ← IO.getEnv "PGUSER" >>= fun
     | some u => pure u | none => throw (IO.userError "missing PGUSER")
   let services := (← IO.FS.realPath dir) / "services.conf"
-  IO.FS.writeFile services s!"[journal]\nhost={host}\nport={port}\ndbname={db}\nuser={user}\n"
+  -- The native client deliberately ignores ambient PGAPPNAME. Identify only
+  -- the seal writer in the explicit profile observed by the SyncRep test.
+  let label := if sealing then "application_name=hydra-failover-seal\n" else ""
+  IO.FS.writeFile services s!"[journal]\nhost={host}\nport={port}\ndbname={db}\nuser={user}\n{label}"
   try
     act (⟨executable, services, "journal"⟩ : Hydra.Sql.Postgres.Service).session
   finally
@@ -398,7 +401,7 @@ private def withJournalSession {α : Type} (executable : System.FilePath)
 
 open Hydra.Evaluator in
 private def prepareReportJournal (executable : System.FilePath) : IO Unit :=
-  withJournalSession executable fun session => do
+  withJournalSession executable false fun session => do
     let journal ← PostgresJournal.openSession session
     expect "bind evaluation source on first writer" (← journal.begin reportAttempt reportSource) .created
     expect "commit the first report on first writer" (← journal.append reportAttempt 0 firstReport) .appended
@@ -410,8 +413,10 @@ private def prepareReportJournal (executable : System.FilePath) : IO Unit :=
 
 open Hydra.Evaluator in
 private def sealBeforePromotion (executable ready gate : System.FilePath) : IO Unit :=
-  withJournalSession executable fun session => do
+  withJournalSession executable true fun session => do
     let journal ← PostgresJournal.openSession session
+    expect "seal writer label" (← session.withWrite fun tx => tx.queryScalar "SHOW application_name")
+      "hydra-failover-seal"
     IO.FS.writeFile ready "ready to seal\n"
     IO.FS.withFile gate .read fun signal => do
       expect "release the tagged seal transaction" (← signal.getLine) "seal\n"
@@ -435,7 +440,7 @@ private def expectReportPage (reader : Journal.Reader ByteArray ByteArray ByteAr
 
 open Hydra.Evaluator in
 private def resumeReportJournal (executable : System.FilePath) : IO Unit :=
-  withJournalSession executable fun session => do
+  withJournalSession executable false fun session => do
     let reader := PostgresJournal.readerSession session
     expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data)] none
     let expectedSeal := some (promotedSeal.reportCount, promotedSeal.outcome.data)

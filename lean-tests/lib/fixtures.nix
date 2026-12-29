@@ -177,7 +177,8 @@ in
       exit 75
     fi
     if [[ -e "$PGSERVICEFILE.hide" && "$sql" == *'SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors'* ]]; then
-      echo f
+      [[ "$sql" == *"SELECT 'hydra-journal-committed';" ]]
+      printf 'f\nhydra-journal-committed\n'
       exit 0
     fi
     if [[ "$sql" == *'SELECT concat(g.operation,'* ]]; then

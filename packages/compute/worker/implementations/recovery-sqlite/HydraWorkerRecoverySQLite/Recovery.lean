@@ -106,13 +106,10 @@ private def readSQLite (tables : Tables) (lineage : LedgerLineage) (executable d
   Sql.parsePermission (IO.userError "unexpected worker launch permission from SQLite")
     (← queryPinned lineage executable database (permission tables exact ++ ";"))
 
-private def encodeIdentityPart (part : String) : IO String :=
-  Sql.encodeLaunchPartHex part
-
-private def executionCondition (identity : ExecutionIdentity) : IO String := do
-  let boundary ← encodeIdentityPart identity.boundary
-  let occurrence ← encodeIdentityPart identity.occurrence
-  return s!"e.boundary = X'{boundary}' AND e.occurrence = X'{occurrence}'"
+private def executionValues (identity : ExecutionIdentity) : IO String := do
+  let boundary ← Sql.encodeLaunchPartHex identity.boundary
+  let occurrence ← Sql.encodeLaunchPartHex identity.occurrence
+  return s!"X'{boundary}', X'{occurrence}'"
 
 private def readManagedSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
     (h : DispatchHandle) : IO (Option ManagedPermission) := do
@@ -151,24 +148,32 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
     | _, _, _ => "0"
   else "1"
   let authorized := s!"{exact} AND {permitted}"
-  let bindExecution ← match identity with
-    | none => pure #[]
+  -- Save only a fresh entitlement. Replays classify the retained launch,
+  -- never the proposed occurrence. A suppressed insert must not look like a
+  -- lost race, and a changed occurrence must roll back the launch as well.
+  let winner := s!"FROM {tables.pool}_requests AS r {winningGrantJoin tables.pool}"
+  let allowed := s!"r.state = 'pending' AND g.slot_held = 1 AND {authorized} AND {charged}"
+  let key := s!"'{h.key.request}', '{h.key.generation}', '{h.assignment}'"
+  let (bindExecution, binding) ← match identity with
+    | none => pure ("", "e.assignment IS NULL")
     | some identity => do
-      let boundary ← encodeIdentityPart identity.boundary
-      let occurrence ← encodeIdentityPart identity.occurrence
-      pure #[s!"
-        INSERT INTO {tables.worker}_executions (request_id, generation, assignment, boundary, occurrence)
-        SELECT g.request_id, g.generation, g.assignment, X'{boundary}', X'{occurrence}'
-        FROM {tables.pool}_grants AS g WHERE changes() = 1 AND {exact};"]
-  let result ← queryPinnedWrite lineage executable database (#[s!"
+      let values ← executionValues identity
+      pure (s!"INSERT INTO {tables.worker}_executions (request_id, generation, assignment, boundary, occurrence)
+        SELECT {key}, {values} FROM fresh_launch WHERE changes() = 1;",
+        s!"(e.boundary, e.occurrence) = ({values}) AND e.quiet_evidence IS NULL")
+  let launch := s!"{tables.worker}_launches AS l USING (request_id, generation, assignment)"
+  let confirmed := s!"changes() = 1 AND EXISTS (SELECT 1 {winner} JOIN {launch}
+    LEFT JOIN {tables.worker}_executions AS e USING (request_id, generation, assignment)
+    WHERE {allowed} AND l.state = 'claimed' AND {binding})"
+  let result ← queryPinnedLines lineage executable database s!"BEGIN IMMEDIATE;
+    CREATE TEMP TABLE fresh_launch (ok INTEGER NOT NULL CHECK (ok = 1));
+    INSERT INTO fresh_launch SELECT 1 {winner} LEFT JOIN {launch} WHERE {allowed} AND l.state IS NULL;
     INSERT INTO {tables.worker}_launches (request_id, generation, assignment, state)
-    SELECT g.request_id, g.generation, g.assignment, 'claimed'
-    FROM {tables.pool}_requests AS r JOIN {tables.pool}_grants AS g
-      ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-    WHERE r.state = 'pending' AND g.slot_held = 1 AND {authorized} AND {charged}
-    ON CONFLICT (request_id, generation, assignment) DO NOTHING;",
-    s!"SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables authorized}) END;"] ++
-    bindExecution)
+    SELECT {key}, 'claimed' FROM fresh_launch;
+    {bindExecution}
+    {Hydra.Sql.SQLite.tempCheckUpdate "fresh_launch" confirmed}
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM fresh_launch) THEN 'acquired' ELSE ({permission tables authorized}) END;
+    COMMIT;"
   Sql.parseClaim (IO.userError "unexpected worker launch claim from SQLite") result
 
 private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
@@ -200,8 +205,8 @@ private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable
 private def recordQuietSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
     (h : DispatchHandle) (receipt : Quiescence) : IO Bool := do
   let exact ← exactGrant tables h
-  let evidence ← encodeIdentityPart receipt.evidence
-  let matchExecution ← executionCondition receipt.identity
+  let evidence ← Sql.encodeLaunchPartHex receipt.evidence
+  let matchExecution := s!"(e.boundary, e.occurrence) = ({← executionValues receipt.identity})"
   let result ← queryPinned lineage executable database s!"
     BEGIN IMMEDIATE;
     UPDATE {tables.worker}_executions AS e SET quiet_evidence = X'{evidence}'
@@ -222,7 +227,7 @@ private def recordQuietSQLite (tables : Tables) (lineage : LedgerLineage) (execu
 private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (scope : String)
     (scan : ManagedScan) :
     IO (Array (ManagedBinding UInt64 UInt64 String)) := do
-  let boundary ← encodeIdentityPart scope
+  let boundary ← Sql.encodeLaunchPartHex scope
   let after := scan.after.elim "" fun cursor =>
     let req := toString cursor.key.request
     let gen := toString cursor.key.generation
@@ -246,7 +251,7 @@ private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executa
 private def retireUnsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
     (h : DispatchHandle) (identity : ExecutionIdentity) : IO Bool := do
   let exact ← exactGrant tables h
-  let execution ← executionCondition identity
+  let execution := s!"(e.boundary, e.occurrence) = ({← executionValues identity})"
   let result ← queryPinned lineage executable database s!"
     BEGIN IMMEDIATE;
     UPDATE {tables.worker}_launches AS l SET state = 'retired-claimed'

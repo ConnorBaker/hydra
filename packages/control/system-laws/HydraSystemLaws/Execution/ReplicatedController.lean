@@ -55,49 +55,25 @@ public inductive Step {Scope Value : Type*} [DecidableEq Scope] [DecidableEq Val
       Step atName rank f
         { f with destination := fun s' => if s' = s then q.apply (atName s) rank (f.destination s) else f.destination s' }
 
-private theorem step_completion_steps {Scope Value : Type*}
-    [DecidableEq Scope] [DecidableEq Value]
+-- At one scope an interleaving projects to a pair of histories. The other
+-- scopes stutter, as does a refused publication even at its own scope.
+private theorem Step.project {Scope Value : Type*} [DecidableEq Scope] [DecidableEq Value]
     {atName : Scope → Hydra.Fencing.Destination} {rank : Value → Nat}
     {f g : Fleet Scope Value} (h : Step atName rank f g) (s : Scope) :
-    Relation.ReflTransGen Authorized.State.Step (f.completion s) (g.completion s) := by
-  cases h with
-  | reserve s' k =>
-    by_cases hs : s = s'
-    · subst hs; simp only [ite_true]; exact .single (.reserve _ _)
-    · simp only [hs, ite_false]; exact .refl
-  | assign s' k exp =>
-    by_cases hs : s = s'
-    · subst hs; simp only [ite_true]; exact .single (.assign _ _ _)
-    · simp only [hs, ite_false]; exact .refl
-  | resolve s' k a d =>
-    by_cases hs : s = s'
-    · subst hs; simp only [ite_true]; exact .single (.resolve _ _ _ _)
-    · simp only [hs, ite_false]; exact .refl
-  | install => exact .refl
-  | publish => exact .refl
-
-private theorem step_destination_steps {Scope Value : Type*}
-    [DecidableEq Scope] [DecidableEq Value]
-    {atName : Scope → Hydra.Fencing.Destination} {rank : Value → Nat}
-    {f g : Fleet Scope Value} (h : Step atName rank f g) (s : Scope) :
+    Relation.ReflTransGen Authorized.State.Step (f.completion s) (g.completion s) ∧
     Relation.ReflTransGen Cell.Step (f.destination s) (g.destination s) := by
-  cases h with
-  | reserve => exact .refl
-  | assign => exact .refl
-  | resolve => exact .refl
-  | install s' epoch =>
-    by_cases hs : s = s'
-    · subst hs; simp only [ite_true]; exact .single (.install _ _)
-    · simp only [hs, ite_false]; exact .refl
-  | publish s' q =>
-    by_cases hs : s = s'
-    · subst hs; simp only [ite_true]
-      by_cases ok : q.accept (atName s) rank (f.destination s)
-      · rw [(Hydra.Fencing.Update.committed ok).1]
-        have hstep := Cell.Step.publish (f.destination s) (f.destination s).epoch (some q.next)
-        simpa [Cell.publish] using Relation.ReflTransGen.single hstep
-      · simp [Hydra.Fencing.Update.apply, ok]; exact .refl
-    · simp only [hs, ite_false]; exact .refl
+  cases h <;> simp only <;> split <;> first | exact ⟨.refl, .refl⟩ | subst_vars
+  · exact ⟨.single (.reserve _ _), .refl⟩
+  · exact ⟨.single (.assign _ _ _), .refl⟩
+  · exact ⟨.single (.resolve _ _ _ _), .refl⟩
+  · exact ⟨.refl, .single (.install _ _)⟩
+  · rename_i s q
+    refine ⟨.refl, ?_⟩
+    by_cases ok : q.accept (atName s) rank (f.destination s)
+    · rw [(Hydra.Fencing.Update.committed ok).1]
+      simpa only [Cell.publish, ↓reduceIte] using
+        Relation.ReflTransGen.single (Cell.Step.publish (f.destination s) (f.destination s).epoch (some q.next))
+    · simp only [Hydra.Fencing.Update.apply, ok]; exact .refl
 
 /-- Safety refinement for replicated controllers: across any finite interleaved
 trace of replicas at their declared scopes:
@@ -134,24 +110,22 @@ public theorem safety_refinement {Scope Value : Type*}
           rank old < rank q.next ∧
           q.apply (atName s) rank (final.destination s) = ⟨(final.destination s).epoch, some q.next⟩)) ∧
     inv final := by
-  have perScope : ∀ s : Scope,
+  have projected (s : Scope) :
       Relation.ReflTransGen Authorized.State.Step (initial.completion s) (final.completion s) ∧
       Relation.ReflTransGen Cell.Step (initial.destination s) (final.destination s) := by
-    intro s
     induction trace with
     | refl => exact ⟨.refl, .refl⟩
-    | tail _ step ih => exact ⟨ih.1.trans (step_completion_steps step s), ih.2.trans (step_destination_steps step s)⟩
-  have hInv : ∀ {g}, Relation.ReflTransGen (Step atName rank) initial g → inv g := by
-    intro g hg
-    induction hg with
-    | refl => exact invInit
-    | tail _ step ih => exact invStep ih step
-  refine ⟨fun s => ?_, fun s k oldA newA d lt cur => ?_, fun s q old vis => ?_, hInv trace⟩
-  · obtain ⟨hc, hd⟩ := perScope s
+    | tail _ step ih =>
+      obtain ⟨hc, hd⟩ := step.project s
+      exact ⟨ih.1.trans hc, ih.2.trans hd⟩
+  have stable : Relation.Preserves (Step atName rank) inv := fun _ _ step held => invStep held step
+  refine ⟨fun s => ?_, fun s k oldA newA d lt cur => ?_, fun s q old vis => ?_,
+    Relation.preserves_reflTransGen_iff.mpr stable trace invInit⟩
+  · obtain ⟨hc, hd⟩ := projected s
     exact ⟨hc, Authorized.State.decisions_subset_steps hc, hd, Cell.epoch_le_of_steps hd⟩
   · exact Authorized.State.stale_through_steps .refl k cur lt d
   · exact Hydra.Fencing.Update.delayed q (atName s) rank (initial.destination s) (final.destination s)
-      (perScope s).2 old vis
+      (projected s).2 old vis
 
 /-- Progress under database failover and fair service: a verified failover
 transfer preserves the real-time completion history and fences the replaced

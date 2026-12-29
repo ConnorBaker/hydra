@@ -180,6 +180,42 @@ private def zero (store : ResourceStore) (seed : Bool) : IO Unit := do
   let .grant (.recorded (.granted 0)) ← submit store first
     | throw (IO.userError "lost historical grant")
 
+-- A successful comparison replaces the dispatch, not the predecessor's
+-- charge. Even a missing explicit zero must roll the whole comparison back.
+private def rollbackSQLite (sqlite db : System.FilePath) (store : ResourceStore) : IO Unit := do
+  let run := fun sql => IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString, sql] }
+  let key : Key := ⟨9, 0⟩
+  let old ← offer key 1 11 none "old" #[⟨"cpu-b", 1⟩]
+  let next ← offer key 2 12 (some 0) "new" #[⟨"cpu-a", 1⟩, ⟨"gpu", 0⟩]
+  let ledger := store.authority
+  ledger.reserve key
+  let .grant (.recorded (.granted 0)) ← submit store old
+    | throw (IO.userError "missing predecessor")
+  for fault in [
+      "BEFORE INSERT ON hydra_resource_reserved_charges WHEN NEW.units = 0 BEGIN SELECT RAISE(IGNORE);",
+      "BEFORE INSERT ON hydra_resource_reserved_charges WHEN NEW.units > 0 BEGIN SELECT RAISE(IGNORE);",
+      "AFTER INSERT ON hydra_resource_reserved_charges BEGIN
+        UPDATE hydra_resource_reserved_charges SET units = 0 WHERE rowid = NEW.rowid;",
+      "BEFORE INSERT ON hydra_resource_reserved_grants BEGIN SELECT RAISE(IGNORE);",
+      "BEFORE UPDATE OF winning_operation ON hydra_resource_reserved_requests BEGIN SELECT RAISE(IGNORE);"] do
+    discard <| run s!"CREATE TRIGGER interrupt {fault} END;"
+    let .error cause ← (submit store next).toBaseIO
+      | throw (IO.userError s!"acknowledged interrupted comparison: {fault}")
+    expect (cause.toString.contains "CHECK constraint failed") s!"unexpected grant failure: {cause}"
+    discard <| run "DROP TRIGGER interrupt;"
+    expect ((← ledger.lookupGrantReceipt key next.operation next.request).isNone &&
+      (← ledger.dispatch key) == some (old.handle 0).dispatch && (← ledger.held) == #[(key, 0)] &&
+      (← amount store "cpu-b") == 1 && (← amount store "cpu-a") == 0) "partial comparison after rollback"
+  let .grant (.recorded (.granted 1)) ← submit store next
+    | throw (IO.userError "could not retry interrupted comparison")
+  expect ((← amount store "cpu-b") == 1 && (← amount store "cpu-a") == 1 &&
+    (← ledger.release key 0) && (← ledger.release key 1)) "retry lost a charge or failed to settle"
+  let .grant (.recorded (.granted 1)) ← submit store next
+    | throw (IO.userError "lost settled comparison")
+  expect (← ledger.held).isEmpty "settled replay reacquired capacity"
+
 private def rollback (execute : Hydra.Sql.Postgres.Transaction) (store : ResourceStore) : IO Unit := do
   let call ← offer ⟨9, 0⟩ 1 11 none "interrupted" #[⟨"cpu-a", 1⟩, ⟨"cpu-b", 1⟩]
   store.authority.reserve call.key
@@ -230,6 +266,7 @@ def main : List String → IO Unit
     let directory : System.FilePath := directory
     let db := directory / "race.sqlite"
     let openPool := ResourceReservedSQLite.openStore sqlite db
+    rollbackSQLite sqlite db (← openPool "fleet" limits)
     race openPool (inventory sqlite db)
     zero (← openPool "fleet" limits) true
     large (ResourceReservedSQLite.openStore sqlite (directory / "large.sqlite"))

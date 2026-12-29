@@ -15,8 +15,8 @@ let
   holdResolution = pkgs.writeShellScript "hold-resolution-reply" ''
     set -eu
     result=$("${postgresql}/bin/psql" "$@")
-    if [[ "$result" == committed ]]; then
-      printf '%s\n' "$result" > /run/resolution.committed
+    if [[ "$result" == $'committed\nhydra-journal-committed' ]]; then
+      printf '%s\n' committed > /run/resolution.committed
       IFS= read -r _ < /run/resolution.gate
     fi
     printf '%s\n' "$result"
@@ -149,10 +149,13 @@ in
         controller.succeed(shlex.join([
             "${pkgs.systemd}/bin/systemd-run", f"--unit={seal_unit}", "--property=Type=exec",
             "--property=RuntimeMaxSec=70s", "--property=RemainAfterExit=yes",
-            f"--property=StandardOutput=append:{seal_reply}", f"--setenv=PGAPPNAME={seal_application}",
+            f"--property=StandardOutput=append:{seal_reply}",
             *history_command("primary", "report-journal", "seal", seal_ready, seal_gate),
         ]), timeout=timeout)
         controller.wait_until_succeeds(f"test -s {seal_ready}", timeout=timeout)
+        seal_writer = (f"application_name = '{seal_application}' AND datname = '${databaseName}' "
+                       "AND usename = '${databaseName}' AND backend_type = 'client backend'")
+        assert admin(primary, f"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {seal_writer})") == "t"
 
         admin(replica, "SELECT pg_wal_replay_pause()")
         wait_for_query(replica, "SELECT pg_get_wal_replay_pause_state() = 'paused'")
@@ -167,7 +170,7 @@ in
             controller.succeed(f"printf 'seal\n' > {seal_gate}", timeout=seal_deadline)
             wait_for_query(primary, (
                 "SELECT EXISTS (SELECT FROM pg_stat_activity "
-                f"WHERE application_name = '{seal_application}' AND query LIKE 'COMMIT%' "
+                f"WHERE {seal_writer} AND query LIKE 'COMMIT%' "
                 "AND wait_event_type = 'IPC' AND wait_event = 'SyncRep')"
             ), deadline=seal_deadline)
             controller.succeed(f"systemctl is-active --quiet {seal_unit} && test ! -s {seal_reply}",

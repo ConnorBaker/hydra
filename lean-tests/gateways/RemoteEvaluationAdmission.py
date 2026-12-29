@@ -461,7 +461,9 @@ if b"INSERT INTO hydra_realization_intents" in sql and not lost.exists():
     sys.exit("lost registration reply")
 if b"INSERT INTO hydra_realization_intents" in sql:
     with Path({str(work / "receipts")!r}).open("ab") as receipts:
-        receipts.write(answer.stdout)
+        end = b"hydra-batch-finished\\n"
+        assert answer.stdout.endswith(b"\\n" + end), answer.stdout
+        receipts.write(answer.stdout.removesuffix(end))
 if append and (lost.parent / "drop-cursor").exists() and not after.exists():
     after.touch()
     sys.exit("lost cursor reply")

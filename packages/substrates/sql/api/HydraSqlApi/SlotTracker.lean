@@ -44,17 +44,17 @@ public def withSlot {α β : Type} (pool : TrackedSlots α) (k : α → IO β) :
   if pool.slots.isEmpty then
     throw (IO.userError s!"{pool.label} pool is empty")
   let idx ← pool.tracker.atomically do
-    let st ← get
-    if st.active.size < pool.slots.size then
-      throw (IO.userError s!"{pool.label} slot tracker size mismatch")
-    let idle? := (List.range pool.slots.size).find? fun i => st.active.getD i 0 == 0
-    let (idx, nextOverflow) := match idle? with
-      | some i => (i, st.nextOverflow)
-      | none => (st.nextOverflow % pool.slots.size, st.nextOverflow + 1)
-    set ({ active := st.active.set! idx (st.active.getD idx 0 + 1), nextOverflow } : SlotStateCounts)
+    let some idx ← modifyGet fun st =>
+      if st.active.size < pool.slots.size then (none, st) else
+      let idle := (st.active.findIdx? (· == 0)).filter (· < pool.slots.size)
+      let (idx, nextOverflow) := match idle with
+        | some i => (i, st.nextOverflow)
+        | none => (st.nextOverflow % pool.slots.size, st.nextOverflow + 1)
+      (some idx, { active := st.active.modify idx (· + 1), nextOverflow })
+      | throw (IO.userError s!"{pool.label} slot tracker size mismatch")
     return idx
   let release := pool.tracker.atomically (modify fun st =>
-    { st with active := st.active.set! idx (st.active.getD idx 0 - 1) })
+    { st with active := st.active.modify idx (· - 1) })
   let slot ← if h : idx < pool.slots.size then
     pure pool.slots[idx]
   else
@@ -98,6 +98,19 @@ public def SlotState.acquire {α : Type} (label : String) (close : α → IO Uni
   let conn ← openConn
   set { (← get) with conn := some conn }
   return conn
+
+/-- Serialize acquisition and use. Acquisition owns pre-body failure policy
+(e.g. a reconnect before `BEGIN`); after entry, only cleanup may run on
+failure. In particular `act` is never retried. -/
+@[inline] public def SlotState.run (state : Std.Mutex (SlotState α))
+    (acquire : Std.AtomicT (SlotState α) IO α)
+    (cleanup : α → Std.AtomicT (SlotState α) IO Unit)
+    (act : α → Std.AtomicT (SlotState α) IO β) : IO β :=
+  state.atomically do
+    let conn ← acquire
+    try act conn catch err =>
+      cleanup conn
+      throw err
 
 /-- Drop the cached connection if `isValid` no longer holds. -/
 public def SlotState.cleanup {α : Type} (close : α → IO Unit)

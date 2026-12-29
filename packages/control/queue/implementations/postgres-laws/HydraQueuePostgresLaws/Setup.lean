@@ -25,21 +25,15 @@ private theorem pins {p : PlannedPins} {s l m : DbIdentity × Nat} {u v : World}
     u = v ∧ (∀ i ∈ p.srcIdentity, i = s.1) ∧ (∀ o ∈ p.srcOid, o = s.2) ∧
             (∀ i ∈ p.ledIdentity, i = l.1) ∧ (∀ o ∈ p.ledOid, o = l.2) ∧
             (∀ i ∈ p.manIdentity, i = m.1) ∧ (∀ o ∈ p.manOid, o = m.2) := by
-  simp only [verifyPlannedIdentities, unitBind]
-  refine Iff.trans ?_ (show (∃ w, (u = w ∧ (∀ i ∈ p.srcIdentity, i = s.1) ∧ (∀ o ∈ p.srcOid, o = s.2)) ∧
-      ∃ z, (w = z ∧ (∀ i ∈ p.ledIdentity, i = l.1) ∧ (∀ o ∈ p.ledOid, o = l.2)) ∧
-      z = v ∧ (∀ i ∈ p.manIdentity, i = m.1) ∧ (∀ o ∈ p.manOid, o = m.2)) ↔ _ from by
-        constructor
-        · rintro ⟨_, ⟨rfl, _, _⟩, _, ⟨rfl, _, _⟩, rfl, _, _⟩; grind
-        · rintro ⟨rfl, h1, h2, h3, h4, h5, h6⟩
-          exact ⟨_, ⟨rfl, h1, h2⟩, _, ⟨rfl, h3, h4⟩, rfl, h5, h6⟩)
-  refine exists_congr fun w => and_congr ?_ (exists_congr fun z => and_congr ?_ ?_)
-  · cases p.srcIdentity <;> cases p.srcOid <;> simp [EIO.pure_eq]
-    all_goals split_ifs <;> simp [EIO.throw_eq, EIO.pure_eq, EIO.bind_throw_eq] <;> grind
-  · cases p.ledIdentity <;> cases p.ledOid <;> simp [EIO.pure_eq]
-    all_goals split_ifs <;> simp [EIO.throw_eq, EIO.pure_eq, EIO.bind_throw_eq] <;> grind
-  · cases p.manIdentity <;> cases p.manOid <;> simp [EIO.pure_eq]
-    all_goals split_ifs <;> simp [EIO.throw_eq, EIO.pure_eq, EIO.bind_throw_eq] <;> grind
+  dsimp -zeta only [verifyPlannedIdentities]
+  extract_lets checkOne
+  have one (role : String) (id : Option DbIdentity) (oid : Option Nat) (db : DbIdentity × Nat) (a b : World) :
+      checkOne role id oid db a = .ok () b ↔
+        a = b ∧ (∀ i ∈ id, i = db.1) ∧ (∀ n ∈ oid, n = db.2) := by
+    cases id <;> cases oid <;> simp [checkOne, EIO.pure_eq]
+    all_goals split_ifs <;> simp_all only [EIO.throw_eq, EIO.bind_throw_eq, EIO.pure_eq,
+      EST.Out.ok.injEq, reduceCtorEq, and_true, true_and, and_false]
+  simp [unitBind, one, and_assoc]; tauto
 
 /-- The common inspection and continuation check. A local row must reproduce the entire
 managed plan; without a row we need an OID, even for a legacy plan. -/
@@ -184,6 +178,33 @@ private def Generated {k : InstallKind} (pf : PreflightedInstall ε Issue k) (u 
           wireHistory := some (Sql.encodeBlob wire), scope := some (Sql.encodeBlob scope),
           workerActivationBarrier := if pf.grouped && pf.workerBarrier then some true else none }
 
+-- Isolate the generated pins and the three ordered writes. The successful
+-- continuation is immaterial to both inversion and failure propagation.
+private theorem freshApply {k : InstallKind} (hooks : SetupHooks ε Issue Term) (psql : System.FilePath)
+    (w : TripleWrite) (pf : PreflightedInstall ε Issue k)
+    (fresh : pf.continuing = false) (absent : pf.savedReceipt? = none) :
+    ∃ (plan : IO PlannedPins) (finish : PlannedPins → IO Json),
+      applyInstall hooks psql w pf = (plan >>= fun p => do
+        precommitIntent w.managedTx.toWrite k.label pf.raw p
+        precommitIntent w.sourceTx.toWrite k.label pf.raw p
+        precommitIntent w.ledgerTx.toWrite k.label pf.raw p
+        pure p >>= finish) ∧ (∀ u p x, plan u = .ok p x ↔ Generated pf u p x) := by
+  generalize h : applyInstall hooks psql w pf = run
+  simp -zeta only [applyInstall, absent, fresh, Bool.false_eq_true, ↓reduceIte] at h
+  extract_lets -underBinder cfg finish at h
+  clear_value finish
+  subst run
+  cases k <;> dsimp only <;> simp only [← bind_assoc]
+  all_goals
+    refine ⟨_, finish, rfl, ?_⟩
+    intro u p x; simp only [EIO.bind_ok_iff, EIO.pure_ok_iff, Generated]
+  · constructor
+    · rintro ⟨a, b, first, d, i, dest, wire, j, readWire, scope, _, readScope, rfl, rfl⟩
+      exact ⟨a, b, first, d, i, wire, j, scope, dest, readWire, readScope, rfl⟩
+    · rintro ⟨a, b, first, d, i, wire, j, scope, dest, readWire, readScope, rfl⟩
+      exact ⟨a, b, first, d, i, dest, wire, j, readWire, scope, _, readScope, rfl, rfl⟩
+  · exact exists_congr fun _ => exists_congr fun _ => and_congr_right fun _ => and_congr eq_comm eq_comm
+
 /-- Actual ordered call prefix including the failed IO call. The final error alone
 cannot distinguish source failure from ledger failure. -/
 private def FailedPrefix {k : InstallKind} (w : TripleWrite) (pf : PreflightedInstall ε Issue k)
@@ -201,24 +222,13 @@ public def ApplyInterrupted (hooks : SetupHooks ε Issue Term) (psql : System.Fi
 
 public theorem applyInterrupted (hooks : SetupHooks ε Issue Term) (psql : System.FilePath) (k : InstallKind) :
     ApplyInterrupted hooks psql k := by
-  rintro w pf u p atLedger e failure ⟨fresh, absent, x, y, ⟨a, b, first, gen⟩, managed, failed⟩
-  simp only [applyInstall, absent, fresh, Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ first]
-  cases k
-  case' setup =>
-    obtain ⟨d, i, wire, j, scope, dest, readWire, readScope, rfl⟩ := gen
-    dsimp only
-    erw [EIO.bind_of_ok _ dest, EIO.bind_of_ok _ readWire, EIO.bind_of_ok _ readScope, pure_bind]
-  case' attachGroup =>
-    obtain ⟨rfl, rfl⟩ := gen
-    dsimp only
-    erw [pure_bind]
-  all_goals
-    rw [EIO.bind_of_ok _ managed]
-    split at failed
-    · obtain ⟨_, source, ledger⟩ := failed
-      rw [EIO.bind_of_ok _ source, EIO.bind_of_error _ ledger]
-    · rw [EIO.bind_of_error _ failed]
+  rintro w pf u p atLedger e failure ⟨fresh, absent, x, y, made, managed, failed⟩
+  obtain ⟨_, _, action, plan⟩ := freshApply hooks psql w pf fresh absent
+  rw [action, EIO.bind_of_ok _ ((plan u p x).mpr made), EIO.bind_of_ok _ managed]
+  split at failed
+  · obtain ⟨_, source, ledger⟩ := failed
+    rw [EIO.bind_of_ok _ source, EIO.bind_of_error _ ledger]
+  · rw [EIO.bind_of_error _ failed]
 
 /-- The same plan at the same apply input cannot describe both error sites, even
 when the independent durable prefixes are identical (lost source commit reply
@@ -230,14 +240,8 @@ public def DistinctInterruptions (ε Issue : Type) (k : InstallKind) : Prop :=
 public theorem distinctInterruptions (ε Issue : Type) (k : InstallKind) : DistinctInterruptions ε Issue k := by
   rintro w pf u p e x e' y ⟨_, _, a, b, gen, committed, srcErr⟩ ⟨_, _, a', b', gen', committed', srcOk⟩
   have same : a = a' := by
-    obtain ⟨_, _, read, made⟩ := gen
-    obtain ⟨_, _, read', made'⟩ := gen'
-    rw [read] at read'; cases read'
-    cases k
-    · obtain ⟨_, _, _, _, _, hd, hw, hs, _⟩ := made
-      obtain ⟨_, _, _, _, _, hd', hw', hs', _⟩ := made'
-      rw [hd] at hd'; cases hd'; rw [hw] at hw'; cases hw'; rw [hs] at hs'; cases hs'; rfl
-    · exact made.2.trans made'.2.symm
+    clear * - gen gen'
+    cases k <;> simp only [Generated] at gen gen' <;> grind only [EST.Out.ok.injEq]
   cases same; rw [committed] at committed'; cases committed'
   simp only [Bool.false_eq_true, ↓reduceIte] at srcErr srcOk
   obtain ⟨_, done, _⟩ := srcOk
@@ -259,22 +263,18 @@ public def Precommitted (hooks : SetupHooks ε Issue Term) (psql : System.FilePa
 public theorem precommitted (hooks : SetupHooks ε Issue Term) (psql : System.FilePath) (kind : InstallKind) :
     Precommitted hooks psql kind := by
   intro w pf u v receipt fresh absent done
-  simp only [applyInstall, absent, fresh, Bool.false_eq_true, ↓reduceIte] at done
-  obtain ⟨a, b, first, next⟩ := EIO.bind_ok done
+  obtain ⟨_, _, action, plan⟩ := freshApply hooks psql w pf fresh absent
+  rw [action] at done
+  obtain ⟨p, x, generated, rest⟩ := EIO.bind_ok done
+  obtain ⟨y, managed, rest⟩ := unitBind.mp rest
+  obtain ⟨z, source, rest⟩ := unitBind.mp rest
+  obtain ⟨t, ledger, _⟩ := unitBind.mp rest
+  have made := (plan u p x).mp generated
+  refine ⟨p, x, y, z, t, made, managed, source, ledger, ?_⟩
+  obtain ⟨_, _, _, fields⟩ := made
   cases kind
-  case' setup =>
-    obtain ⟨_, _, dest, r⟩ := EIO.bind_ok next
-    obtain ⟨_, _, wire, r⟩ := EIO.bind_ok r
-    obtain ⟨_, _, scope, step⟩ := EIO.bind_ok r
-  case' attachGroup => have step := next
-  all_goals
-    rw [pure_bind] at step
-    obtain ⟨x, h, r⟩ := unitBind.mp step
-    obtain ⟨y, h', r⟩ := unitBind.mp r
-    obtain ⟨z, h'', _⟩ := unitBind.mp r
-    refine ⟨_, _, _, _, _, ⟨a, b, first, ?_⟩, h, h', h'', rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨_, _, _, _, _, dest, wire, scope, rfl⟩
+  · obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := fields; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [fields.1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The read-only preparation of a fresh attachment cannot bypass the barrier check. -/
 public def AttachChecked (hooks : SetupHooks ε Issue Term) (psql : System.FilePath) (c : Config Issue)
@@ -316,11 +316,7 @@ public theorem pooledPreflight (hooks : SetupHooks ε Issue Term) (psql : System
   have bindIf {α β : Type} (p : Prop) [Decidable p] (a b : IO α) (f : α → IO β) :
       ((if p then a else b) >>= f) = if p then a >>= f else b >>= f := by split <;> rfl
   simp only [run, preflightDb, Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind, bindIf]
-  have bindCongr {α β : Type} {x : IO α} {f g : α → IO β} (h : ∀ a, f a = g a) :
-      (x >>= f) = (x >>= g) := by rw [funext h]
-  have ifCongr {α : Type} {p : Prop} [Decidable p] {a b x y : IO α} (h : a = x) (k : b = y) :
-      (if p then a else b) = (if p then x else y) := by rw [h, k]
-  repeat' first | (apply bindCongr; intro) | apply ifCongr
+  repeat' first | (apply bind_congr; intro) | apply if_congr Iff.rfl
   all_goals rename_i hasPool; cases hasPool <;> simp only [bind_assoc, pure_bind, bindIf] <;> rfl
 
 /-- With the same cluster and name, replacing an empty source by a different OID is

@@ -17,40 +17,23 @@ namespace Hydra.Sql.SQLiteFfi.Pool
 
 private abbrev Key := String × Bool × Bool × Bool × UInt32
 
-private def defaultReaderCount : Nat := 4
+initialize cache : KeyedResourcePool Key (TrackedSlots PersistentClient) ←
+  KeyedResourcePool.new (·.closeAll)
 
-private abbrev PoolEntry := Hydra.Sql.TrackedSlots PersistentClient
+private def openEntry (config : Config) : IO (TrackedSlots PersistentClient) :=
+  let (label, count) := if config.readOnly then ("SQLite reader", 4) else ("SQLite writer", 1)
+  TrackedSlots.init label count (fun i => PersistentClient.open config (eager := i == 0)) (·.close)
 
-initialize cache : Hydra.Sql.KeyedResourcePool Key PoolEntry ←
-  Hydra.Sql.KeyedResourcePool.new (·.closeAll)
-
-private def openEntry (path : System.FilePath) (create readOnly : Bool)
-    (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool) : IO PoolEntry := do
-  let config : Config := { path, create, readOnly, busyMs, foreignKeys, requireDeleteMode }
-  let count := if readOnly then defaultReaderCount else 1
-  let label := if readOnly then "SQLite reader" else "SQLite writer"
-  Hydra.Sql.TrackedSlots.init label count
-    (fun i => if i == 0 then PersistentClient.open config else PersistentClient.openLazy { config with create := false })
-    (·.close)
-
-private def getOrOpenEntry (path : System.FilePath) (create : Bool := false)
-    (readOnly : Bool := false) (busyMs : UInt32 := 5000)
-    (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO PoolEntry := do
-  let key : Key := (path.toString, foreignKeys, readOnly, requireDeleteMode, busyMs)
-  cache.getOrOpen key (openEntry path create readOnly busyMs foreignKeys requireDeleteMode)
-
-private def withPooled {α : Type} (database : System.FilePath)
-    (create readOnly : Bool) (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool)
-    (k : PersistentClient → IO α) : IO α := do
-  let path ← resolveConfigPath database
+/-- In-memory databases belong to one invocation. For files the create
+permission is per invocation, not part of the cached connection identity. -/
+private def withPooled (config : Config) (k : PersistentClient → IO α) : IO α := do
+  let path ← resolveConfigPath config.path
+  let config := { config with path }
   if isInMemory path then
-    let client ← PersistentClient.open { path, create, readOnly, busyMs, foreignKeys, requireDeleteMode }
-    try
-      k client
-    finally
-      try client.close catch _ => pure ()
+    withHandle (PersistentClient.open config) (fun c => try c.close catch _ => pure ()) k
   else
-    let entry ← getOrOpenEntry path create readOnly busyMs foreignKeys requireDeleteMode
+    let key := (path.toString, config.foreignKeys, config.readOnly, config.requireDeleteMode, config.busyMs)
+    let entry ← cache.getOrOpen key (openEntry config)
     entry.withSlot k
 
 /-- Execute a SQL batch through the cached persistent `libsqlite3` client.
@@ -59,18 +42,8 @@ optional `DELETE` journal mode checks, and clears temp objects between batches. 
 public def pooledQueryLines (database : System.FilePath) (sql : String)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
-  withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
+  withPooled ⟨database, create, readOnly, busyMs, foreignKeys, requireDeleteMode⟩ fun client =>
     client.queryLines sql (allowCreate := create && !readOnly)
-
-/-- Execute a SQL batch with `errorPrefix` context on failure, matching `queryStrict`. -/
-public def pooledQueryStrict (database : System.FilePath) (sql errorPrefix : String)
-    (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
-    (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String := do
-  try
-    pooledQueryLines database sql (create := create) (readOnly := readOnly)
-      (busyMs := busyMs) (foreignKeys := foreignKeys) (requireDeleteMode := requireDeleteMode)
-  catch err =>
-    throw (IO.userError s!"{errorPrefix}\n{err}")
 
 /-- Execute a single parameterized SQL query through the cached persistent `libsqlite3` client.
 Preserves `synchronous = EXTRA`, `foreign_keys`, `busy_timeout`, and
@@ -79,7 +52,7 @@ public def pooledQueryLinesParams (database : System.FilePath) (sql : String)
     (params : Array Param)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
-  withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
+  withPooled ⟨database, create, readOnly, busyMs, foreignKeys, requireDeleteMode⟩ fun client =>
     client.queryLinesParams sql params (allowCreate := create && !readOnly)
 
 /-- Execute an interactive transaction exposing null-preserving prepared queries
@@ -88,9 +61,8 @@ public def pooledWithTransactionCells {α : Type} (database : System.FilePath)
     (run : (String → Array Param → IO (Array (Array (Option String)))) → (String → IO Unit) → IO α)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO α :=
-  withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
-    client.withTransaction (readOnly := readOnly) fun c =>
-      run (fun sql params => c.queryCellsParams sql params) (fun sql => c.exec sql)
+  withPooled ⟨database, create, readOnly, busyMs, foreignKeys, requireDeleteMode⟩ fun client =>
+    client.withTransaction (readOnly := readOnly) fun c => run c.queryCellsParams c.exec
 
 /-- Execute a single parameterized SQL statement across `rows` through the cached
 persistent `libsqlite3` client under one lock acquisition, optionally bracketed by
@@ -99,7 +71,7 @@ public def pooledExecBatchParams (database : System.FilePath)
     (beginSql stmtSql : String) (rows : Array (Array Param)) (commitSql : String)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
-  withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
+  withPooled ⟨database, create, readOnly, busyMs, foreignKeys, requireDeleteMode⟩ fun client =>
     client.execBatchParams beginSql stmtSql rows commitSql (allowCreate := create && !readOnly)
 
 /-- Close and evict all cached persistent clients. -/

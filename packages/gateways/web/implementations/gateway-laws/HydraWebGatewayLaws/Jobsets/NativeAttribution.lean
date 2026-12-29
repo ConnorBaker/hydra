@@ -274,7 +274,7 @@ local notation "Table" => Ingestion.ReportTable Nat String (Array String) Iets.J
 local notation "Citation" => AcceptedReport Nat String (Array String)
 
 private def interpret (event : Event) := (event.1.name, event.1.result)
-private def select (run : DurableReceipt) (c : Citation) := run.selectedOutputs c.name (c.job.outputs.map Prod.fst)
+private def select (run : DurableReceipt) (c : Citation) := selectedOutputs (byJob run.binding.selections) c.name (c.job.outputs.map Prod.fst)
 private def evidence (c : Citation) (_ : String) := WorkEvidence.encode c.job.drvPath c.job.outputs
 
 /-- One configured output of a positive report, with the complete output
@@ -292,6 +292,7 @@ private theorem offered {table next : Table} {row : Row} {item : Intent} {citati
   | none => contradiction
   | some c =>
     obtain ⟨_, selected, rfl⟩ := List.mem_map.mp member
+    rw [select, selectedOutputs_eq] at selected
     obtain ⟨rule, valid, rfl⟩ := Array.mem_map.mp (Array.mem_toList_iff.mp selected)
     obtain ⟨mem, agrees⟩ := Array.mem_filter.mp valid
     simp only [Bool.and_eq_true, beq_iff_eq, Array.contains_iff_mem, Array.mem_map] at agrees
@@ -342,12 +343,36 @@ private theorem notified {receipts : List (Intent × Completion.Key)} {item : In
 /-- The successful materializer step specialized to the ordinary Iets
 gateway. An independent check must supply the reader for this producer. -/
 public def Applied (run : DurableReceipt) (prior : Checkpoint) (reader : Reader) (limit : Nat)
-    (reg : Register) (callback : Note) (progress : Progress) (a b : World) : Prop :=
+    (reg : Register) (callback : Note) (progress : Progress) (a b : World)
+    (mode : Core.RegistrationMode := .sequential) : Prop :=
   prior.cursor.attempt = run.attempt ∧ prior.cursor.source = run.binding.producer.reportSource ∧
   prior.cursor.outcome = none ∧
-  Core.step .sequential reader interpret observeJob reg prior limit (select run) evidence callback a = .ok (.ok progress) b
+  Core.step mode reader interpret observeJob reg prior limit (select run) evidence callback a = .ok (.ok progress) b
 
 variable {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Progress} {a b : World}
+
+private theorem attributed {item : Intent} {key : Completion.Key}
+    {polled : Remote.Progress ByteArray Event EvaluationOutcome} {stop table} (att : prior.cursor.attempt = r.attempt)
+    (src : prior.cursor.source = r.binding.producer.reportSource) (active : prior.cursor.outcome = none)
+    (poll : Remote.poll reader prior.cursor limit a = .ok (.ok polled) stop)
+    (fold : polled.reports.toList.foldlM (Runtime.appendRow interpret observeJob prior.cursor.attempt (select r) evidence)
+      (prior.table, []) = some (table, progress.registrations.toList.map Prod.fst))
+    (saved : progress.state.table = table ∨ ∃ o, progress.state.table = table.finish o)
+    (issued : (item, key) ∈ progress.registrations) :
+    (∃ page, reader.readPage r.attempt prior.cursor.next limit a = .ok (.page page) stop ∧
+      page.attempt = r.attempt ∧ page.source = r.binding.producer.reportSource ∧
+      ∃ row ∈ page.reports, Positive r row item ∧
+        progress.state.table.source = prior.table.source ∧
+        progress.state.table.reports[row.report.1.name]? = some row.report.1.result) := by
+  obtain ⟨_, page, read, accepted, same, _⟩ := Remote.Poll.observed active poll
+  rw [att] at read fold; rw [same] at fold
+  have got := Array.mem_toList_iff.mpr issued
+  obtain ⟨source, _, entries⟩ := from_rows fold
+  obtain old | ⟨row, found, positive, retained⟩ := entries item (List.mem_map.mpr ⟨_, got, rfl⟩); · contradiction
+  exact ⟨page, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
+    row, Array.mem_toList_iff.mp found, positive,
+    by rcases saved with h | ⟨_, h⟩ <;> rw [h] <;> exact source,
+    by rcases saved with h | ⟨_, h⟩ <;> rw [h] <;> exact retained⟩
 
 /-- Each returned pair came from an actual page of the supplied reader,
 a selected positive job, a registration reply and a returning callback. -/
@@ -362,14 +387,26 @@ public theorem Applied.positive {item : Intent} {key : Completion.Key}
     (∃ i j k, registry.ensure item i = .ok (.registered key) j ∧ note item key j = .ok () k) := by
   obtain ⟨att, src, active, step⟩ := applied
   obtain ⟨_, stop, _, poll, fold, rounds, _, saved⟩ := Runtime.step_returns _ _ _ _ _ _ _ _ _ _ step
-  obtain ⟨_, page, read, accepted, same, _⟩ := Remote.Poll.observed active poll
-  rw [att] at read fold; rw [same] at fold
-  have got := Array.mem_toList_iff.mpr issued
-  obtain ⟨source, _, entries⟩ := from_rows fold
-  obtain old | ⟨row, found, positive, retained⟩ := entries item (List.mem_map.mpr ⟨_, got, rfl⟩); · contradiction
-  exact ⟨⟨page, stop, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
-    row, Array.mem_toList_iff.mp found, positive,
-    by rw [saved]; split <;> exact source, by rw [saved]; split <;> exact retained⟩, notified rounds got⟩
+  obtain ⟨page, got⟩ := attributed att src active poll fold
+    (by rw [saved]; split; exact .inl rfl; exact .inr ⟨_, rfl⟩) issued
+  exact ⟨⟨page, stop, got⟩, notified rounds (Array.mem_toList_iff.mpr issued)⟩
+
+/-- Gateway batch mode: a selected first positive belongs to the exact page
+read before the batch. All returned keys and callbacks belong to the same
+ordered exchange. This does not assume a sequence of individual commits. -/
+public theorem batch_positive {item : Intent} {key : Completion.Key}
+    (applied : Applied r prior reader limit registry note progress a b .batch)
+    (issued : (item, key) ∈ progress.registrations) :
+    ∃ stop, Runtime.BatchRounds registry note stop progress.registrations.toList b ∧
+    (∃ page, reader.readPage r.attempt prior.cursor.next limit a = .ok (.page page) stop ∧
+      page.attempt = r.attempt ∧ page.source = r.binding.producer.reportSource ∧
+      ∃ row ∈ page.reports, Positive r row item ∧
+        progress.state.table.source = prior.table.source ∧
+        progress.state.table.reports[row.report.1.name]? = some row.report.1.result) := by
+  obtain ⟨att, src, active, step⟩ := applied
+  obtain ⟨_, stop, _, poll, fold, rounds, _, saved⟩ := Runtime.step_batch_returns _ _ _ _ _ _ _ _ _ _ step
+  exact ⟨stop, rounds, attributed att src active poll fold
+    (by rw [saved]; split; exact .inl rfl; exact .inr ⟨_, rfl⟩) issued⟩
 
 /-- An equal report body at the same ordinal cannot justify a returned
 registration from a page carrying a different attributed operation. -/

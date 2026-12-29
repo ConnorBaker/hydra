@@ -48,18 +48,11 @@ private def parseEntry (row : String) : IO State := do
   let #[request, generation, operation, claimant, expected, descriptor, receipt] := fields
     | throw (IO.userError "invalid row from SQLite grant proposal journal")
   let expected : Option String ← IO.ofExcept (fromJson? expected)
-  let expected ← expected.mapM fun digits =>
-    IO.ofExcept (Sql.parseNat "invalid expected assignment from SQLite grant proposal journal" digits)
+  let expected ← expected.mapM (Sql.parseNatIO "invalid expected assignment from SQLite grant proposal journal")
   let descriptor : String ← IO.ofExcept (fromJson? descriptor)
   let receipt : Option String ← IO.ofExcept (fromJson? receipt)
-  buildState
-    (key := ⟨← Hydra.Config.decodeJsonUInt64 request, ← Hydra.Config.decodeJsonUInt64 generation⟩)
-    (operation := ← Hydra.Config.decodeJsonUInt64 operation)
-    (claimant := ← Hydra.Config.decodeJsonUInt64 claimant)
-    (expected := expected)
-    (descriptor := descriptor)
-    (receipt := receipt)
-    (parseReceipt := decodeReceipt "invalid receipt from SQLite grant proposal journal")
+  decodeEntry Hydra.Config.decodeJsonUInt64 request generation operation claimant expected descriptor receipt
+    (Sql.parseNatIO "invalid receipt from SQLite grant proposal journal")
 
 /-- Open a named caller scope in a SQLite file. Use the same file and scope
 after restart, and associate the scope with the same authority. The scope

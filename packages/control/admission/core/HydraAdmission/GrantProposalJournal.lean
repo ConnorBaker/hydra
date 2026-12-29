@@ -39,101 +39,67 @@ public inductive Settlement where
 public abbrev Model (OperationId Claimant Descriptor : Type) :=
   Keyed.State (Key × OperationId) (GrantRecovery.Request Claimant Descriptor) GrantRecovery.Receipt
 
-/-- Translate a `TwoStageLedger.Keyed.WriteResult` from `record` into a `Preparation`. -/
-@[expose] public def Preparation.ofWriteResult :
-    Keyed.WriteResult → Option GrantRecovery.Receipt → Preparation
-  | .recorded, _ => .pending
-  | .replayed, none => .pending
-  | .replayed, some receipt => .settled receipt
-  | .conflict, _ => .conflict
-  | .unknown, _ => .conflict
+section
+variable {OperationId Claimant Descriptor : Type}
+local notation "Call" => GrantProposal.Call OperationId Claimant Descriptor
+local notation "State" => GrantProposal.State OperationId Claimant Descriptor
 
-/-- Translate a `TwoStageLedger.Keyed.WriteResult` from `acknowledge` into a `Settlement`. -/
-@[expose] public def Settlement.ofWriteResult : Keyed.WriteResult → Settlement
-  | .recorded | .replayed => .settled
-  | .unknown => .unknown
-  | .conflict => .conflict
+variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
 
-/-- Pure `prepare` transition via `TwoStageLedger.Keyed.State.record`. -/
-@[expose] public def Model.prepare {OperationId Claimant Descriptor : Type}
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (state : Model OperationId Claimant Descriptor)
-    (call : GrantProposal.Call OperationId Claimant Descriptor) :
+/-- The disposition of an exact stored call, shared by preparation and
+recovery. Absence is a read result but never a successful preparation. -/
+@[expose, inline] public def Preparation.observe (call : Call) : State → Option Preparation
+  | .unprepared => none
+  | .pending stored => some (if stored = call then .pending else .conflict)
+  | .settled stored receipt => some (if stored = call then .settled receipt else .conflict)
+
+/-- Only replay of a matching binding needs the historical receipt. -/
+@[expose] public def Model.prepare (state : Model OperationId Claimant Descriptor) (call : Call) :
     Preparation × Model OperationId Claimant Descriptor :=
   let key := (call.key, call.operation)
-  let (res, next) := state.record key call.request
-  let existingReceipt := (state key).bind Keyed.Entry.receipt
-  (Preparation.ofWriteResult res existingReceipt, next)
+  let (outcome, next) := state.record key call.request
+  let answer : Preparation := match outcome with
+    | .recorded => .pending
+    | .replayed => ((state key).bind Keyed.Entry.receipt).elim .pending .settled
+    | .conflict | .unknown => .conflict
+  (answer, next)
 
 /-- Pure `settle` transition via `TwoStageLedger.Keyed.State.acknowledge`. -/
-@[expose] public def Model.settle {OperationId Claimant Descriptor : Type}
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (state : Model OperationId Claimant Descriptor)
-    (call : GrantProposal.Call OperationId Claimant Descriptor)
-    (result : ReservedGrant.Result) :
-    Settlement × Model OperationId Claimant Descriptor :=
+@[expose] public def Model.settle (state : Model OperationId Claimant Descriptor) (call : Call)
+    (result : ReservedGrant.Result) : Settlement × Model OperationId Claimant Descriptor :=
   match result with
   | .grant (.recorded receipt) =>
     let (res, next) := state.acknowledge (call.key, call.operation) call.request receipt
-    (Settlement.ofWriteResult res, next)
+    let answer : Settlement := match res with
+      | .recorded | .replayed => .settled
+      | .unknown => .unknown
+      | .conflict => .conflict
+    (answer, next)
   | _ => (.notRecorded, state)
+
+/-- A settlement readback must match the full call and receipt. -/
+@[expose] public def classifySettled (call : Call) (receipt : GrantRecovery.Receipt) : State → Settlement
+  | .unprepared => .unknown
+  | .pending _ => .conflict
+  | .settled stored prior => if stored = call ∧ prior = receipt then .settled else .conflict
+
+end
 
 /-- Canonical SQL text representation of a recorded grant receipt shared by SQLite and PostgreSQL. -/
 @[expose] public def encodeReceipt : GrantRecovery.Receipt → String
   | .granted assignment => toString assignment
   | .rejected => "rejected"
 
-/-- Decode a canonical SQL receipt string written by `encodeReceipt`
-(`"rejected"` or a canonical decimal assignment ID). -/
-public def decodeReceipt (invalidMessage : String) (encoded : String) : IO GrantRecovery.Receipt := do
-  if encoded == "rejected" then return .rejected
-  match encoded.toNat? with
-  | some assignment =>
-    if toString assignment == encoded then return .granted assignment
-    else throw (IO.userError invalidMessage)
-  | none => throw (IO.userError invalidMessage)
-
-/-- Classify a stored row read back after `INSERT ... ON CONFLICT DO NOTHING`. -/
-@[expose] public def classifyPrepared {OperationId Claimant Descriptor : Type}
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (call : GrantProposal.Call OperationId Claimant Descriptor) :
-    GrantProposal.State OperationId Claimant Descriptor → IO Preparation
-  | .pending stored => return if stored = call then .pending else .conflict
-  | .settled stored receipt => return if stored = call then .settled receipt else .conflict
-  | .unprepared => throw (IO.userError "prepared call missing from grant proposal journal")
-
-/-- Classify a stored row read back after a SQLite/PostgreSQL `UPDATE` in `settle`. -/
-@[expose] public def classifySettled {OperationId Claimant Descriptor : Type}
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (call : GrantProposal.Call OperationId Claimant Descriptor)
-    (receipt : GrantRecovery.Receipt) :
-    GrantProposal.State OperationId Claimant Descriptor → Settlement
-  | .unprepared => .unknown
-  | .pending _ => .conflict
-  | .settled stored prior =>
-    if stored = call ∧ prior = receipt then .settled else .conflict
-
-/-- Decode a newline-delimited pending-proposal query reply using `parseEntry`. -/
-public def parsePendingRows {OperationId Claimant Descriptor : Type}
-    (answer : String) (parseEntry : String → IO (GrantProposal.State OperationId Claimant Descriptor))
-    (unexpected : String := "settled call returned by pending-proposal query") :
-    IO (Array (GrantProposal.Call OperationId Claimant Descriptor)) := do
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let .pending call ← parseEntry row | throw (IO.userError unexpected)
-    return call
-
-/-- Assemble a `GrantProposal.State` from decoded SQL fields and an optional receipt string. -/
-public def buildState {OperationId Claimant Descriptor : Type}
-    (key : Key) (operation : OperationId) (claimant : Claimant)
-    (expected : Option Nat) (descriptor : Descriptor)
-    (receipt : Option String) (parseReceipt : String → IO GrantRecovery.Receipt) :
-    IO (GrantProposal.State OperationId Claimant Descriptor) := do
-  let call : GrantProposal.Call OperationId Claimant Descriptor :=
-    ⟨key, operation, ⟨claimant, expected, descriptor⟩⟩
-  match receipt with
-  | none => return .pending call
-  | some encoded => return .settled call (← parseReceipt encoded)
+/-- Decode the four identifiers in order before interpreting the optional
+receipt. Adapters supply their identifier codec and canonical natural parser. -/
+public def decodeEntry {Field : Type} (decode : Field → IO UInt64) (request generation operation claimant : Field)
+    (expected : Option Nat) (descriptor : String) (receipt : Option String) (assignment : String → IO Nat) :
+    IO (GrantProposal.State UInt64 UInt64 String) := do
+  let call : GrantProposal.Call UInt64 UInt64 String :=
+    ⟨⟨← decode request, ← decode generation⟩, ← decode operation, ⟨← decode claimant, expected, descriptor⟩⟩
+  let some encoded := receipt | return .pending call
+  if encoded == "rejected" then return .settled call .rejected
+  return .settled call (.granted (← assignment encoded))
 
 /-- A caller journal for exact grant recovery. The scope and operation
 identities are supplied by the caller. Write errors can leave the local
@@ -173,30 +139,33 @@ public structure SqlBackend (OperationId Claimant Descriptor : Type) where
   parseEntry : String → IO (GrantProposal.State OperationId Claimant Descriptor)
   /-- Error message thrown when `pendingSql` returns a settled row. -/
   unexpectedPendingMessage : String := "settled call returned by pending-proposal query"
-  /-- Whether an empty `prepareSql` reply maps to `.unprepared` (triggering
-  `classifyPrepared`'s missing-row error) or is passed to `parseEntry`. -/
+  /-- Treat an empty prepare as a missing row or pass it to the backend decoder. -/
   emptyPrepareIsUnprepared : Bool := true
 
-/-- Build a `Journal` from backend-specific SQL callbacks, sharing `prepare`
-classification, empty-or-parse `lookup`, `pending` row decoding, and `settle`
-`.notRecorded` short-circuiting and receipt encoding. -/
+/-- Keep pending rows in transport order and stop decoding at the first
+bad row, without materializing a second collection of serialized entries. -/
 public def fromSqlBackend {OperationId Claimant Descriptor : Type}
     [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (backend : SqlBackend OperationId Claimant Descriptor) :
-    Journal OperationId Claimant Descriptor where
+    (backend : SqlBackend OperationId Claimant Descriptor) : Journal OperationId Claimant Descriptor where
   prepare call := do
     let answer ← backend.prepareSql call
-    let state ← if backend.emptyPrepareIsUnprepared && answer.isEmpty
-      then pure .unprepared
+    let state ← if backend.emptyPrepareIsUnprepared && answer.isEmpty then pure .unprepared
       else backend.parseEntry answer
-    classifyPrepared call state
+    let some result := Preparation.observe call state
+      | throw (IO.userError "prepared call missing from grant proposal journal")
+    return result
   lookup key operation := do
     let answer ← backend.lookupSql key operation
     if answer.isEmpty then return .unprepared
     backend.parseEntry answer
   pending := do
     let answer ← backend.pendingSql
-    parsePendingRows answer backend.parseEntry backend.unexpectedPendingMessage
+    if answer.isEmpty then return #[]
+    let mut calls := #[]
+    for row in answer.split '\n' do
+      let .pending call ← backend.parseEntry row.copy | throw (IO.userError backend.unexpectedPendingMessage)
+      calls := calls.push call
+    return calls
   settle call result := do
     let .grant (.recorded receipt) := result | return .notRecorded
     backend.settleSql call receipt (encodeReceipt receipt)

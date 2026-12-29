@@ -74,9 +74,9 @@ public def Session.accept (s : Session r) (f : Fragment) : Option (Session r) :=
   if s.valid f then
     let c := f.chunk
     let first := s.header.getD ⟨c.header.source, c.header.size, c.terminal⟩
-    -- Grow with received data. A peer can advertise a large total and then disappear.
-    let buffer := if s.header.isNone then ByteArray.emptyWithCapacity c.bytes.size ++ s.bytes else s.bytes
-    some ⟨some first, buffer ++ c.bytes, s.observedSeal <|> c.terminal⟩
+    -- Adopt the first payload directly; never reserve the advertised total.
+    let bytes := if s.bytes.size == 0 then c.bytes else s.bytes ++ c.bytes
+    some ⟨some first, bytes, s.observedSeal <|> c.terminal⟩
   else none
 
 /-- Produce a singleton page only at the original advertised length. -/

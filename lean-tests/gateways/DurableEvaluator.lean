@@ -1,3 +1,4 @@
+import HydraWeb.Jobsets.Remote.Journal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationApi.Prelaunch
@@ -79,11 +80,53 @@ private def checkPrelaunch (sqlite database : System.FilePath) : IO Unit := do
           .refused s!"{provider} did not start. The journal reports “{message}”" do
         throw (IO.userError "the web observation attributed a cause to an unlaunched producer")
 
+-- Account for the same ordered reports across the 32-row replay cut. A
+-- logical parent may differ from the physical producer on takeover.
+private def checkPages (sqlite database : System.FilePath) : IO Unit := do
+  let reports := (Array.range 65).map fun i =>
+    let name := if i == 0 then ["job.1"] else ["job", toString i]
+    (⟨name, #["out", "dev"], i⟩ : Row)
+  let picks : Array Hydra.Jobset.Selection := reports.flatMap fun row => #[⟨row.name, "dev"⟩, ⟨row.name, "out"⟩]
+  let site ← openDurable #[{ jobset with selections := picks }] (← SQLiteJobsetRunRegistry.openRegistry sqlite database)
+    fun _ => return {profile := "typed", journalSource := "input".toUTF8, authority := some "first",
+                     operation := some (← IO.getRandomBytes 32)}
+  let .accepted run false ← site.register scope "many" false | throw (IO.userError "registration failed")
+  let source := run.binding.producer.reportSource
+  let evaluator : DurableEvaluator Row Row Unit (Array String) ByteArray := {
+    source, interpret := fun r => (r.name, .ok r), observeJob := Row.targets, outputs := Row.targets
+    reader := ⟨fun attempt start limit => pure <| .page ⟨attempt, source, start,
+      (reports.extract start (start + limit)).mapIdx (fun i row => ⟨start + i, row⟩),
+      some ⟨reports.size, .succeeded⟩⟩⟩
+    evidence := fun r output => s!"{r.job.receipt}/{output}".toUTF8
+    start := throw (IO.userError "restarted sealed producer") }
+  let session := DurableEvaluator.session run evaluator
+  let work ← SQLiteRealizationRegistration.openRegistration sqlite database 1 130
+  let calls ← IO.mkRef (#[] : Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key))
+  let .ok marker ← session.coordinate work 32 { maxIdlePolls := 0, wait := pure () }
+      (fun intent key => calls.modify (·.push (intent, key))) | throw (IO.userError "page consumption")
+  let retained ← work.observe
+  unless retained.size == 130 && (← calls.get) == retained do throw (IO.userError "callback order")
+  for (intent, key) in retained, pick in picks, i in [:retained.size] do
+    unless intent.origin.name == pick.name && intent.origin.selection == pick.output &&
+        intent.ordinal == i / 2 && key.request.toNat == i + 1 do throw (IO.userError "misattributed row")
+  let replay := checkReportAccounting none session marker
+  let .accounted ← replay retained.reverse | throw (IO.userError "reordered inventory")
+  let other := DurableEvaluator.sessionAt run {run.attempt with number := 1} evaluator
+  let .accounted ← checkReportAccounting (some ⟨"replacement", 2, 1⟩) other marker retained
+    | throw (IO.userError "successor lost logical origin")
+  let .pending .. ← checkReportAccounting none other marker retained | throw (IO.userError "wrong attempt")
+  let some (intent, key) := retained[64]? | throw (IO.userError "missing cross-page row")
+  for wrong in [{intent with ordinal := 0}, {intent with evidence := ByteArray.empty}] do
+    let .pending .. ← replay (retained.setIfInBounds 64 (wrong, key)) | throw (IO.userError "accepted conflict")
+    let first := (retained.setIfInBounds 0 (wrong, key)).lookupByKey (·.1.origin) retained.size
+    unless registrationAt first none intent == some (wrong, key) do throw (IO.userError "skipped first conflict")
+
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected sqlite executable and fixture database")
   let sqlite : System.FilePath := ⟨sqlite⟩
   let database : System.FilePath := ⟨database⟩
   checkPrelaunch sqlite ⟨database.toString ++ ".prelaunch"⟩
+  checkPages sqlite ⟨database.toString ++ ".pages"⟩
   let originalSource := "typed worker's bound input".toUTF8
   let registrations ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let durable ← openDurable #[jobset] registrations fun _ => do

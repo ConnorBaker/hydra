@@ -84,6 +84,11 @@ private def recovery (psql : System.FilePath) (seed : Bool) : IO Unit := do
 
 def main : List String → IO Unit
   | ["seed", psql] => do
+    -- Exit psql successfully after the payload and before the commit.
+    -- A reply alone cannot discharge a caller's pending obligation.
+    let .error e ← (Hydra.Sql.Postgres.transactionOn { cmd := psql } "SELECT 'settled';\n\\q\n" false).toBaseIO
+      | throw (IO.userError "accepted unconfirmed PostgreSQL settlement")
+    unless e.toString == "missing PostgreSQL commit confirmation" do throw e
     races psql
     recovery psql true
   | ["recover", psql] => do

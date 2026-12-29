@@ -105,36 +105,46 @@ private theorem established (s : History) {c : Call} {r : Reply} {k d}
     change History.read (History.resolve s k d).2 k = _; rw [History.read_resolve]
     cases h : s.read k <;> simp [h, step, History.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
 
-variable {s : History} {order calls : List (Invocation Call Reply)}
+local notation "Visit" => Invocation Call Reply
 
-private theorem read_after {k d start finish result} (ok : Agrees step s order) (recorded : (k, d) ∈ s.decisions)
-    (read : ⟨start, .read k, some (finish, result)⟩ ∈ order) : result = .observed (.terminal d) := by
-  induction order generalizing s with
-  | nil => contradiction
-  | cons _ _ ih =>
-    rcases List.mem_cons.mp read with rfl | later
-    · exact (ok.1 (finish, result) rfl).symm.trans (congrArg Reply.observed recorded)
-    · exact ih ok.2 (preserves _ _ recorded) later
+variable {s : History} {calls : List Visit}
 
-private theorem ordered_reads (ok : Agrees step s order) (precedence : order.Pairwise fun i j => ∀ r ∈ j.reply, i.start ≤ r.1)
-    (valid : ∀ i ∈ order, ∀ r ∈ i.reply, i.start ≤ r.1) : Retains order := by
-  induction order generalizing s with
-  | nil => intro _ h; contradiction
-  | cons _ _ ih =>
-    obtain ⟨before, later⟩ := List.pairwise_cons.mp precedence
-    intro j member time reply answered k d seen start finish result lt read
-    rcases List.mem_cons.mp read with rfl | after <;> rcases List.mem_cons.mp member with rfl | remains
-    · exact absurd (valid _ member _ answered) (Nat.not_le_of_lt lt)
-    · exact absurd (before j remains _ answered) (Nat.not_le_of_lt lt)
-    · exact read_after ok.2 (established s seen (ok.1 _ answered)) after
-    · exact ih ok.2 later (fun x hx => valid x (List.mem_cons_of_mem _ hx)) j remains time reply answered k d seen start finish result lt after
+/-- Locate the call in the *same* order as the exposing reply. Even an
+unanswered call in this order starts from an already decided history. -/
+private theorem at_call {order : List Visit} {target i : Visit} {key outcome time reply}
+    (schedule : Schedule calls order) (ok : Agrees step s order)
+    (member : i ∈ calls) (answered : i.reply = some (time, reply)) (exposed : Exposes i.call reply key outcome)
+    (later : time < target.start) (included : target ∈ order) :
+    ∃ pre post, order = pre ++ target :: post ∧
+      let before := pre.foldl (fun st j => (step st j.call).2) s
+      before.read key = .terminal outcome ∧ ∀ r ∈ target.reply, (step before target.call).1 = r.2 := by
+  obtain ⟨pre, post, rfl⟩ := List.append_of_mem included
+  have earlier : i ∈ pre := by
+    refine (List.mem_append.mp (schedule.occurrences.2.2 i member (by simp [answered]))).resolve_right fun rest => ?_
+    apply Nat.not_le_of_lt later
+    rcases List.mem_cons.mp rest with rfl | tail
+    · exact schedule.2.1 _ member _ answered
+    · exact (List.pairwise_cons.mp (List.pairwise_append.mp schedule.2.2.2).2.1).1 i tail _ answered
+  refine ⟨pre, post, rfl, ?_⟩
+  have known : (key, outcome) ∈ s.decisions ∨ i ∈ pre := .inr earlier
+  clear earlier schedule included
+  induction pre generalizing s with
+  | nil => exact ⟨known.resolve_right List.not_mem_nil, ok.1⟩
+  | cons j _ ih =>
+    apply ih ok.2
+    rcases known with recorded | inPre
+    · exact .inl (preserves _ _ recorded)
+    rcases List.mem_cons.mp inPre with rfl | rest
+    · exact .inl (established _ exposed (ok.1 (time, reply) answered))
+    · exact .inr rest
 
 /-- One legal order suffices, including when the only evidence of a
 successful resolution is a read by a different caller. -/
 public theorem retains_of_explains {log : List Call} (explained : InvocationHistory.Explains step s calls log) : Retains calls :=
-  let ⟨_, schedule, agrees, _⟩ := explained; let ⟨subset, _, kept⟩ := schedule.occurrences
-  fun i m t r a k d seen st fn res lt rd => ordered_reads agrees schedule.2.2.2
-    (fun j hj => schedule.2.1 j (subset hj)) i (kept i m (by simp [a])) t r a k d seen st fn res lt (kept _ rd rfl)
+  let ⟨_, schedule, agrees, _⟩ := explained
+  fun _ member _ _ answered _ _ seen _ finish result later read =>
+    let ⟨_, _, _, recorded, correct⟩ := at_call schedule agrees member answered seen later (schedule.occurrences.2.2 _ read rfl)
+    (correct (finish, result) rfl).symm.trans (congrArg Reply.observed recorded)
 
 /-- A provider that linearizes the full completion interface across its
 covered failures preserves exposed decisions throughout that coverage. -/
@@ -330,54 +340,6 @@ even when the resolver never received an acknowledgement. -/
 @[expose] public def Exposed (calls : List Visit) (key : Key) (outcome : Outcome) (time : Nat) : Prop :=
   ∃ i ∈ calls, ∃ answer, i.reply = some (time, answer) ∧ Exposes i.call answer key outcome
 
-private abbrev execute (s : History) (i : Visit) := (step s i.call).2
-
-private theorem position {s : History Outcome} {order : List Visit} {target : Visit} (ok : Agrees step s order)
-    (precedence : order.Pairwise fun i j => ∀ r ∈ j.reply, i.start ≤ r.1)
-    (valid : ∀ i ∈ order, ∀ r ∈ i.reply, i.start ≤ r.1)
-    (known : (key, outcome) ∈ s.decisions ∨ Exposed order key outcome time)
-    (later : time < target.start) (member : target ∈ order) :
-    ∃ pre post, order = pre ++ target :: post ∧ (pre.foldl execute s).read key = .terminal outcome ∧
-      ∀ r ∈ target.reply, (step (pre.foldl execute s) target.call).1 = r.2 := by
-  induction order generalizing s with
-  | nil => contradiction
-  | cons i rest ih =>
-    obtain ⟨first, tail⟩ := ok; obtain ⟨before, pairwise⟩ := List.pairwise_cons.mp precedence
-    rcases List.mem_cons.mp member with rfl | after
-    · refine ⟨[], rest, rfl, known.elim id fun ⟨j, hj, _, answered, _⟩ => absurd (by
-        rcases List.mem_cons.mp hj with rfl | r; exact valid _ (by simp) _ answered; exact before j r _ answered)
-        (Nat.not_le_of_lt later), first⟩
-    · have next : (key, outcome) ∈ (execute s i).decisions ∨ Exposed rest key outcome time := by
-        rcases known with recorded | ⟨j, hj, reply, answered, exposed⟩
-        · exact .inl (preserves _ _ recorded)
-        rcases List.mem_cons.mp hj with rfl | remains
-        · exact .inl (established s exposed (first (time, reply) answered))
-        · exact .inr ⟨j, remains, reply, answered, exposed⟩
-      obtain ⟨pre, post, order, recorded, answer⟩ := ih tail pairwise (fun j hj => valid j (List.mem_cons_of_mem _ hj)) next after
-      exact ⟨i :: pre, post, congrArg (i :: ·) order, recorded, answer⟩
-
-private theorem at_call {calls order : List Visit} {target : Visit} (schedule : Schedule calls order)
-    (ok : Agrees step initialState order) (seen : Exposed calls key outcome time)
-    (later : time < target.start) (member : target ∈ order) :
-    ∃ pre post, order = pre ++ target :: post ∧ (pre.foldl execute initialState).read key = .terminal outcome ∧
-      ∀ r ∈ target.reply, (step (pre.foldl execute initialState) target.call).1 = r.2 :=
-  let ⟨subset, _, kept⟩ := schedule.occurrences; let ⟨i, present, value, replied, exposure⟩ := seen
-  position ok schedule.2.2.2 (fun j hj => schedule.2.1 j (subset hj))
-    (.inr ⟨i, kept i present (by simp [replied]), value, replied, exposure⟩) later member
-
-private theorem after_exposure (provider : Linearizable step initialState covered runs) (possible : run ∈ runs)
-    (applies : run.faults ∈ covered) (seen : Exposed run.calls key outcome time)
-    {start finish : Nat} {answer : Reply} {command : Call} (later : time < start)
-    (member : ⟨start, command, some (finish, answer)⟩ ∈ run.calls) :
-    ∃ pre post : List Visit,
-      let order := pre ++ ⟨start, command, some (finish, answer)⟩ :: post
-      Schedule run.calls order ∧ Agrees step initialState order ∧
-      (pre.foldl execute initialState).read key = .terminal outcome ∧
-      (step (pre.foldl execute initialState) command).1 = answer :=
-  let ⟨_, _, schedule, ok, _⟩ := provider run possible applies
-  let ⟨pre, post, eq, recorded, correct⟩ := at_call schedule ok seen later (schedule.occurrences.2.2 _ member rfl)
-  ⟨pre, post, eq ▸ schedule, eq ▸ ok, recorded, correct (finish, answer) rfl⟩
-
 /-- An answered lookup strictly after exposure returns that decision.
 At its position in one legal serialization, both projected endpoint networks admit
 a run returning this same answer, with or without an advisory wake-up. -/
@@ -392,9 +354,11 @@ public theorem recovered_read (provider : Linearizable step initialState covered
       ∀ wake : Bool, ∃ final : Configuration,
         endpointLts.MTr (initial atRead wake key) (readLabels wake key (.terminal outcome)) final ∧
         final.store .caller .answer = .observation (.terminal outcome) ∧ ∀ role, final.net role = .nil :=
-  let ⟨pre, post, order, ok, recorded, returned⟩ := after_exposure provider possible applies seen later lookup
-  ⟨returned.symm.trans (congrArg Reply.observed recorded), pre, post, order, ok, fun wake =>
-    recorded ▸ readTrace (pre.foldl execute initialState) key wake⟩
+  let ⟨_, _, schedule, ok, _⟩ := provider run possible applies
+  let ⟨_, member, _, answered, exposed⟩ := seen
+  let ⟨pre, post, eq, recorded, correct⟩ := at_call schedule ok member answered exposed later (schedule.occurrences.2.2 _ lookup rfl)
+  ⟨(correct (finish, answer) rfl).symm.trans (congrArg Reply.observed recorded), pre, post, eq ▸ schedule, eq ▸ ok,
+    fun wake => recorded ▸ readTrace (pre.foldl (fun st j => (step st j.call).2) initialState) key wake⟩
 
 /-- Observations for one waiter watching one generation. Start positions
 identify its reads, even when another caller also polls that generation. -/

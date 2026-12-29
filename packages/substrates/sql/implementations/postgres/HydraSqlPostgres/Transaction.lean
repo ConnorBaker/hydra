@@ -17,10 +17,6 @@ namespace Hydra.Sql.Postgres
 requests a read-only transaction. -/
 public abbrev Transaction := Hydra.Sql.Transaction
 
-/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
-public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
-  Hydra.Sql.beginTransactionSql readOnly repeatableRead
-
 /-- Standard non-interactive batch flags for `psql` subprocess invocations. -/
 public def batchArgs : Array String :=
   #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
@@ -55,41 +51,23 @@ private def commitMarker : String := "hydra-journal-committed"
 private def batch (client : IO.Process.SpawnArgs) (statement : String) (readOnly : Bool)
     (repeatableReadOnReadOnly : Bool := false) (confirmCommit : Bool := false) :
     IO.Process.SpawnArgs × String :=
-  let level := if readOnly && repeatableReadOnReadOnly then "REPEATABLE READ" else "READ COMMITTED"
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  let beginSql := beginTransactionSql readOnly (readOnly && repeatableReadOnReadOnly) (lines := true)
   let sentinel := if confirmCommit then s!"SELECT '{commitMarker}';\n" else ""
-  let input := s!"SET client_min_messages = warning;
-BEGIN ISOLATION LEVEL {level} {access};
-SET LOCAL search_path = pg_catalog, pg_temp;
-SET LOCAL synchronous_commit = on;
-{statement};
-COMMIT;
-{sentinel}"
+  let input := s!"{beginSql}\n{statement};\nCOMMIT;\n{sentinel}"
   ({ client with args := client.args ++ batchArgs ++ #["--file", "-"] }, input)
 
-private def runConfirmed (args : IO.Process.SpawnArgs) (input : String) : IO String := do
+/-- Send trusted SQL on stdin and require confirmation after `COMMIT` even at
+`READ COMMITTED`. Reserve the final marker line for this purpose. Raising the
+isolation level affects only reads, never the write transaction. -/
+public def transactionWithIsolation (client : IO.Process.SpawnArgs) (repeatableReadOnReadOnly : Bool) :
+    Transaction := fun statement readOnly => do
+  let (args, input) := batch client statement readOnly repeatableReadOnReadOnly (confirmCommit := true)
   let out ← Sql.runConfiguredInput args input (rejectStderr := true)
-  if out == commitMarker then
-    return ""
-  else if out.endsWith s!"\n{commitMarker}" then
-    return (out.dropEnd (commitMarker.length + 1)).trimAscii.toString
-  else
-    throw (IO.userError "missing PostgreSQL commit confirmation")
+  confirmedOutput commitMarker "missing PostgreSQL commit confirmation" out
 
-/-- Execute trusted adapter SQL with the configured client, passing the
-transaction on standard input so evidence need not fit one process argument. -/
-public def transactionOn (client : IO.Process.SpawnArgs) : Transaction := fun statement readOnly => do
-  let (args, input) := batch client statement readOnly false (confirmCommit := false)
-  Sql.runConfiguredInput args input (rejectStderr := true)
-
-/-- Execute trusted adapter SQL with the configured client, running read-only
-calls at `REPEATABLE READ READ ONLY` so multi-statement reads observe one
-consistent snapshot without read-tear, and confirming a post-`COMMIT` sentinel
-row on the subprocess path so premature EOF fails closed. -/
-public def transactionOnRepeatableRead (client : IO.Process.SpawnArgs) : Transaction :=
-  fun statement readOnly => do
-    let (args, input) := batch client statement readOnly true (confirmCommit := true)
-    runConfirmed args input
+/-- Read and write at the standard `READ COMMITTED` isolation level. -/
+@[expose] public def transactionOn (client : IO.Process.SpawnArgs) : Transaction :=
+  transactionWithIsolation client false
 
 /-- Read trusted SQL through one direct psql process. The absolute monotonic
 deadline covers connection, statement and pipe waits. Never use cancellation

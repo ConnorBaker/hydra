@@ -67,13 +67,21 @@ SQLite and PostgreSQL both classify resolution under serialization (PostgreSQL r
 * *Caller-side grant proposal journals.* `SQLiteGrantProposalJournal.openJournal` and `PostgresGrantProposalJournal.openWith` bind claimant, expectation, and descriptor per generation and operation within a caller scope (16 KiB UTF-8 limits on scope/descriptor in PostgreSQL; `READ COMMITTED` on one protected writer) so restarted callers recover pending calls or settled receipts without duplicating operations.
 :::
 
+:::theorem "proposal-retirement-order" (parent := "sql-backend") (uses := "reserved-grant-proposal") (lean := "Hydra.ProposalRetirement.submit_retired, Hydra.ProposalRetirement.changed_retirement_conflicts, Hydra.ProposalRetirement.grant_then_retire")
+In the transition model, submitting an exactly retired operation preserves the state; changing its request conflicts. If a fresh admissible call wins the assignment first, subsequent retirement of that call observes the comparison without releasing the hold.
+:::
+
+:::definition "sql-receipt-confirmation" (parent := "sql-backend") (uses := "sql-completion-adapters, proposal-retirement-order") (lean := "Hydra.Sql.commitOnSuccess, Hydra.Sql.PostgresFfi.Connection.commit, Hydra.Sql.confirmedOutput, Hydra.Completion.ReservedSQLite.Retirement.openStore")
+A result row need not survive commit. With exclusive, transaction-preserving callbacks, the libpq transaction runner requires the `COMMIT` tag: a caught statement error can leave a transaction that answers `ROLLBACK`. The ordinary and repeatable psql transaction runners and SQLite line, strict and large fallback batches require a final confirmation line, reserved by the adapter after trimming. Missing confirmation leaves the effect uncertain. Recover by the exact operation, not by guessing whether the write committed.
+:::
+
 ## Routing writes through promotion
 
 :::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "fenced-route-refinement, protected-authority-promotion-history") (lean := "Hydra.Completion.PromotionRoute.State.history_preserves, Hydra.Completion.PromotionRoute.coordinator_retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.sqlite_linearization")
 Promotion route ledgers preserve journal watermarks, prior receipts, and nondecreasing epochs across reservations and installations:
 
 * Reserving an exact request withdraws the scope’s route until installation, while exact retries recover the pending reservation or first published receipt without mutation.
-* Even when the route service itself changes writers and closes an old epoch, a coordinator retrying a pending operation or lost installation reply recovers the first published receipt at the later authorized snapshot, and re-reading an unchanged active view triggers release while preserving historical receipts.
+* If the protected prefix includes the matching installation, the old epoch is fenced and a later authorized read observes the retained history, a retry recovers the first published receipt. A pending reservation alone does not imply installation: the coordinator may still wait or refuse.
 * Equal writer and epoch can mask different watermarks, receipt histories, or pending reservations (established by ablation counterexamples); dropping the pending pointer alone exposes the old writer across interrupted installations.
 * For one retained SQLite file (`PromotionRoute.SQLite.openStore`), every finite history of decoded transactions linearizes to the sequential ledger’s replies and final snapshot across all scopes, provided clients share one locking domain, use faithful SQL effects and codecs, and have physical writer fencing and durable storage.
 :::
@@ -105,10 +113,10 @@ In recoverable completion, joining the latest operation recovers its assignment,
 
 ### Prepared placement retirement & named capacities
 
-:::definition "postgres-named-capacity-ledger" (parent := "sql-backend") (uses := "sql-completion-adapters, scoped-capacity-composition, atomic-reservation-and-grant, scheduler-progress") (lean := "Hydra.Completion.ReservedSQLite.Retirement.openStore, Hydra.Completion.ResourceReservedSQLite.openStore, Hydra.Completion.ResourceReservedPostgres.openWith")
+:::definition "postgres-named-capacity-ledger" (parent := "sql-backend") (uses := "sql-completion-adapters, scoped-capacity-composition, atomic-reservation-and-grant, scheduler-progress") (lean := "Hydra.Completion.ReservedSQLite.Retirement.openStore, Hydra.Completion.ResourceReservedSQLite.openStore, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Completion.ResourceReservedPostgres.openWith")
 Reservation authorities extend unit-slot completion with per-operation retirement and multi-resource named capacity vectors:
 
-* *Prepared placement retirement & named capacities.* `ReservedSQLite.Retirement.openStore` serializes retirement and comparison per key, while `ResourceReservedSQLite.openStore` and `ResourceReservedPostgres.openWith` bind pool identities and ordered resource limits atomically across holds until exact assignment release.
+* *Prepared placement retirement & named capacities.* `ReservedSQLite.Retirement.openStore` serializes retirement and comparison per key, while `ResourceReservedSQLite.openStore` and `ResourceReservedPostgres.openWith` bind pool identities and ordered resource limits atomically across holds until exact assignment release. SQLite checks the fresh comparison, winner and hold when granted, and the exact named charges (including explicit zero). This assumes an intact schema, protected writers and no collateral changes.
 * *Read-only projections.* `HeldPage` reads physically held grants under ledger lineage and limits, while `Decision.read_consistent` returns winning grants and receipts in one statement. Neither read conveys permission to launch, release, or publish.
 :::
 

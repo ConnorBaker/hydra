@@ -322,7 +322,7 @@ structure EvaluationGrant where
   authority : String
   operation : UInt64
   assignment : Nat
-  deriving BEq
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq
 
 /-- The gateway receives just the registration and observation operations. -/
 structure Gateway where
@@ -445,10 +445,9 @@ def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray 
     return (authority, operation, ← store.lookupGrantReceipt key operation request)
   IO.ofExcept (EvaluationEnrollment.selectGrant reads.toList)
 
-/-- Verify a physical citation against an independently recovered producer.
-The selection still belongs to the registered logical attempt. -/
-def citedReportAt (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
-    (attempt : Evaluator.Journal.Attempt) (source : ByteArray) (intent : SelectedIntent) :
+private def checkCitation (logical : Evaluator.Journal.Attempt) (authority : String)
+    (operation : UInt64) (assignment : Nat) (attempt : Evaluator.Journal.Attempt)
+    (binding : Thunk String) (chosen : Selection → Bool) (intent : SelectedIntent) :
     Except String (String × Array (String × Option String)) := do
   let doc ← parse intent.evidence
   let (name, output, rAuth, rInv, rAtt, rBind, rOp, rAssign, rOrd, outputs, derivation) ←
@@ -468,22 +467,43 @@ def citedReportAt (run : DurableReceipt) (authority : String) (operation : UInt6
             Hydra.Config.field rObj "ordinal" <*>
             Hydra.Config.field rObj "outputs" <*>
             Hydra.Config.field rObj "derivation"
-  unless intent.origin.attempt == run.attempt && attempt.invocation == run.attempt.invocation &&
+  unless intent.origin.attempt == logical && attempt.invocation == logical.invocation &&
       authority == rAuth &&
-      rInv == toString run.attempt.invocation &&
+      rInv == toString logical.invocation &&
       rAtt == toString attempt.number &&
-      rBind == Sql.encodeBlob source &&
+      rBind == binding.get &&
       rOp == toString operation && rAssign == toString assignment &&
       rOrd == toString intent.ordinal && name == intent.origin.name &&
-      output == intent.origin.selection && run.binding.selections.contains ⟨name, output⟩ do
+      output == intent.origin.selection && chosen ⟨name, output⟩ do
     throw "scheduled realization does not cite this trigger's evaluation grant and selection"
   unless outputs.any (·.1 == output) do throw "the scheduled report lacks the selected output"
   return (derivation, outputs)
+
+/-- Verify a physical citation against an independently recovered producer.
+The selection still belongs to the registered logical attempt. -/
+def citedReportAt (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
+    (attempt : Evaluator.Journal.Attempt) (source : ByteArray) (intent : SelectedIntent) :
+    Except String (String × Array (String × Option String)) :=
+  checkCitation run.attempt authority operation assignment attempt (Thunk.mk fun _ => Sql.encodeBlob source)
+    run.binding.selections.contains intent
 
 /-- Ordinary citations use the attempt and source in the original registration. -/
 def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
     (intent : SelectedIntent) : Except String (String × Array (String × Option String)) :=
   citedReportAt run authority operation assignment run.attempt run.binding.producer.reportSource intent
+
+/-- Share the exact source encoding and selected-set lookup across a page.
+The resulting verifier is extensionally the single-citation check for this receipt. -/
+def citations (run : DurableReceipt) (rows : Nat) :
+    {f : String → UInt64 → Nat → SelectedIntent → Except String (String × Array (String × Option String)) //
+      f = citedReport run} :=
+  let binding := Thunk.mk fun _ => Sql.encodeBlob run.binding.producer.reportSource
+  let picks := run.binding.selections.lookupByKey id rows
+  ⟨fun authority op n => checkCitation run.attempt authority op n run.attempt binding
+      (fun pair => (picks.get pair).isSome), by
+    have eq : (fun pair => (picks.get pair).isSome) = run.binding.selections.contains := by
+      funext pair; apply Bool.eq_iff_iff.mpr; simp [picks, Array.lookupByKey_eq]
+    rw [eq]; rfl⟩
 
 /-- Observe the registered prefix for one exact invocation and attempt, in
 registration order. The provider pins this history to the trigger registry
@@ -497,8 +517,9 @@ def selected (read : ReportReader)
     (authority : String) (operation : UInt64) (assignment : Nat) :
     IO (Array (SelectedIntent × Key)) := do
   let rows ← read run.attempt
+  let check := (citations run rows.size).val authority operation assignment
   rows.mapM fun (intent, key) => do
-    let (drv, outputs) ← IO.ofExcept (citedReport run authority operation assignment intent)
+    let (drv, outputs) ← IO.ofExcept (check intent)
     return ({ intent with evidence := encode drv outputs }, key)
 
 private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal UInt64 UInt64 String)

@@ -106,24 +106,25 @@ private structure ParsedLane where
   newRule : NamedEvaluationMaterialization.Rule
   oldPolicyBytes : ByteArray
   newPolicyBytes : ByteArray
-  oldCallerScope : String
-  newCallerScope : String
 
 @[expose] public def sortLimits (limits : Array ResourceReservation.Limit) :
     Array ResourceReservation.Limit :=
   limits.qsort (fun a b => a.name < b.name)
 
-/-- Look up the charge associated with `name` in an association list of `(oldName, charge)`. -/
-@[expose] public def lookupOldCharge : List (String × Option Nat) → String → Option Nat
-  | [], _ => none
-  | (k, v) :: rest, name => if k == name then v else lookupOldCharge rest name
+/-- Read the first old position for each new dimension, in target order. Index
+positions rather than copying name/value pairs; SQL and vectors interpret
+missing positions differently. -/
+@[inline, expose] public def mapChargeSources {α β : Type} (old new : Array α)
+    (name : α → String) (read : Option Nat → β) : Array β :=
+  let positions := old.positionsBy name new.size
+  new.map fun n => read ((positions.get (name n)).map Fin.val)
 
 /-- Pure charge-vector reindexing from `oldNames` order into `newNames` order,
 inserting `none` (`NULL::bigint`) for newly added dimensions while preserving
 every existing dimension's value verbatim. -/
 @[expose] public def reindexChargeVector (oldNames newNames : Array String)
     (charges : Array (Option Nat)) : Array (Option Nat) :=
-  newNames.map (lookupOldCharge (oldNames.toList.zip charges.toList))
+  mapChargeSources oldNames newNames id fun src => src.bind fun i => charges[i]?.join
 
 /-- Validate destination resource-limit expansion.
 When `allowNewResourceNames = false` (the default), preserves the exact refusal
@@ -135,36 +136,28 @@ with non-decreasing maxima. -/
     Except String (Array ResourceReservation.Limit × Array ResourceReservation.Limit) := do
   let oldL := sortLimits oldRaw
   let newL := sortLimits newRaw
-  if !allowNewResourceNames then
-    unless !oldL.isEmpty && oldL.size == newL.size &&
-        newL.allDistinctBy (·.name) &&
-        newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
-      throw "expanded realizationResourceLimits must preserve the exact resource names in canonical order"
-    for i in [:oldL.size] do
-      let some o := oldL[i]? | throw "missing old resource limit"
-      let some n := newL[i]? | throw "missing new resource limit"
-      unless o.name == n.name && o.maximum ≤ n.maximum do
-        throw s!"resource limit '{o.name}' cannot shrink or change name during group expansion"
-    return (oldL, newL)
-  else
-    unless !oldL.isEmpty && oldL.size ≤ newL.size &&
-        oldL.allDistinctBy (·.name) &&
-        newL.allDistinctBy (·.name) &&
-        newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
-      throw "expanded realizationResourceLimits must be distinct valid limits covering all existing resource names"
-    for o in oldL do
-      let some n := newL.find? (·.name == o.name)
-        | throw s!"resource limit '{o.name}' cannot be removed during group expansion"
-      unless o.maximum ≤ n.maximum do
-        throw s!"resource limit '{o.name}' cannot shrink during group expansion"
-    return (oldL, newL)
-
-private def limitsStrictlyIncreased (oldL newL : Array ResourceReservation.Limit) : Bool :=
-  oldL.size < newL.size ||
-    oldL.any fun o =>
-      match newL.find? (·.name == o.name) with
-      | some n => o.maximum < n.maximum
-      | none => false
+  let compatible := if allowNewResourceNames then
+    oldL.size ≤ newL.size && oldL.allDistinctBy (·.name)
+  else oldL.size == newL.size
+  unless !oldL.isEmpty && compatible && newL.allDistinctBy (·.name) &&
+      newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
+    throw (if allowNewResourceNames then
+      "expanded realizationResourceLimits must be distinct valid limits covering all existing resource names"
+    else "expanded realizationResourceLimits must preserve the exact resource names in canonical order")
+  -- Both arrays are sorted. Only the opt-in policy can skip a new name;
+  -- never skip an old one, so the first violation still names the same limit.
+  let mut i := 0
+  for n in newL do
+    let some o := oldL[i]? | break
+    let same := o.name == n.name
+    if allowNewResourceNames && !same then continue
+    unless same && o.maximum ≤ n.maximum do
+      throw (if allowNewResourceNames then s!"resource limit '{o.name}' cannot shrink during group expansion"
+        else s!"resource limit '{o.name}' cannot shrink or change name during group expansion")
+    i := i + 1
+  if let some o := oldL[i]? then
+    throw s!"resource limit '{o.name}' cannot be removed during group expansion"
+  return (oldL, newL)
 
 private def validateRuleExpansion (oldRule newRule : NamedEvaluationMaterialization.Rule)
     (newLimits : Array ResourceReservation.Limit) (limitsExpanded : Bool)
@@ -179,12 +172,14 @@ private def validateRuleExpansion (oldRule newRule : NamedEvaluationMaterializat
     throw "group expansion cannot change lane authority, profile, selection, originStore, or storeDir"
   discard <| NamedEvaluationMaterialization.PlacementSet.validate newRule
   validatePlacement newLimits newRule
-  let oldClaimants := oldRule.placements.map (·.claimant)
-  let newClaimants := newRule.placements.map (·.claimant)
-  unless oldClaimants.size < newClaimants.size || (oldClaimants.size == newClaimants.size && limitsExpanded) do
+  let old := oldRule.placements
+  let new := newRule.placements
+  unless old.size < new.size || (old.size == new.size && limitsExpanded) do
     throw "expanded rule must strictly add at least one new claimant or strictly increase a resource limit"
-  for p in oldRule.placements do
-    unless newRule.placements.any (fun q => toJson p == toJson q) do
+  -- Validation separates claimants. Still compare the entire encoded placement.
+  let byClaimant := new.lookupByKey (·.claimant) old.size
+  for p in old do
+    unless (byClaimant.get p.claimant).any (fun q => toJson p == toJson q) do
       throw s!"group expansion must preserve existing placement for claimant {p.claimant} unchanged"
 
 private def makeScope (pin : LedgerLineage) (pool : String) (limits : Array ResourceReservation.Limit)
@@ -235,15 +230,16 @@ private def prepareLanes (cfg : Config)
   let scope := firstQueue.scope
   let (oldLimits, newLimits) ←
     validateLimitsExpansionWith dest.resourceLimits cfg.realizationResourceLimits cfg.allowNewResourceNames
+  -- The validated, sorted limits can differ only by added names or larger maxima.
+  let limitsExpanded := oldLimits != newLimits
   let oldClaimants := firstQueue.rule.placements.map (·.claimant)
   let newClaimants := firstLane.rule.placements.map (·.claimant)
   unless (firstObj.get? "groupedManaged").any (· == .bool true) do
     throw "group expansion requires groupedManaged lane receipts"
   let dummyPin : LedgerLineage := ⟨"hydra_resource_reserved", dest.ledgerHistory, pure ()⟩
-  let oldRegScope := makeScope dummyPin dest.pool oldLimits none dest.evaluationOrigin dest.realizationOrigin
-  let newRegScope := makeScope dummyPin dest.pool newLimits none dest.evaluationOrigin dest.realizationOrigin
-  let oldCaller := PostgresAdmission.journalName oldRegScope
-  let newCaller := PostgresAdmission.journalName newRegScope
+  let identity limits := (makeScope dummyPin dest.pool limits none dest.evaluationOrigin dest.realizationOrigin).identity
+  let oldId := identity oldLimits
+  let newId := identity newLimits
   let mut parsed : Array ParsedLane := #[]
   for entry in cfg.lanes do
     let obj ← entry.receipt.getObj?
@@ -263,15 +259,14 @@ private def prepareLanes (cfg : Config)
       throw s!"lane {project}/{jobset} does not share the exact same pre-expansion destination fleet"
     unless entry.rule.placements.map (·.claimant) == newClaimants do
       throw s!"lane {project}/{jobset} expanded claimants must match the fleet roster order"
-    validateRuleExpansion q.rule entry.rule newLimits (limitsStrictlyIncreased oldLimits newLimits) validatePlacement
+    validateRuleExpansion q.rule entry.rule newLimits limitsExpanded validatePlacement
     let evalId ← evalIdentity q.evaluator project jobset
-    let oldPolicy := lanePolicyBytes evalId oldRegScope.identity wireHistory scope q.rule
-    let newPolicy := lanePolicyBytes evalId newRegScope.identity wireHistory scope entry.rule
+    let oldPolicy := lanePolicyBytes evalId oldId wireHistory scope q.rule
+    let newPolicy := lanePolicyBytes evalId newId wireHistory scope entry.rule
     parsed := parsed.push {
       receipt := entry.receipt, project, jobset, queue := q
       oldRule := q.rule, newRule := entry.rule
       oldPolicyBytes := oldPolicy, newPolicyBytes := newPolicy
-      oldCallerScope := oldCaller, newCallerScope := newCaller
     }
   return (dest, wireHistory, scope, oldClaimants, newClaimants, oldLimits, newLimits, parsed)
 
@@ -336,7 +331,7 @@ private def migrateManaged (svc : Service) (dest : ScheduledConfig.History)
   let newBindHex := Sql.encodeBlob newW.binding
   let oldRoster := rosterSql oldClaimants
   let newRoster := rosterSql newClaimants
-  let addRoster := rosterSql (newClaimants.filter (!oldClaimants.contains ·))
+  let addRoster := rosterSql (newClaimants.filterMembership oldClaimants false)
   let oldReg := makeScope pin dest.pool oldLimits none dest.evaluationOrigin dest.realizationOrigin
   let newReg := makeScope pin dest.pool newLimits none dest.evaluationOrigin dest.realizationOrigin
   let oldHeld := makeHeldScope pin dest.pool oldLimits oldClaimants
@@ -405,10 +400,8 @@ private def migrateManaged (svc : Service) (dest : ScheduledConfig.History)
       if ← requirePgBool "held grant check reply" existsRow[0]?.join then
         throw (IO.userError "added claimant already has a held grant")
       if oldLimits.size < newLimits.size then
-        let indices := newLimits.map fun l =>
-          match oldLimits.findIdx? (·.name == l.name) with
-          | some idx => toString (idx + 1)
-          | none => "0"
+        let indices := mapChargeSources oldLimits newLimits (·.name) fun src =>
+          src.elim "0" (fun i => toString (i + 1))
         let mapSql := s!"ARRAY[{String.intercalate "," indices.toList}]::int[]"
         conn.execParams s!"UPDATE {table}.slot_grants s SET charges = ARRAY(
             SELECT CASE WHEN src_idx = 0 THEN NULL::bigint ELSE s.charges[src_idx] END
@@ -565,8 +558,8 @@ public def expandGroup (psql : System.FilePath) (cfg : Config)
       s!"UPDATE {table}.group_migrations SET completed = true
         WHERE to_binding = $1 AND to_claimants = {rosterSql newClaimants}"
       #[.bytes newW.binding]
+  let updatedDest := (toJson dest).setObjVal! "resourceLimits" (toJson newLimits)
   let updatedReceipts := lanes.map fun lane =>
-    let updatedDest := (toJson dest).setObjVal! "resourceLimits" (toJson newLimits)
     let updatedQueue := (toJson lane.queue)
       |>.setObjVal! "destination" updatedDest
       |>.setObjVal! "rule" (toJson lane.newRule)

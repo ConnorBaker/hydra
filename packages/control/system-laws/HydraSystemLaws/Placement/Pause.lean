@@ -574,7 +574,7 @@ public theorem cell_measurement {c : Config} {samples : Array Sample} {budget : 
       | .memoryBytes => s.last.memoryBytes = some v ∧ ∃ basis,
           s.meter.scope.memoryBasis = some basis ∧ budget.measurement.memoryBasis = some basis := by
   obtain ⟨_, o, found, _, _, _, _, _, rfl⟩ := (cell_eq_some_iff ..).mp known
-  simp only [observe, sources, Sources.observe, CommonDimensions.group_eq_filter, ← Array.toList_filter] at found
+  simp only [observe, sources, Sources.observe, List.getElem?_groupByKey, ← Array.toList_filter] at found
   generalize c.plan.bindings.filter (·.expected.worker == budget.worker) = bs at found ⊢
   rcases bs with ⟨_ | ⟨b, _ | _⟩⟩ <;> try contradiction
   generalize samples.filter (·.meter.worker == budget.worker) = ss at found ⊢
@@ -634,7 +634,7 @@ public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budg
       ∃ start delta, s.first.cpuUsec = some start ∧ s.last.cpuUsec = some (start + delta) ∧
         ∀ rate, v ≤ rate ↔ delta * 1000 ≤ rate * (s.last.clockUsec - s.first.clockUsec) := by
   rw [cell_eq_some_iff]
-  simp only [observe, sources, Sources.observe, CommonDimensions.group_eq_filter, ← Array.toList_filter,
+  simp only [observe, sources, Sources.observe, List.getElem?_groupByKey, ← Array.toList_filter,
     bound, read]
   simp [cpu, population, guard, Option.bind_eq_some_iff, Array.forall_mem_iff_forall_getElem, and_assoc]
   simp only [← and_assoc, exists_and_right, cpu_pair_iff]

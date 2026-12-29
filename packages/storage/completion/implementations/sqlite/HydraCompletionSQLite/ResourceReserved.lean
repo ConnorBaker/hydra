@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAuthority.GrantProposal
 import all HydraCompletionSQLite.Reserved
-import HydraCompletionSQLite.History
+import all HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
@@ -52,6 +52,13 @@ public def pairs (rows : Array (String × Nat)) : String :=
   else "VALUES " ++ String.intercalate ", " (rows.toList.map fun (name, amount) =>
     s!"({Hydra.Sql.SQLite.sqlUtf8Blob name}, {amount})")
 
+private def chargesMatch (rows : String) : String :=
+  s!"(WITH demand(resource, units) AS ({rows}),
+         charged AS (SELECT c.resource, c.units FROM {tablePrefix}_charges AS c
+           WHERE (c.request_id, c.generation, c.operation) = (g.request_id, g.generation, g.operation))
+    SELECT NOT EXISTS (SELECT * FROM demand EXCEPT SELECT * FROM charged)
+       AND NOT EXISTS (SELECT * FROM charged EXCEPT SELECT * FROM demand))"
+
 /-- SQLite guard for the named launch journal's grant alias `g`. Compare
 the full demand to the original charge rows in the claiming transaction.
 Missing, additional or altered charges all prevent consumption. -/
@@ -59,11 +66,7 @@ public def exactCharges (descriptor : String) : String := Id.run do
   let .ok binding := Binding.decode descriptor | return "0"
   unless binding.demand.all (·.units ≤ integerMax) do return "0"
   let rows := pairs (binding.demand.map fun charge => (charge.name, charge.units))
-  return s!"(WITH demand(resource, units) AS ({rows}),
-         charged AS (SELECT c.resource, c.units FROM {tablePrefix}_charges AS c
-           WHERE (c.request_id, c.generation, c.operation) = (g.request_id, g.generation, g.operation))
-    SELECT NOT EXISTS (SELECT * FROM demand EXCEPT SELECT * FROM charged)
-       AND NOT EXISTS (SELECT * FROM charged EXCEPT SELECT * FROM demand))"
+  return chargesMatch rows
 
 private def configure (execute : String → IO String) (pool : String)
     (limits : Array Limit) : IO Unit := do
@@ -101,25 +104,16 @@ private def grant (execute : String → IO String) (resources : Std.HashSet Stri
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let rows := pairs (binding.demand.map fun row => (row.name, row.units))
   let demand := s!"WITH demand(name, units) AS ({rows})"
-  let fresh := ReservedSQLite.unrecordedGrant tablePrefix key operation
-  let receipt := ReservedSQLite.grantReceiptQuery tablePrefix key operation request descriptor
-  let expected := Sql.assignmentLiteral request.expected
-  let next := request.expected.elim 0 Nat.succ
-  let answer ← tx execute s!"
-    {demand}
-    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
-    SELECT '{key.request}', '{key.generation}', 'unknown' WHERE {fresh} AND {fits} ON CONFLICT (request_id, generation) DO NOTHING;
-    {demand}
-    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
-    SELECT request_id, generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned, assigned IS NOT NULL
-    FROM (SELECT r.request_id, r.generation, CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END AS assigned
-      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix} WHERE {keyCondition key "r."})
-    WHERE {fresh} AND {fits} ON CONFLICT (request_id, generation, operation) DO NOTHING;
-    {demand}
+  let receipt := grantReceiptQuery tablePrefix key operation request descriptor
+  let charges := s!"{demand}
     INSERT INTO {tablePrefix}_charges (request_id, generation, operation, resource, units)
-    SELECT '{key.request}', '{key.generation}', '{operation}', name, units FROM demand WHERE changes() = 1;
-    SELECT COALESCE(({receipt}), 'reservation-refused');"
-  Sql.parseReservedGrant answer
+    SELECT '{key.request}', '{key.generation}', '{operation}', name, units FROM fresh_grant CROSS JOIN demand;"
+  let confirmed := s!"changes() = {binding.demand.size} AND {chargesMatch rows}"
+  let batch := insertGrant tablePrefix key operation request descriptor
+    (some s!"{demand} SELECT {fits}") (some (charges, confirmed))
+  Sql.parseReservedGrant (← execute s!"{batch}
+    SELECT COALESCE(({receipt}), 'reservation-refused');
+    COMMIT;")
 
 private def capacity (execute : String → IO String) : IO (Array Load) := do
   let answer ← execute s!"
@@ -197,7 +191,7 @@ public def decisionPage (sqlite database : System.FilePath) (lineage : LedgerLin
     let mut statement := decision observe.isSome key
     for (_, op, request) in offers do
       let bytes ← Sql.encodeDispatchDescriptor request.descriptor
-      let receipt := ReservedSQLite.grantReceiptQuery tablePrefix key op request bytes
+      let receipt := grantReceiptQuery tablePrefix key op request bytes
       statement := statement ++ s!"\nSELECT COALESCE(({receipt}), 'unrecorded');"
     return statement
   let reply ← SQLiteHistory.queryPinned lineage sqlite database s!"
@@ -288,7 +282,7 @@ public def openPinnedStore (executable database : System.FilePath) (pool : Strin
   let lineage := atIdentity lineage.domain lineage.identity executable database
   configure execute pool limits
   return ⟨ReservedSQLite.mkStore tablePrefix lineage execute
-      (grant execute (Std.HashSet.ofList names.toList))
+      (grant (queryPinnedLines lineage executable database) (Std.HashSet.ofList names.toList))
       (resolveRecoverableUsing execute tablePrefix)
       (readFromUsing execute s!"{tablePrefix}_requests"),
     capacity execute, winnerWhileHeldUsing execute⟩
@@ -450,7 +444,7 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
   unless before.demand = after.demand do return false
   let receipt := fun (call : Hydra.GrantProposal.Call UInt64 UInt64 String) => do
     let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-    return ReservedSQLite.grantReceiptQuery tablePrefix call.key call.operation call.request descriptor
+    return grantReceiptQuery tablePrefix call.key call.operation call.request descriptor
   let prior ← receipt old
   let successor ← receipt next
   let bytes ← Sql.encodeDispatchDescriptor next.request.descriptor
@@ -461,7 +455,7 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
   let result ← queryPinnedWrite lineage sqlite ledger #[
     s!"CREATE TEMP TABLE turnover_source AS SELECT 1 {current} AND g.operation = '{old.operation}'
          AND ({prior}) = '{assignment}' AND {exactCharges old.request.descriptor}
-         AND {ReservedSQLite.unrecordedGrant tablePrefix next.key next.operation} AND ({condition});",
+         AND {unrecordedGrant tablePrefix next.key next.operation} AND ({condition});",
     s!"UPDATE {tablePrefix}_grants SET slot_held = 0 WHERE {original} AND {eligible};",
     s!"INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
        SELECT '{old.key.request}', '{old.key.generation}', '{next.operation}', '{next.request.claimant}', '{assignment}', X'{bytes}', '{assignment.succ}', 1 WHERE {eligible};",

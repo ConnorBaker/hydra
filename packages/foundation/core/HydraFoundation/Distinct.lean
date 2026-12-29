@@ -11,6 +11,15 @@ expected costs, excluding key computation and comparison. JSON-free. -/
 
 @[expose] public section
 
+/-- Lookup recovers the entire subsequence, including duplicates, in source order. -/
+theorem List.getElem?_groupByKey {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
+    (xs : List α) (key : α → β) (k : β) :
+    (xs.groupByKey key)[k]?.getD [] = xs.filter (key · == k) := by
+  unfold List.groupByKey
+  induction xs with
+  | nil => simp
+  | cons x xs ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
+
 /-- Index repeated lookups by first occurrence, even if a key appears more than once. -/
 @[inline] def Array.firstByKey {α : Type u} {β : Type v} [BEq β] [Hashable β]
     (xs : Array α) (key : α → β) : Std.HashMap β α :=
@@ -64,6 +73,31 @@ theorem Array.lookupByKey_eq [EquivBEq β] [LawfulHashable β] (xs : Array α) (
     rw [← Array.find?_append, Array.extract_append_extract]
     simp [Nat.max_eq_right (show queries ≤ xs.size by omega)]
   · exact getElem?_firstByKey _ _ _
+
+/-- Cache first positions, with indices bounded by this array's size. -/
+@[inline] def Array.positionsBy {α : Type u} (xs : Array α) (key : α → β) (queries : Nat) :
+    Array.KeyLookup β (Fin xs.size) :=
+  (Array.finRange xs.size).lookupByKey (fun i => key xs[i]) queries
+
+theorem Array.positionsBy_eq [EquivBEq β] [LawfulHashable β] {α : Type u} (xs : Array α) (key : α → β)
+    (queries : Nat) (k : β) :
+    ((xs.positionsBy key queries).get k).map Fin.val = xs.findIdx? (fun x => key x == k) := by
+  have zip : xs.zipIdx = (Array.finRange xs.size).map fun i => (xs[i], i.val) := by
+    ext <;> simp
+  simp only [positionsBy, lookupByKey_eq, findIdx?_eq_fst_find?_zipIdx,
+    zip, find?_map, Option.map_map, Function.comp_def]
+
+/-- Keep left occurrences in order, testing membership (or absence) without
+repeatedly scanning a large right operand. -/
+@[inline] def Array.filterMembership (xs ys : Array α) [BEq α] [Hashable α] (present : Bool) : Array α :=
+  if xs.size ≤ 8 || ys.size ≤ 8 then xs.filter (fun x => ys.contains x == present)
+  else
+    let known := Std.HashSet.ofArray ys
+    xs.filter (fun x => known.contains x == present)
+
+theorem Array.filterMembership_eq [BEq α] [Hashable α] [LawfulBEq α] (xs ys : Array α) (present : Bool) :
+    xs.filterMembership ys present = xs.filter (fun x => ys.contains x == present) := by
+  simp [Array.filterMembership, Std.HashSet.ofArray_eq_ofList, Std.HashSet.contains_ofList]
 
 /-- Abort a uniqueness fold on the first occupied key. -/
 @[inline] def Array.insertFresh (key : α → β) (seen : Std.HashSet β) (x : α) : Option (Std.HashSet β) :=

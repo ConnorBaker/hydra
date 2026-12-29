@@ -15,7 +15,7 @@ a different attempt number. -/
 public structure Attempt where
   invocation : UInt64
   number : UInt64
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Hashable
 
 /-- A report and its immutable ordinal within the attempt. -/
 public structure ReportAt (Report : Type) where

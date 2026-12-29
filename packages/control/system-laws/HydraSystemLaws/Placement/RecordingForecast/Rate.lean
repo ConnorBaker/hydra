@@ -211,7 +211,7 @@ worker, kind or execution to restore uniqueness. -/
 public theorem select_ok_iff :
     s.select (byCitation h) cut = .ok r ↔
     h.filter (·.profile.citation == s.profile) = #[r] ∧ s.check r cut = .ok () := by
-  simp only [Selection.select, byCitation, Thunk.get, Hydra.Scheduler.CommonDimensions.group_eq_filter,
+  simp only [Selection.select, byCitation, Thunk.get, List.getElem?_groupByKey,
     ← Array.toList_filter, ← Array.toList_inj]
   generalize (h.filter _).toList = a
   rcases a with _ | ⟨a, _ | ⟨b, xs⟩⟩

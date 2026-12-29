@@ -135,7 +135,7 @@ let
       sql = sys.stdin.buffer.read()
       result = subprocess.run(["${sqlite}", *sys.argv[1:]], input=sql, capture_output=True, check=False)
       committed = Path("${state}/first-begin-committed")
-      if b"INSERT INTO hydra_eval_attempts" in sql and result.stdout.strip() == b"created" and not committed.exists():
+      if b"INSERT INTO hydra_eval_attempts" in sql and result.stdout.splitlines() == [b"created", b"hydra-batch-finished"] and not committed.exists():
           committed.touch()
           Path("${state}/begin-reply").read_bytes()
       sys.stdout.buffer.write(result.stdout)
