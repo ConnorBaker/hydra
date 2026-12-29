@@ -128,6 +128,8 @@ def exercise(root, plan, bootstrap, services, stop):
             for action in ("resume", "recover"):
                 install(action, refuse=True)
             intent = (state / "b.intent").read_bytes()
+            assert "conflicting precommitted attachment" in run("hydra-managed-warm-setup-postgres",
+                                                               "--attach-group", state / "b.intent", refuse=True)
             other = root / "conflict.json"
             other.write_text(json.dumps(json.loads(intent) | {"workerActivationBarrier": False}))
             for flag in ("--inspect-attach-installation", "--attach-group"):

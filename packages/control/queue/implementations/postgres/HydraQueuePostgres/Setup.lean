@@ -378,19 +378,24 @@ private def readPrecommittedRo (tx : ReadOnlyTx) (kind : InstallKind) (raw : Jso
 -- The first effect of an attachment is on managed, *before* either lane
 -- database has a schema. Hash lookup alone cannot certify an unused pair:
 -- a changed request has a different hash. Other lanes may share managed.
-private def excludeConflictingAttachment (tx : ReadOnlyTx) (raw : Json)
-    (src led : DbIdentity × Nat) : IO Unit := do
+private def excludeConflictingAttachment (tx : ReadOnlyTx) (source ledger : ServiceTarget)
+    (src led : DbIdentity × Nat) (original : Option Json) : IO Unit := do
   unless ← hasTableRo tx "hydra_installation_intent.precommitted" do return
-  let bytes := (PgHex.ofBytes (canonicalIntentBytes "attach-group" raw)).sqlBytea
+  -- Only inspection or explicit continuation may consult an original
+  -- request. Freshness depends on the targets, never the proposed policy.
+  let exclude := match original with
+    | none => ""
+    | some raw => s!"AND intent_json <> {(PgHex.ofBytes (canonicalIntentBytes "attach-group" raw)).sqlBytea}"
+  let targets := s!"({sqlText (toJson source).compress}::jsonb, {sqlText (toJson ledger).compress}::jsonb)"
   let matchesDb (id : DbIdentity × Nat) (key : String) : String :=
     s!"(p->'{key}Identity'->>'sysId' = {sqlText id.1.sysId} AND
          (p->'{key}Identity'->>'db' = {sqlText id.1.db} OR p->>'{key}Oid' = '{id.2}'))"
   let conflicts ← tx.query s!"SELECT EXISTS (
     SELECT FROM (SELECT planned_pins::jsonb p, convert_from(intent_json,'UTF8')::jsonb->'intent' prior
-        FROM hydra_installation_intent.precommitted WHERE kind='attach-group' AND intent_json <> {bytes}) candidates
+        FROM hydra_installation_intent.precommitted WHERE kind='attach-group' {exclude}) candidates
     WHERE {matchesDb src "src"} OR {matchesDb src "led"} OR {matchesDb led "src"} OR {matchesDb led "led"}
-       OR prior->'source' IN ({sqlText (raw.getObjValD "source").compress}::jsonb, {sqlText (raw.getObjValD "ledger").compress}::jsonb)
-       OR prior->'ledger' IN ({sqlText (raw.getObjValD "source").compress}::jsonb, {sqlText (raw.getObjValD "ledger").compress}::jsonb))"
+       OR prior->'source' IN {targets}
+       OR prior->'ledger' IN {targets})"
   unless conflicts == "f" do throw (IO.userError "conflicting precommitted attachment for these targets")
 
 private def checkPlannedMatch (kind : String) (p : PlannedPins) (srcInfo ledInfo manInfo : DbIdentity × Nat)
@@ -579,7 +584,7 @@ private def preflightDb {ε Issue Term : Type} {kind : InstallKind} (hooks : Set
     | false, none | true, some _ => pure ()
     | true, none => throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
     | false, some _ => throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
-    excludeConflictingAttachment ro.managed raw srcInfo ledInfo
+    excludeConflictingAttachment ro.managed c.source c.ledger srcInfo ledInfo (if continuing then some raw else none)
     let effectiveBarrier ← checkAttachBarrierRo hooks ro c election
     if continuing then discard <| verifyPrecommittedRo ro kind raw srcInfo ledInfo manInfo
     else checkFresh [false, false, true] "expected two fresh evaluator databases and one existing managed fleet database"
@@ -811,7 +816,7 @@ def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHo
       IO.println (Json.mkObj [("status", Json.str "committed"), ("kind", Json.str kind.label), ("resumable", toJson false), ("receipt", ← IO.ofExcept (Json.parse savedReceipt))]).compress
       return
     if kind == .attachGroup then
-      excludeConflictingAttachment ro.managed raw srcInfo ledInfo
+      excludeConflictingAttachment ro.managed c.source c.ledger srcInfo ledInfo (some raw)
       discard <| checkAttachBarrierRo hooks ro c (← strictBoolFlag raw "scalerElection")
     if kind == .setup && c.issue.isSome && !(c.reserveWhileCold.getD false) && !(← strictBoolFlag raw "groupedManaged") then
       throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
