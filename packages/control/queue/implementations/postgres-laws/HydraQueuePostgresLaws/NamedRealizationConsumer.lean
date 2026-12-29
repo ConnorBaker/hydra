@@ -60,14 +60,9 @@ private theorem projected (ok : project t call = .ok dst) :
     ∃ inner work, LaunchDescriptor.NamedCapacity.interpret call.request.descriptor = .ok (inner, work) ∧
       dst = ⟨call.key, call.operation, ⟨0, none, inner⟩⟩ ∧ work.storeDir = some "/nix/store" ∧
       work.originStore = some "local" ∧ work.targetStore = some "local" := by
-  unfold project at ok; split at ok <;> try contradiction
-  rename_i h
-  cases parsed : LaunchDescriptor.NamedCapacity.interpret call.request.descriptor with
-  | error => simp [parsed, Bind.bind, Except.bind] at ok
-  | ok pair =>
-    obtain ⟨inner, work⟩ := pair; simp only [parsed, bind, Except.bind] at ok
-    split at ok <;> [cases ok; contradiction]
-    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, inner, work, rfl, rfl, ‹_›⟩
+  simp only [project, Except.unless_throw_ok_iff, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
+  obtain ⟨⟨a, b, c, d⟩, ⟨inner, work⟩, parsed, valid, rfl⟩ := ok
+  exact ⟨a, b, c, d, inner, work, parsed, rfl, valid⟩
 
 /-- The pending original comparison owns the charge at the guarded
 read. Registration agreement is checked separately before this cut. -/
@@ -133,20 +128,6 @@ variable {owner : Owner} {pin : LedgerLineage} {row : HeldPage.Row}
   {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
   {s t a b : World} {command : Control.Command}
 
-private theorem connect_send_eq (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) :
-    ∀ h cmd q,
-      ({ send := fun h command => do
-          let __do_lift ← EIO.toBaseIO (owner.check pin row h)
-          match __do_lift with
-          | .error cause => pure (.error (.unobserved cause))
-          | _ => owner.transport.send owner.scope h command } : WorkerDispatch.Client).send h cmd q =
-      match owner.check pin row h q with
-      | .error cause u => ⟨.error (.unobserved cause), u⟩
-      | .ok _ u => owner.transport.send owner.scope h cmd u := by
-  intro h cmd q; cases hchk : owner.check pin row h q with
-  | error => apply Triple.BaseIO_of; vcgen <;> grind
-  | ok _ u => cases owner.transport.send owner.scope h cmd u; apply Triple.BaseIO_of; vcgen <;> grind
-
 /-- Each call uses the state returned by its own check, including
 transport failures and refused commands. -/
 public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client t) :
@@ -155,8 +136,10 @@ public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client
       match owner.check pin row h q with
       | .error cause u => ⟨.error (.unobserved cause), u⟩
       | .ok _ u => owner.transport.send owner.scope h cmd u := by
-  apply Triple.of_ok ok; unfold Owner.connect; vcgen <;> subst_vars <;>
-    first | exact ⟨_, ‹_›, ‹_›⟩ | exact connect_send_eq owner pin row _ _ _
+  apply Triple.of_ok ok; unfold Owner.connect; vcgen <;> subst_vars
+  · exact ⟨_, ‹_›, ‹_›⟩
+  · simp only [BaseIO.bind_eq, EIO.toBaseIO_eq]
+    cases owner.check pin row _ _ <;> first | rfl | exact BaseIO.pure_eq ..
 
 end ManagedWarm
 
@@ -235,14 +218,15 @@ private theorem failedStep {x : ExceptT WorkerDispatch.Error IO α}
     {f : α → ExceptT WorkerDispatch.Error IO β} {why} {s t : World}
     (failed : x.run s = .ok (.error why) t) :
     (x >>= f).run s = .ok (.error why) t := by
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ failed]; apply Triple.ok_of; vcgen
+  rw [ExceptT.run_bind, EIO.bind_of_ok _ failed]; exact EIO.pure_eq _ _
 
 private theorem call_error {client : WorkerDispatch.Client} {grant : WorkerDispatch.Grant}
     {cmd : Control.Command} {why : Control.Failure} {s t : World}
     (lost : (client.send grant.handle cmd).toIO s = .ok (.error why) t) :
     (WorkerDispatch.Client.call client grant cmd).run s = .ok (.error (.command cmd why)) t := by
-  apply Triple.ok_of; unfold WorkerDispatch.Client.call; dsimp only [ExceptT.run, ExceptT.mk]
-  rw [BaseIO.toIO_eq_ok] at lost; vcgen <;> simp_all [Except.mapError]
+  have failed : (liftM (client.send grant.handle cmd) : IO _) s = .ok (.error why) t :=
+    BaseIO.toEIO_eq_ok.mpr (BaseIO.toIO_eq_ok.mp lost)
+  unfold WorkerDispatch.Client.call; rw [ExceptT.run_mk, EIO.bind_of_ok _ failed]; exact EIO.pure_eq _ _
 
 private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
     {tr : WorkerDispatch.ScopedTransport} {u v w x y z : World} {inner work}
@@ -259,11 +243,16 @@ private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDis
         .ok (.ok (.observed (some ⟨.active, none⟩) st none)) r) →
       IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})" r = .ok () t →
       visit j policy tr a = .ok none t) := by
-  have go : ∀ {res : EST.Out IO.Error IO.RealWorld Unit}, advance j policy (worker j grant tr) grant w = res →
-      visit j policy tr a = match res with | .ok () endW => .ok none endW | .error e endW => .error e endW := by
-    intro res _; cases res <;> ((first | apply Triple.ok_of | apply Triple.error_of); unfold visit drive; rw [choice]; vcgen <;> grind)
-  refine ⟨fun why r h => go (res := .error (IO.userError (unavailable why)) r) (by apply Triple.error_of; unfold advance active; rw [parsed]; vcgen <;> grind),
-    fun st r t hst h logged => go (res := .ok () t) (by apply Triple.ok_of; unfold advance active; rw [parsed]; rcases hst with rfl | rfl <;> vcgen <;> grind)⟩
+  unfold visit drive
+  simp only [choice, IO.ofExcept_ok_eq, pure_bind, bind_assoc]
+  erw [EIO.bind_of_ok _ opened, EIO.bind_of_ok _ saved, EIO.bind_of_ok _ pending]
+  simp only [Execution.advance, active, parsed, IO.ofExcept_ok_eq, pure_bind, bind_assoc]
+  erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after]
+  constructor
+  · intro why r lost; rw [EIO.bind_of_ok _ (lost _)]
+    exact EIO.bind_throw_eq ..
+  · intro st r t started seen logged; rw [EIO.bind_of_ok _ (seen _)]
+    rcases started with rfl | rfl <;> erw [EIO.bind_of_ok _ logged] <;> exact EIO.pure_eq _ _
 
 private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
     {s t u : World}
@@ -287,15 +276,17 @@ private theorem recovered_settlement {dst : Call} {i : Input dst} {grant : Worke
       drained j grant.handle retired = .ok result.quiet observed ∧
       original j finished = .ok view b ∧ view.entry = .terminal 0 .succeeded ∧
       view.charged = some false := by
-  apply Triple.of_ok done; unfold visit; vcgen; all_goals try (exfalso; grind)
-  all_goals
-    subst_vars; rename_i issued r _ hsettle hr _; cases hr
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ := settled hsettle
-    obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ := closure closed
-    rw [choice] at same; cases same
-    have exactHandle := handle.trans ((recovered again).2.trans (recovered saved).2.symm)
-    rw [exactHandle] at accepted drain
-    first | exact exactHandle | exact accepted | exact ⟨_, _, _, _, _, hsettle, drain, final, success, free⟩
+  unfold visit at done
+  obtain ⟨_ | _, _, _, branch⟩ := EIO.bind_ok done
+  · cases (EIO.pure_ok branch).1
+  obtain ⟨_, hsettle, sameResult⟩ := EIO.map_ok_iff.mp branch
+  cases sameResult
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ := settled hsettle
+  obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ := closure closed
+  rw [choice] at same; cases same
+  have exactHandle := handle.trans ((recovered again).2.trans (recovered saved).2.symm)
+  rw [exactHandle] at accepted drain
+  exact ⟨exactHandle, accepted, _, _, _, _, _, hsettle, drain, final, success, free⟩
 
 /-- A visit's own retained input, successful preparation and authorization
 checks through a positive Bind. Different visits can use different clients
@@ -372,16 +363,14 @@ private theorem Bound.watching {t : World} (prior : Bound j policy tr grant a z 
     visit j peerPolicy peerTransport s = .ok none t := by
   obtain ⟨dst, _, _, _, _, _, _, choice, _, saved, _⟩ := prior
   obtain ⟨start, bound', seen, ready, observed, logged⟩ := peer
-  obtain ⟨dst', i, u, v, w, x, y, chosen, opened, retained, pending, before, prepared, after, binding⟩ := ready
-  have ready' : Bound j peerPolicy peerTransport peerGrant s start bound' :=
-    ⟨dst', i, u, v, w, x, y, chosen, opened, retained, pending, before, prepared, after, binding⟩
+  obtain ⟨_, _, _, _, _, _, _, chosen, opened, retained, pending, before, prepared, after, binding⟩ := id ready
   rw [choice] at chosen; cases chosen
   have step (accept : Control.Evidence → IO Bool) :
       (worker j peerGrant peerTransport).advance peerGrant accept start =
         .ok (.ok (.observed (some ⟨.active, none⟩) none none)) seen :=
     WorkerDispatch.advance_observed_iff.mpr ⟨rfl, bound', bound', seen, binding, ⟨by decide, rfl⟩, observed, rfl, rfl⟩
   obtain ⟨_, _, _, _, inner, work, parsed, _⟩ := projected choice
-  exact ⟨(recovered retained).2.trans (recovered saved).2.symm, ⟨_, _, _, ready', observed, step⟩,
+  exact ⟨(recovered retained).2.trans (recovered saved).2.symm, ⟨_, _, _, ready, observed, step⟩,
     (visit_of_advance choice opened retained pending parsed before prepared after).2 none _ _ (.inl rfl) step logged⟩
 
 /-- A delayed Start may overlap any number of independently scheduled

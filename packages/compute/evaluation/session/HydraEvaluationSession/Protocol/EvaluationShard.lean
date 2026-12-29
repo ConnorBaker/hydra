@@ -14,7 +14,7 @@ evidence for the covered names. Joining claims across shards is a parent policy.
 
 namespace Hydra.Protocol.EvaluationShard
 
-open Cslib Cslib.StatefulProcesses
+open Cslib.StatefulProcesses
 open Hydra.Evaluator.Journal (Attempt Terminal)
 open Hydra.Protocol.EvaluationPages (Cursor)
 
@@ -218,15 +218,8 @@ open _root_.Hydra.Sessions
 /-- After checking the child journal, hand the claim to the parent. This
 communication conveys evidence and does not specify the parent's durable
 merge or the response to a conflict among shards. -/
-@[expose] public def exchange (publication : Publication Profile Name Source Outcome Evidence) :
-    Languages.Mech.Choreography Role
-      (Transcript.sig Role (Publication Profile Name Source Outcome Evidence)) Empty Empty :=
+@[expose] public def exchange (publication : Publication Profile Name Source Outcome Evidence) :=
   (spec Profile Name Source Outcome Evidence).exchange [publication]
-
-/-- The projected endpoint programs for handing off one checked claim. -/
-@[expose] public def endpoints (publication : Publication Profile Name Source Outcome Evidence) (role : Role) :
-    Process Role (Transcript.localSig (Publication Profile Name Source Outcome Evidence)) Empty Empty :=
-  (spec Profile Name Source Outcome Evidence).endpoint [publication] role
 
 /-- A finite communication of the verified claim to the parent, with both
 projected roles then finished. This is a synchronous network claim. -/
@@ -234,16 +227,14 @@ public theorem publication_trace {cursor : Cursor (Binding Name Source) Outcome}
     {claim : Claim Name Outcome Evidence}
     (path : Path policy (.starting .ready) (.published cursor claim)) :
     let publication := (assignment, claim)
-    let lts := (Cfg.lts :
-      LTS (Cfg Role (Transcript.sig Role (Publication Profile Name Source Outcome Evidence)) Empty Empty)
-        (Cfg.TrLabel.{0} Role Empty))
-    ∃ final, lts.MTr ⟨endpoints publication, fun _ _ => publication⟩
-        [.com .consumer .parent publication] final ∧
+    let programs := (spec Profile Name Source Outcome Evidence).endpoint [publication]
+    (∀ role, StraightLine.project role (exchange publication) = some (programs role)) ∧
+    ∃ final, Cfg.lts.MTr ⟨programs, fun _ _ => publication⟩ [.com .consumer .parent publication] final ∧
       final.store .parent () = publication ∧ (∀ role, final.net role = .nil) ∧
       cursor.ordinal = claim.terminal.reportCount ∧ claim.Authorized policy cursor := by
   let publication := (assignment, claim)
-  obtain ⟨final, run, storeEq, done⟩ :=
-    (spec Profile Name Source Outcome Evidence).trace [publication] (fun _ _ => publication)
-  exact ⟨final, run, by rw [storeEq]; rfl, done, path.publication.2.2⟩
+  obtain ⟨projection, deliver⟩ := (spec Profile Name Source Outcome Evidence).projects [publication]
+  obtain ⟨final, run, storeEq, done⟩ := deliver (fun _ _ => publication)
+  exact ⟨projection, final, run, by rw [storeEq]; rfl, done, path.publication.2.2⟩
 
 end Hydra.Protocol.EvaluationShard

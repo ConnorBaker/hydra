@@ -26,9 +26,22 @@ open Hydra.Completion Hydra.Evaluator Hydra.WP Std.WP DurableQueue RemoteEvaluat
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-namespace GroupEvaluationBudget.Postgres
+/-- Read a successful batch from the input side: every requested position
+has a response from its own callback. The worlds belong to that call,
+not to the whole batch or to any subsequently launched task. -/
+private theorem mapM_positions {α β : Type} {xs : Array α} {ys : Array β}
+    {f : α → IO β} {s t : World} (done : xs.mapM f s = .ok ys t) :
+    ys.size = xs.size ∧ ∀ (i : Nat) x, xs[i]? = some x → ∃ y u v, ys[i]? = some y ∧ f x u = .ok y v := by
+  have trace := (Array.mapM_ok_iff (fun _ _ _ _ => Iff.rfl)).mp done
+  have size : ys.size = xs.size := by simpa using trace.length_eq.symm
+  refine ⟨size, fun i x input => ?_⟩
+  have hi : i < ys.size := by rw [size]; exact (Array.getElem?_eq_some_iff.mp input).choose
+  have output := Array.getElem?_eq_getElem hi
+  obtain ⟨_, u, v, found, sent⟩ := trace.getElem? (i := i) (y := ys[i]) (by simp)
+  rw [Array.getElem?_toList, input] at found; cases found
+  exact ⟨_, _, _, output, sent⟩
 
-open Hydra.Completion.ResourceReservation (Limit)
+namespace GroupEvaluationBudget.Postgres
 
 local notation "Readers" => Array (LaneSpec × Tx × Option Tx)
 
@@ -40,36 +53,6 @@ private local instance : LawfulBEq LaneSpec where
 
 variable {lane : LaneSpec} {ledger registry : Tx} {readers : Readers} {s t : World}
 
-/-- The operator's nullable count has a precise meaning: preserve the first
-exact match, not just the project, jobset or ledger. Unknown is not zero. -/
-private theorem lane_observation {lanes : Array LaneSpec} {limits : Array Limit} {usage : Accounting}
-    {rows} {i : Nat} {row} (ok : observeLanes lanes limits usage readers s = .ok rows t)
-    (input : lanes[i]? = some lane) (output : rows[i]? = some row) :
-    let load := usage.lane lane.ledgerHistory
-    row = ⟨lane.project, lane.jobset, lane.ledgerHistory, load.heldCount, load.usedUnits limits,
-      row.queuedRegistrations⟩ ∧
-    match readers.find? (fun r => r.1 == lane) with
-    | none | some (_, _, none) => row.queuedRegistrations = none
-    | some (_, led, some reg) => ∃ n u v, row.queuedRegistrations = some n ∧
-        countQueuedForLane lane led (some reg) u = .ok (some n) v := by
-  unfold observeLanes at ok
-  obtain ⟨l, u, v, atLane, result⟩ := Array.mapM_EIO_getElem? ok output
-  rw [input] at atLane; cases atLane
-  rw [Array.getElem?_firstByKey] at result
-  intro load
-  split at result
-  · rename_i spec led reg found; rw [found]
-    cases reg with
-    | none => apply Triple.of_ok result; unfold countQueuedForLane; vcgen <;> subst_vars <;> rfl
-    | some reg =>
-      obtain ⟨count, w, seen, done⟩ := EIO.bind_ok result
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      refine ⟨rfl, ?_⟩
-      cases count with
-      | none => apply Triple.of_ok seen; unfold countQueuedForLane; vcgen <;> grind
-      | some n => exact ⟨n, _, _, rfl, seen⟩
-  · rename_i found; rw [found]; apply Triple.of_ok result; vcgen <;> subst_vars <;> rfl
-
 open Lean (Json toJson)
 
 /-- Counts refer to a registry read and, only when nonempty, a later
@@ -80,10 +63,11 @@ ledger read, not an atomic snapshot of all lanes. -/
     if invs.isEmpty then n = 0 else ∃ query answer w t,
       ledger query true v = .ok answer w ∧ Hydra.Sql.parseNatIO "invalid queued registrations count" answer w = .ok n t
 
-private theorem measured {n : Nat} (ok : countQueuedForLane lane ledger (some registry) s = .ok (some n) t) :
-    Measured registry ledger n := by
+private theorem measured {count} (ok : countQueuedForLane lane ledger (some registry) s = .ok count t) :
+    ∃ n, count = some n ∧ countQueuedForLane lane ledger (some registry) s = .ok (some n) t ∧
+      Measured registry ledger n := by
   apply Triple.of_ok ok; unfold countQueuedForLane; vcgen <;> subst_vars
-  all_goals refine ⟨_, _, _, _, _, _, ‹_›, ‹_›, ?_⟩; split <;> grind
+  all_goals refine ⟨_, rfl, ok, _, _, _, _, _, _, ‹_›, ‹_›, ?_⟩; split <;> grind
 
 /-- Nullable backlog at an exact lane identity. -/
 @[expose] public def Backlog (readers : Readers) (l : LaneSpec) (count : Option Nat) : Prop :=
@@ -104,20 +88,28 @@ public theorem inspected {managed : Tx} {json : Json} (ok : inspect managed read
         Backlog readers l row.queuedRegistrations := by
   apply Triple.of_ok ok; unfold inspect; vcgen; subst_vars
   rename_i v done
-  have size : laneObs.size = lanes.size := by
-    unfold observeLanes at done
-    have trace := (Array.mapM_ok_iff (f := _) (step := _) (fun _ _ _ _ => Iff.rfl)).mp done
-    simpa using trace.length_eq.symm
+  unfold observeLanes at done
+  obtain ⟨size, positions⟩ := mapM_positions done
   refine ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, rfl, size, ?_⟩
   intro i l input
-  have hi : i < laneObs.size := by rw [size]; exact (Array.getElem?_eq_some_iff.mp input).choose
-  have output := Array.getElem?_eq_getElem hi
-  obtain ⟨identity, count⟩ := lane_observation done input output
-  refine ⟨_, output, congrArg LaneObservation.project identity, congrArg LaneObservation.jobset identity,
-    congrArg LaneObservation.ledgerHistory identity, ?_⟩
-  unfold Backlog; split at count <;> rename_i found <;> rw [found] <;> try exact count
-  obtain ⟨n, u, w, same, ran⟩ := count
-  exact ⟨_, same, measured ran⟩
+  obtain ⟨row, _, _, output, observed⟩ := positions i l input
+  rw [Array.getElem?_firstByKey] at observed
+  have detail : row = ⟨l.project, l.jobset, l.ledgerHistory, (usage.lane l.ledgerHistory).heldCount,
+      (usage.lane l.ledgerHistory).usedUnits limits, row.queuedRegistrations⟩ ∧
+      Backlog readers l row.queuedRegistrations := by
+    unfold Backlog
+    cases found : readers.find? (fun r => r.1 == l) with
+    | none => rw [found] at observed; apply Triple.of_ok observed; vcgen <;> subst_vars <;> rfl
+    | some reader =>
+      rw [found] at observed
+      rcases reader with ⟨_, _, _ | reg⟩
+      · apply Triple.of_ok observed; unfold countQueuedForLane; vcgen <;> subst_vars <;> rfl
+      · obtain ⟨_, _, queried, returned⟩ := EIO.bind_ok observed
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok returned
+        obtain ⟨n, someCount, _, measurement⟩ := measured queried
+        exact ⟨rfl, n, someCount, measurement⟩
+  exact ⟨_, output, congrArg LaneObservation.project detail.1, congrArg LaneObservation.jobset detail.1,
+    congrArg LaneObservation.ledgerHistory detail.1, detail.2⟩
 
 /-- No reader for this lane, even if a different lane has a working one. -/
 public theorem wrong_reader {other : LaneSpec} (wrong : other ≠ lane) (reg : Option Tx) (led : Tx) (count) :
@@ -493,12 +485,7 @@ public theorem scheduled {role pin} {rows : Array (Grant role pin)} {visit s t f
       IO.asTask (prio := .dedicated) (visit row) u = ⟨task, v⟩ := by
   unfold consider at ok
   obtain ⟨tasks, finish, ran, _⟩ := EIO.bind_ok ok
-  have trace := (Array.mapM_ok_iff (f := _) (step := _) (fun _ _ _ _ => Iff.rfl)).mp ran
-  have len : rows.size = tasks.size := by simpa using trace.length_eq
-  have hi : i < tasks.size := len ▸ (Array.getElem?_eq_some_iff.mp atRow).choose
-  have atTask := Array.getElem?_eq_getElem hi
-  obtain ⟨g, u, v, found, sent⟩ := Array.mapM_EIO_getElem? ran atTask
-  rw [atRow] at found; cases found
+  obtain ⟨_, u, v, atTask, sent⟩ := (mapM_positions ran).2 i row atRow
   exact ⟨tasks, finish, _, u, v, ran, atTask, EIO.lift_BaseIO_ok sent⟩
 
 end DurableQueue.HeldRound

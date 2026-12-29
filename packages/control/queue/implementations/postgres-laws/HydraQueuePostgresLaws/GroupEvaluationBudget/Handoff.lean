@@ -138,11 +138,10 @@ public theorem issued {l scope placement} {original target : JournalAuthority.Id
   all_goals subst_vars
   all_goals try contradiction
   all_goals
-    have endpoints : ∀ {s t g}, requireService (some svc) s = .ok g t → svc = g ∧ s = t := by
-      intro x y g h
-      exact EIO.pure_ok (show (pure svc : IO _) x = .ok g y from h)
-    obtain ⟨rfl, rfl⟩ := endpoints ‹_›
-    obtain ⟨_, _, keyOk, _, opOk, _⟩ := sameDemand ‹_›
+    have endpoints := ‹requireService (some svc) _ = EST.Out.ok _ _›
+    unfold requireService at endpoints
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok endpoints
+    obtain ⟨keyOk, opOk, _⟩ := candidate_fields ‹_›
     have same : predGid = ({succGid with operation := pred} : GrantId) := by
       simp only [predGid, succGid, grantId, keyOk, pred]
     expose_names
@@ -154,13 +153,11 @@ public theorem issued {l scope placement} {original target : JournalAuthority.Id
     · unfold Attribution Resolved
       dsimp only
       have absent : existingSucc = "absent" := by simpa only [bne_iff_ne, not_not] using h_6
+      with_reducible refine ⟨rfl, rfl, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nextWork,
+        h, h_2, h_3, h_4, h_5, absent, h_7, ?_, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, _, ‹_›⟩
       first
-      | exact ⟨rfl, rfl, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nextWork,
-          h, h_2, h_3, h_4, h_5, absent, h_7, (by rw [ite_eq_left h_8]; exact ⟨_, _, h_9, mt beq_iff_eq.mpr h_10⟩),
-          h_11, h_12, h_13, h_14, h_15, h_16, h_17, ‹_›, _, h_18⟩
-      | exact ⟨rfl, rfl, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nextWork,
-          h, h_2, h_3, h_4, h_5, absent, h_7, (by rw [ite_eq_right h_8]),
-          h_9, h_10, h_11, h_12, h_13, h_14, h_15, ‹_›, _, h_16⟩
+      | rw [ite_eq_left h_8]; exact ⟨_, _, h_9, mt beq_iff_eq.mpr h_10⟩
+      | rw [ite_eq_right h_8]
     · dsimp only [Stage.fromId]; rwa [← same]
     · simp only [succGid, grantId, keyOk, opOk, intent, key, c]
     · dsimp only [Stage.fromId]; rwa [← same]

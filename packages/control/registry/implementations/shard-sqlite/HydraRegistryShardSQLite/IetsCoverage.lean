@@ -2,6 +2,7 @@ module
 
 public import HydraRegistryShards.ShardAuthority.Materialize
 public import HydraRegistryShardSQLite.Sealing
+import all HydraRegistryShardSQLite.Sealing
 import Std.Data.HashSet.Basic
 
 /-!
@@ -19,7 +20,7 @@ namespace Hydra.Controller.ShardAuthority.IetsCoverage
 
 open Lean
 open Hydra.Evaluator
-open SQLite (Entry Obligation Parent Report)
+open SQLite (Obligation Parent)
 
 /-- A required name with an optional fact fixed under live admission's normalization. -/
 public structure Expected where
@@ -77,38 +78,43 @@ public def Manifest.complete (manifest : Manifest) (parent : Parent) (_ : Obliga
   parent.root.scope == manifest.evidence && outcome == .completed &&
     rows.all (manifest.allowsReport ∘ Prod.fst)
 
-private def settledFor (report : Report) (entry : Entry) : Bool :=
-  match entry.terminal with
-  | some (.settle id assignment ..) =>
-    id == report.shard && id == entry.obligation.id && assignment == report.assignment &&
-      assignment.epoch == entry.epoch && some assignment.worker == entry.worker
-  | _ => false
+-- A single request can stop at the first hit. For repeated queries, index
+-- only actual bindings; a stale or unrelated row contributes no key.
+private def withMembership {α Key β : Type} [BEq Key] [Hashable Key]
+    (rows : Array α) (key : α → Option Key) (queries : Nat) (use : (Key → Bool) → β) : β :=
+  if queries ≤ 1 then use fun k => rows.any (key · == some k)
+  else
+    let index := Thunk.mk fun _ => Std.HashSet.ofArray (rows.filterMap key)
+    use fun k => index.get.contains k
 
-private def retained (observation : Sealing.Observation) (expected : Expected) : Bool :=
-  match observation.canonical.find? (·.name == expected.name) with
-  | none => false
-  | some canonical =>
-    canonical.parent == observation.frontier.parent && expected.fact.all (· == canonical.fact) &&
-      observation.physical.any fun report =>
-        report.parent == observation.frontier.parent && report.name == expected.name &&
-          report.fact == canonical.fact && observation.frontier.entries.any (settledFor report)
+-- An unrelated scope has neither a certificate nor a failure. Otherwise
+-- the first missing job is decisive. Only settled receipts may justify a
+-- canonical fact; the citation itself may predate a replacement.
+private def Manifest.assess (manifest : Manifest) (observation : Sealing.Observation) :
+    Option (String ⊕ List String) := do
+  let parent := observation.frontier.parent
+  let evidence := manifest.evidence
+  guard (parent.root.scope == evidence)
+  let missing := Sealing.withFirst observation.canonical (·.name) manifest.required.size fun first =>
+    withMembership observation.frontier.entries Sealing.settledUnder observation.physical.size fun current =>
+    let positive (r : SQLite.Report) :=
+      if current (r.shard, r.assignment) && r.parent == parent then some (r.name, r.fact) else none
+    withMembership observation.physical positive manifest.required.size fun retained =>
+    manifest.required.find? fun job => !(first job.name).any fun r =>
+      r.parent == parent && job.fact.all (r.fact == ·) && retained (job.name, r.fact)
+  return missing.elim (.inl evidence) fun job => .inr job.name
 
 /-- Match both the first accepted citation and an exact settled assignment's
 positive receipt for every required fact. Generic sealing independently checks
 that these settled physical receipts agree with retained journal pages. -/
 public def Manifest.certify (manifest : Manifest) (observation : Sealing.Observation) : Option String :=
-  if observation.frontier.parent.root.scope == manifest.evidence &&
-      manifest.required.all (retained observation) then
-    some manifest.evidence
-  else none
+  (manifest.assess observation).bind Sum.getLeft?
 
 /-- Identify the first required name whose positive evidence is insufficient.
 This is an inventory decision. The controller can close the request with it
 only after reconciling successful exact journal replays for every settled child. -/
 public def Manifest.unsatisfied (manifest : Manifest) (observation : Sealing.Observation) :
     Option (List String) :=
-  if observation.frontier.parent.root.scope == manifest.evidence then
-    (manifest.required.find? fun expected => !retained observation expected).map (·.name)
-  else none
+  (manifest.assess observation).bind Sum.getRight?
 
 end Hydra.Controller.ShardAuthority.IetsCoverage

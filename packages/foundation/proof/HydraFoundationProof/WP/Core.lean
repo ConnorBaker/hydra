@@ -53,9 +53,8 @@ public instance EIO.instWPMonad {ε : Type} : WPMonad (EIO ε) (World → Prop) 
   pure_le_wp_pure x post eposts s := by rw [EIO.wp_apply_eq]; exact id
   bind_le_wp_bind x f post eposts s := by
     rw [EIO.wp_apply_eq, EIO.wp_apply_eq]
-    have hbind : (x >>= f) s = match x s with | .ok a s' => f a s' | .error e s' => .error e s' := by
-      show EST.bind x f s = _; unfold EST.bind; cases x s <;> rfl
-    rw [hbind]; cases x s <;> simp [EIO.wp_apply_eq]
+    change _ → match EST.bind x f s with | .ok a t => post a t | .error e t => eposts e t
+    unfold EST.bind; cases x s <;> simp only [EIO.wp_apply_eq, imp_self]
 
 public instance EIO.instWPConjunctive {ε α : Type} (x : EIO ε α) : WPConjunctive x where
   wp_meet_wp_le _ _ _ _ _ := by
@@ -77,9 +76,8 @@ public instance BaseIO.instWPMonad : WPMonad BaseIO (World → Prop) EStack⟨�
   pure_le_wp_pure x post eposts s := by rw [BaseIO.wp_apply_eq]; exact id
   bind_le_wp_bind x f post eposts s := by
     rw [BaseIO.wp_apply_eq, BaseIO.wp_apply_eq]
-    have hbind : (x >>= f) s = match x s with | .mk a s' => f a s' := by
-      show ST.bind x f s = _; unfold ST.bind; cases x s; rfl
-    rw [hbind]; cases x s; simp [BaseIO.wp_apply_eq]
+    change _ → match ST.bind x f s with | .mk a t => post a t
+    unfold ST.bind; cases x s; simp only [BaseIO.wp_apply_eq, imp_self]
 
 public instance BaseIO.instWPConjunctive {α : Type} (x : BaseIO α) : WPConjunctive x where
   wp_meet_wp_le _ _ _ _ _ := by
@@ -218,19 +216,12 @@ public theorem Spec.list_mapM {α : Type u} {β : Type v} {m : Type v → Type w
         Triple (f cur) (inv pref (cur :: suff) ys)
           (fun y => inv (pref ++ [cur]) suff (ys ++ [y])) eposts) :
     Triple (List.mapM f xs) (inv [] xs []) (fun ys => inv xs [] ys) eposts := by
-  have hloop : ∀ (suff pref : List α) (acc : List β), xs = pref ++ suff →
-      Triple (List.mapM.loop f suff acc.reverse) (inv pref suff acc) (fun ys => inv xs [] ys) eposts := by
-    intro suff; induction suff with
-    | nil =>
-      intro pref acc hxs; rw [List.append_nil] at hxs
-      rw [hxs, List.mapM.loop, List.reverse_reverse]; exact Triple.pure acc PartialOrder.rel_refl
-    | cons cur rest ih =>
-      intro pref acc hxs; rw [List.mapM.loop]
-      refine Triple.bind (f cur) (fun y => List.mapM.loop f rest (y :: acc.reverse))
-        (fun y => inv (pref ++ [cur]) rest (acc ++ [y])) (hstep pref cur rest hxs acc) fun y => ?_
-      rw [show y :: acc.reverse = (acc ++ [y]).reverse by simp]
-      exact ih (pref ++ [cur]) (acc ++ [y]) (by simpa [List.append_assoc] using hxs)
-  simpa [List.mapM] using hloop xs [] [] rfl
+  rw [List.mapM_eq_reverse_foldlM_cons]
+  apply Triple.map
+  refine Spec.foldlM_list (fun pref suff acc => inv pref suff (List.reverse acc)) ?_
+  intro pref cur suff hxs acc
+  apply Triple.map
+  simpa only [List.reverse_cons] using hstep pref cur suff hxs acc.reverse
 
 @[spec]
 public theorem Spec.array_mapM {α : Type u} {β : Type v} {m : Type v → Type w}
@@ -244,9 +235,7 @@ public theorem Spec.array_mapM {α : Type u} {β : Type v} {m : Type v → Type 
     Triple (Array.mapM f xs) (inv [] xs.toList #[]) (fun ys => inv xs.toList [] ys) eposts := by
   rw [Array.mapM_eq_foldlM]
   refine Spec.foldlM_array inv fun pref cur suff hxs ys => ?_
-  rw [← LawfulMonad.bind_pure_comp]
-  exact Triple.bind (f cur) (fun y => pure (ys.push y)) (fun y => inv (pref ++ [cur]) suff (ys.push y))
-    (hstep pref cur suff hxs ys) fun y => Triple.pure (ys.push y) PartialOrder.rel_refl
+  exact Triple.map _ _ (hstep pref cur suff hxs ys)
 
 @[spec]
 public theorem Spec.read_MonadReader_ReaderT {m : Type u → Type v} {Pred EPosts : Type u} [Monad m]

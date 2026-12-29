@@ -121,6 +121,10 @@ Durable shard discovery
 Static shard checkpoints preserve receipts and first-positive citations across compatible replacements and epoch advances (`static_recovery`). Mixed branch inventories certify closed partitions (`partitionTree_sound`) and unrestricted same-run evaluations (`unrestricted_discovery_coverage`) while `Delegation.Joint.runtime_discovery_refinement` refines concurrent acceptance, settlement, and sealing.
 :::
 
+:::theorem "shard-receipt-joins" (parent := "shard-discovery-implementation") (uses := "sqlite-static-shard-recovery") (lean := "Hydra.Controller.ShardAuthority.Ledger.initialPartition_perm, Hydra.Controller.ShardAuthority.Sealing.Observation.certify_reconciles_positives, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.certify_requires_positive")
+Reordering the original scopes preserves the partition decision. Manifest certification requires the first canonical citation for a covered name and a matching physical fact under a settled assignment. The first citation can predate that assignment. Independently, a certified seal supplies a matching child for each retained entry, with the same epoch and worker and exactly the corresponding physical positives by membership. Matching only the job name or parent is insufficient. These are checks of supplied observations, not a guarantee of asynchronous delivery.
+:::
+
 :::definition "web-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "durable-jobset-evaluator-adapter, bounded-page-delivery-refinement, realization-registration-replay") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.Sharded.reattach")
 Static partitions reuse durable triggers and realization registration, reattaching moved listeners at ordinal zero without fresh Start and verifying preserved first rows and seals (`Sharded.resolved`, `Sharded.observed`).
 :::
@@ -138,6 +142,10 @@ Remote evaluation admission
 Scans charged named-capacity grants over a roster-scoped cursor, verifies winning receipts and dispatches before protected `StartAtAuthority`, supports offline prelaunch readback and explicit replacement, and confines managed producers in transient `systemd-cgroup-v2` units (`ManagedIets.capture`).
 :::
 
+:::theorem "admission-call-exclusions" (parent := "evaluation-admission-implementation") (uses := "durable-queue-admission") (lean := "Hydra.Controller.AdmissionLoop.policy_exact, Hydra.Controller.AdmissionLoop.recoverPending_covers")
+For an ordered bucket of denials at one request generation, the refusal check agrees with scanning all denied calls. Pending and attempted generations exclude alternatives. A policy refusal excludes the whole generation in this batch but only the exact denied calls in later batches. The controller rechecks proposals in order even when the planner ignores its availability predicate. The pending traversal covers its input unless interrupted; the local bucket law is not a proof of the entire reconciliation loop or of eventual service.
+:::
+
 :::theorem "managed-replacement-settlement" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, managed-start-recovery, recording-settled-cpu") (lean := "Hydra.Evaluator.ManagedIets.Detached.Authority.two_owners, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Overlap.released, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.transferred")
 Competing detached owners serialize on the journal so at most one matching binding admits (`two_owners`); overlapping replacements retain both charges within headroom until confirmed drain or prelaunch retirement (`Overlap.released`), and PostgreSQL turnover transfers charged vectors with paired citations for offline recovery (`Retry.transferred`).
 :::
@@ -152,6 +160,10 @@ Successful classification retains the first answer at each name. A rejected row 
 
 :::theorem "sqlite-report-admission" (parent := "evaluation-admission-implementation") (uses := "report-row-classification, named-report-checkpoint, report-registration-checkpoint") (lean := "Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix.offered_iff_required, Hydra.Controller.NamedEvaluationMaterialization.Visit.eventually_complete")
 Starting from an open table, if all rows classify successfully, the offered intents are exactly those required by the selected outputs (`offered_iff_required`). A bounded, nondecreasing SQLite checkpoint that retains the seal eventually stays complete if an unfinished grant receives arbitrarily late successful sealed visits and their appends persist (`eventually_complete`).
+:::
+
+:::theorem "ordered-output-projection" (parent := "evaluation-admission-implementation") (uses := "selected-job-admission") (lean := "Hydra.Evaluator.Outputs.ordered_iff, Hydra.Controller.NamedEvaluationMaterialization.Joint.project_complete, Hydra.Controller.NamedEvaluationMaterialization.mem_selectedOutputs_iff")
+Given a nonempty, strictly increasing request and a witness of exactly one original declaration per requested name, projection returns that very witness in request order. A floating output is a declaration; missing and repeated requested names fail. Repeated unrequested names do not fail the projection. The citation still retains all original declarations. A single-output admission check alone does not establish this joint evidence.
 :::
 
 :::theorem "group-evaluation-accounting" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Controller.GroupEvaluationBudget.accounting_global, Hydra.Controller.GroupEvaluationBudget.accounting_lane, Hydra.Controller.GroupEvaluationBudget.accounting_held, Hydra.Controller.GroupEvaluationBudget.accounting_effective")

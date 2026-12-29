@@ -34,8 +34,6 @@ public structure ReopenLedger where
     ledger.reopen who uid call = .ok () done →
     ∃ prior, GuardedReopen cfg scope roster who uid start opened call done prior
 
-open Hydra.Protocol.WarmPool (endpoint Message network)
-
 variable {R : ReopenLedger} {cfg : R.Config} {scope : String}
   {roster : Array UInt64} {ledger : Ledger} {start opened call done : World}
   {config : Config} {target : Target} {history : String} {worker : Worker}
@@ -60,10 +58,8 @@ UID is the one from the second inventory. The first may differ. -/
       Eligible config target pods uid) ∧
   fresh.desired = true ∧ fresh.version ≠ first.version ∧ fresh.serving = some uid ∧
   R.GuardedReopen cfg scope roster worker.claimant uid start opened call done prior ∧
-  ∀ store : Protocol.WarmPool.Store, ∃ final,
-    let messages := Protocol.WarmPool.activation worker d first fresh uid
-    network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
-      ∀ role, final.net role = .nil
+  let messages := Protocol.WarmPool.activation worker d first fresh uid
+  Protocol.WarmPool.spec.Projects messages (Protocol.WarmPool.exchange messages)
 
 /-- Extract the conditional hot reissue, fresh eligible Pod and the
 epoch-guarded update of that very Pod from a successful installed turn. -/
@@ -84,7 +80,7 @@ public theorem readmission {i : WorkerInstance}
   exact ⟨fresh, uid, y, prior, key, charged,
     ⟨initial, list, revision, i, reads, firstDoc, eligible, serving, different⟩,
     ⟨x, issued, doc, pods, rev, docs, parsed, ready⟩, desired, changed, active, applied,
-    Protocol.WarmPool.trace _⟩
+    Protocol.WarmPool.spec.projects _⟩
 
 /-- Project a fenced gate cell to the open bit used by the contraction history.
 Retain epochs even while the gate is closed. -/

@@ -25,8 +25,6 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observati
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all HydraStore.DurablePublication
 import all HydraStore.Retention
-import all HydraStore.PublicationEvidence
-import all HydraStoreNixLaws.PublicationEvidence
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWeb.Jobsets.Durable
@@ -224,11 +222,10 @@ public theorem pinned_capture {nix client dest roots expected opts received}
       Command nix client (#["store", "verify"] ++ opts ++ #["--stdin"])
         (some (String.intercalate "\n" (expected.toList.map Prod.fst) ++ "\n")) stdout a b ∧
       Query nix client dest roots after b t ∧ sameObservation expected after = true := by
-  apply Triple.of_ok ok; unfold captureWithVerifyOptions verifyCapturedWith; vcgen <;> subst_vars
-  all_goals try rfl
-  rename_i a first match_ closed stdout b verify _ last same
-  exact ⟨a, b, stdout, before, after, first_read first, match_, command_returned verify,
-    query_returned last, same⟩
+  obtain ⟨scope, selector, roots, exactTable, trace⟩ := captureWith_calls ok
+  have same := exactTable expected rfl
+  rw [same] at trace
+  exact ⟨scope, selector, roots, same, trace⟩
 
 /-- The cache observation for this exact root in one store namespace. -/
 public def RemoteRows (nix : System.FilePath) (cache : Nix.Client) (dest : PublicationEvidence.Scope)
@@ -277,8 +274,7 @@ public theorem recover_checked {nix cache client dest root digest pub received}
 end
 
 section Retained
-open Retention
-set_option experimental.vcgen true
+open Retention NamedReceipt.Handoff
 
 variable {reg : Registry} {pin : Retained} {tag : String} {opts : Array String}
 
@@ -288,57 +284,11 @@ public def Captured (reg : Registry) (tag : String) (pin : Retained) (opts : Arr
   ∃ x y, captureWithVerifyOptions reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩
     pin.observation.roots (some pin.original) opts x = .ok pin.observation y
 
-private theorem captured_scope {table : Table} {roots} {r : Receipt}
-    (h : captureWithVerifyOptions reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩
-      roots (some table) opts s = .ok r t) :
-    r.scope.observation = tag ∧ ∃ a, captureWithVerifyOptions reg.nix reg.client
-      ⟨reg.destination, tag, reg.storeDir⟩ r.roots (some table) opts a = .ok r t := by
-  obtain ⟨scope, _, exactRoots, _⟩ := pinned_capture h
-  exact ⟨congrArg PublicationEvidence.Scope.observation scope, s, exactRoots ▸ h⟩
-
 /-- Even replay needs a current verified capture, not just historical bytes. -/
-public theorem rechecked {ref} (nonempty : opts.toList ≠ [])
+public theorem rechecked {ref} (_nonempty : opts.toList ≠ [])
     (ok : reg.observeReferenceWithVerifyOptions ref tag opts s = .ok (.retained pin) t) :
-    Handle.decodeReference ref = .ok pin.handle ∧ Captured reg tag pin opts := by
-  apply Triple.of_ok ok
-  unfold Registry.observeReferenceWithVerifyOptions observeWith Retention.receipt
-  vcgen <;> simp_all
-  all_goals cases ‹{ handle := _, original := _, observation := _, exactMetadata := _ } = pin›
-  · rfl
-  · obtain ⟨_, a, h⟩ := captured_scope (reg := reg) ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›; exact ⟨a, _, h⟩
-
-private theorem pinned_finish {binding : Binding} {prior : Receipt}
-    (nonempty : opts.toList ≠ [])
-    (h : finishWith reg binding.handle binding prior opts s = .ok pin t)
-    (earlier : ∃ x y roots, captureWithVerifyOptions reg.nix reg.client
-      ⟨reg.destination, tag, reg.storeDir⟩ roots (some binding.table) opts x = .ok prior y) :
-    Captured reg tag pin opts := by
-  obtain ⟨x, y, _, prev⟩ := earlier
-  obtain ⟨label, a, run⟩ := captured_scope (reg := reg) prev
-  unfold finishWith at h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  apply Triple.of_ok h; unfold Retention.receipt; vcgen <;> simp_all
-  · subst_vars; clear run prev
-    obtain ⟨_, b, actual⟩ := captured_scope (reg := reg) ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
-    exact ⟨b, _, actual⟩
-  · subst_vars; exact ⟨a, y, run⟩
-
-private theorem prepared {key : String} {b : Binding} {table : Table} (nonempty : opts.toList ≠ [])
-    {keep : Binding → Receipt → IO Retained}
-    (ok : prepareLockedWith reg key b table tag keep opts s = .ok pin t) :
-    (∃ a z, released reg key a = .ok false z) ∧
-    ∃ binding before u, keep binding before u = .ok pin t ∧
-      ∃ x y roots, captureWithVerifyOptions reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩
-        roots (some binding.table) opts x = .ok before y := by
-  apply Triple.of_ok ok; unfold prepareLockedWith
-  vcgen <;> subst_vars <;> try contradiction
-  all_goals first
-    | have eq := Bool.eq_false_iff.mpr ‹¬ _ = true›
-      rw [eq] at ‹released _ _ _ = _›; exact ⟨_, _, by assumption⟩
-    | exact ⟨_, _, _, ‹keep _ _ _ = _›, _, _, _, by assumption⟩
-
-private theorem withLock_ok {act : IO Retained} (ok : reg.withLock act s = .ok pin t) :
-    ∃ u v, act u = .ok pin v := by
-  apply Triple.of_ok ok; vcgen; subst_vars; exact ⟨_, _, by assumption⟩
+    Handle.decodeReference ref = .ok pin.handle ∧ Captured reg tag pin opts :=
+  observed_capture ok
 
 /-- Even a late installer must observe the absence of the release marker
 under the directory lock. Filesystem durability and lock exclusion are external. -/
@@ -346,18 +296,10 @@ public def Unreleased (reg : Registry) (key : String) : Prop :=
   ∃ a z, released reg key a = .ok false z
 
 /-- A successful install or repair checked the tombstone and the local closure. -/
-public theorem installed {key : String} {r : Receipt} (nonempty : opts.toList ≠ [])
+public theorem installed {key : String} {r : Receipt} (_nonempty : opts.toList ≠ [])
     (ok : reg.ensureWithVerifyOptions key r opts none s = .ok pin t) :
-    Unreleased reg key ∧ Captured reg r.scope.observation pin opts := by
-  unfold Registry.ensureWithVerifyOptions prepareBindingWith at ok
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  split at ok; · contradiction
-  dsimp only at ok
-  split at ok
-  · obtain ⟨_, _, body⟩ := withLock_ok ok
-    obtain ⟨active, b, before, _, finish, first⟩ := prepared nonempty body
-    exact ⟨active, pinned_finish nonempty finish first⟩
-  · rw [EIO.bind_throw_eq] at ok; contradiction
+    Unreleased reg key ∧ Captured reg r.scope.observation pin opts :=
+  ensured_capture ok
 
 end Retained
 

@@ -12,7 +12,7 @@ Follow the observation across its producers, adapters, consumers and laws. Compa
 change, not the size of a wrapper. The [library reuse survey](../manual/library-reuse-evidence.md) and
 [Lean 4.38 migration notes](../manual/lean-438-migration.md) distinguish checked correspondences from candidates.
 
-- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L105): an index must preserve
+- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L109): an index must preserve
   first occurrence or the complete ordered subsequence, as appropriate. Batch success accounts for a
   positional registered prefix and callbacks. Do not substitute the sequential proof: a later intent
   can already be durable when an earlier conflict stops callbacks. Read-only accounting can discard its
@@ -25,6 +25,16 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Reindex charges by name without equating absence to an explicit zero.
 - [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L129): an acquisition must refer to
   the held winner and exact occurrence. It does not establish physical entry, exit or release.
+
+- [Registry ownership](../manual/HydraDocs/Recovery.lean#L110): check the ordered assignment per shared
+  journal or ledger, not per connected component. Binding bytes discard manifest order, preflight does not.
+  Inspect generated code too: the old negative separation guard was recomputed inside the field scan.
+- [Exact closures](../manual/HydraDocs/Implementation/Stores.lean#L108): mark on discovery, not expansion.
+  Reject dangling references even when metadata and the offered answer both omit the target. See the
+  manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L102).
+- [Evidence boundaries](../manual/HydraDocs/Deployment.lean#L251): distinguish intent, authenticated
+  reply and sealed roster. A downstream transport must independently retain its original handles and
+  establish its writer identity. Loss of a local record does not establish freshness.
 
 The Carbon target is a projection, not a lower bound. Track implementation, services, proofs, manual and
 fixtures separately. Compare operations and retained storage, including sparse lookups, copies and extra

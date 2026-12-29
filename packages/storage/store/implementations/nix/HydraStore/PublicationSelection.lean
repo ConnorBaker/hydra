@@ -55,10 +55,12 @@ public def select (request : Request String String) (transcript : Realization.Ch
     match checked : request.select (exactView transcript.observed origin.table) with
     | none => none
     | some selected =>
+      let paths := transcript.terminal.paths request.names.val.card
       if names : selected.terminal = transcript.terminal.derivationPath ∧
           ∀ name, ∀ included : name ∈ request.names,
-            transcript.terminal.output? name = some (selected.output ⟨name, included⟩).path then
-        some ⟨selected, checked, names.1, fun name => names.2 name.1 name.2, scope.1, scope.2⟩
+            (paths.val.get name).map Prod.snd = some (selected.output ⟨name, included⟩).path then
+        some ⟨selected, checked, names.1,
+          fun name => by rw [← paths.property]; exact names.2 name.1 name.2, scope.1, scope.2⟩
       else none
   else none
 

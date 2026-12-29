@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraNixApi.DerivationEvidence
 import HydraFoundation.Config
+import HydraFoundation.Distinct
 import HydraFoundationIo.Process
 import HydraStore.PublicationEvidence
 import Std.Data.HashSet
@@ -123,8 +124,9 @@ public def publish (config : Config) (report : Iets.Report) : IO Result := do
   if selections.isEmpty then return .skipped
   config.validate
   let deadline := (← IO.monoMsNow) + config.timeoutMs
+  let outputs := job.outputs.lookupGroup Prod.fst selections.size
   let requests ← selections.mapM fun s => do
-    let selected ← IO.ofExcept (DerivationEvidence.request config.storeDir job s.output)
+    let selected ← IO.ofExcept (DerivationEvidence.request config.storeDir job s.output outputs.named)
     return (⟨s.output, selected⟩ : Σ name, DerivationEvidence.Request config.storeDir job name)
   let raw ← run config deadline #["--store", config.originStore, "derivation", "show", "--", job.drvPath]
   let document ← IO.ofExcept ((DerivationJson.parse raw).mapError reprStr)

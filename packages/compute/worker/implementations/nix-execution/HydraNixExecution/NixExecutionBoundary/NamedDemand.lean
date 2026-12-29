@@ -3,6 +3,7 @@ module
 public import HydraNixExecution.NixExecutionBoundary.Core
 public import HydraStore.PublicationSelection
 public import HydraNixExecution.NixExecutionBoundary.NamedDemand.Reference
+import HydraFoundation.Distinct
 
 /-! One prepared local derivation, an explicit finite set of requested names,
 and a joint terminal command. The descriptor version fixes both stores to
@@ -22,11 +23,20 @@ public def Work.installable (work : Work) : String :=
 /-- Validate all names in the same queried document before starting the child. -/
 public def Work.mode (work : Work) (doc : DerivationJson.Document) : Except String BuildMode := do
   let mut mode := BuildMode.standard
+  let job := work.job
+  let outputs := job.outputs.lookupGroup Prod.fst job.outputs.size
   for name in work.names do
-    let request ← DerivationEvidence.request "/nix/store" work.job name
+    let request ← DerivationEvidence.request "/nix/store" job name outputs.named
     let observed ← DerivationEvidence.observe request doc
     if BuildMode.ofDeclaration observed.declaration = .floating then mode := .floating
   return mode
+
+/-- With distinct terminal names and one matching declaration each, equal
+sizes witness a permutation; no sorting or repeated multiset erasure. -/
+public def matchesOutputs (outputs : Array (String × Option String)) (actual : Array (String × String)) : Bool :=
+  let reported := outputs.lookupGroup Prod.fst actual.size
+  actual.size == outputs.size && actual.allDistinctBy Prod.fst &&
+    actual.all (fun (name, path) => Outputs.agrees outputs name path reported.named)
 
 /-- Require one complete terminal report. No extra selected output may enter
 through a sibling declaration or through the captured reference closure. -/
@@ -35,8 +45,7 @@ public def Work.interpret (work : Work) (client : Nix.Client) (derivation report
   let doc ← (DerivationJson.parse derivation).mapError reprStr
   discard <| work.mode doc
   let bundle ← Realization.observeBuild client "/nix/store" doc work.derivation report
-  unless client.store == "local" && decide ((bundle.outputs.toList.map Prod.fst).Perm work.names)
-      && bundle.outputs.all (fun (name, path) => Outputs.agrees work.job.outputs name path) do
+  unless client.store == "local" && matchesOutputs work.job.outputs bundle.outputs do
     throw "joint report differs from admitted names or paths"
   Realization.observeGeneratedChain bundle []
 

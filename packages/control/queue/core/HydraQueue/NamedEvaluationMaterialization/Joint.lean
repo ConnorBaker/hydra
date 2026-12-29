@@ -4,6 +4,8 @@ public import HydraFoundation.Config.Derive
 public import HydraQueue.ReportMaterialization
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraFoundation.Hex
+import HydraFoundation.Distinct
+import HydraNixApi.Outputs
 import HydraQueue.DurableQueue.EnrollmentPlacements
 
 /-! One immutable family selected before reading the report. The registry
@@ -60,15 +62,15 @@ structure Projection (rule : Rule) (job : Iets.Job) where
   names : entries.map Prod.fst = rule.outputs
   unique : ∀ row ∈ entries, job.outputs.toList.filter (·.1 == row.1) = [row]
 
-/-- Preserve unknown paths and reject duplicate or missing requested rows. -/
+/-- Read in request order, preserving floating paths. A repeated declaration
+invalidates only its own name; siblings need not be unique. -/
 def project (rule : Rule) (job : Iets.Job) : Except String (Projection rule job) := do
-  unless !rule.outputs.isEmpty && decide (rule.outputs.Pairwise (· < ·)) do
+  unless Outputs.ordered rule.outputs do
     throw "expected nonempty, strictly ordered output names"
-  let selected := job.outputs.filter (fun row => rule.outputs.contains row.1)
-  let entries := (selected.qsort (fun x y => x.1 < y.1)).toList
-  if exact : entries.map Prod.fst = rule.outputs ∧
-      ∀ row ∈ entries, job.outputs.toList.filter (·.1 == row.1) = [row] then
-    return ⟨entries, exact.1, exact.2⟩
+  let groups := job.outputs.lookupGroup Prod.fst rule.outputs.length
+  let entries := rule.outputs.flatMap groups.get
+  if exact : entries.map Prod.fst = rule.outputs ∧ ∀ row ∈ entries, groups.get row.1 = [row] then
+    return ⟨entries, exact.1, by simpa only [groups.get_eq] using exact.2⟩
   throw "report does not contain every requested name exactly once"
 
 /-- Preserve report provenance and all original declarations independently

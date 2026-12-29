@@ -248,8 +248,8 @@ tag := "promotion-deployment"
 Deployment and recovery refinements
 :::
 
-:::definition "grouped-installation-evidence" (parent := "deployment-refinement") (lean := "Hydra.GroupedInstallation.Mode, Hydra.GroupedInstallation.Action, Hydra.GroupedInstallation.Evidence, Hydra.GroupedInstallation.decide")
-For one named step distinguish an unused prefix, the irreversible intent to dispatch, an original receipt and the observed current state. A fence concerns the old actor; it is not a positive route challenge.
+:::definition "grouped-installation-evidence" (parent := "deployment-refinement") (lean := "Hydra.GroupedInstallation.Mode, Hydra.GroupedInstallation.Step, Hydra.GroupedInstallation.Evidence, Hydra.GroupedInstallation.decide")
+For a named step distinguish unused, intent only, authenticated receipt, completed roster and invalid history. An orphan reply or a seal without its receipt cannot authorize recovery. A matching live observation is independent: it cannot replace an absent roster seal. A fence concerns the prior actor; it is not a positive route challenge.
 :::
 
 :::theorem "grouped-installation-decisions" (parent := "deployment-refinement") (uses := "grouped-installation-evidence") (lean := "Hydra.GroupedInstallation.issue_iff, Hydra.GroupedInstallation.resume_after_publication, Hydra.GroupedInstallation.no_replay, Hydra.GroupedInstallation.ambiguous")
@@ -276,7 +276,7 @@ Per-scope route authorities compare predecessor and watermark before withholding
 The closing epoch’s verified applied cut defines the fence; checked installation preserves its protected prefix, whereas equal lineage names and increasing offsets alone can hide divergence.
 :::
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "fenced-route-refinement, destination-publication-authority") (lean := "Hydra.Completion.Promotion.SharedWriter.activate_checked, Hydra.Completion.Promotion.SharedWriter.Consumed.install, Hydra.Completion.Promotion.SharedWriter.extensible_scope_admitted")
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "fenced-route-refinement, destination-publication-authority") (lean := "Hydra.Completion.Promotion.SharedWriter.activate_checked, Hydra.Completion.Promotion.SharedWriter.Consumed.install, Hydra.Completion.Promotion.SharedWriter.extensible_scope_admitted, Hydra.Completion.Promotion.SharedWriter.Replay.protected_services")
 Shared-writer activation freezes the scope inventory and installs the verified switch once per consumed supervisor cell, publishing independent routes from ordered replay covering each route’s protected cut while admitting extensible scopes participating in the membership freeze.
 :::
 

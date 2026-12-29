@@ -29,6 +29,7 @@ variable {OperationId Claimant Descriptor Decision Read : Type}
 
 namespace Hydra.Controller.AdmissionLoop
 
+set_option experimental.vcgen true in
 /-- Every entry in a completed inventory sweep has an observation of its
 actual recovery, even if a journal or authority call returned an error. -/
 public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
@@ -40,38 +41,37 @@ public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Clai
     ∀ call ∈ pending, ∃ receipt a b,
       PreparedGrant.recoverReceipt journal authority call a = ⟨receipt, b⟩ ∧
       Observation.recovered call receipt ∈ observations := by
-  unfold recoverPending at run; rw [← Array.forIn_toList] at run
-  simp only [← Array.mem_toList_iff (xs := pending)]
-  generalize pending.toList = calls at *; generalize (#[] : Array (Observation OperationId Claimant Descriptor)) = log at run
-  let covered := fun c => ∃ r a b, PreparedGrant.recoverReceipt journal authority c a = ⟨r, b⟩ ∧ Observation.recovered c r ∈ observations
-  suffices (∀ e ∈ log, e ∈ observations) ∧ ∀ c ∈ calls, covered c from this.2
-  induction calls generalizing s log with
-  | nil => simp only [List.forIn_nil, BaseIO.bind_eq, BaseIO.pure_eq] at run; cases run; simp
-  | cons call calls ih =>
-    simp only [BaseIO.bind_eq] at ih
-    by_cases stop : (IO.checkCanceled s).val = true
-    · simp [List.forIn_cons, BaseIO.bind_eq, BaseIO.pure_eq, stop] at run
-    simp only [List.forIn_cons, BaseIO.bind_eq, stop, Bool.false_eq_true, ↓reduceIte] at run
-    generalize read : PreparedGrant.recoverReceipt journal authority call (IO.checkCanceled s).state = receipt at run
-    rcases receipt with ⟨receipt, v⟩
-    have finish (next : Array (Observation OperationId Claimant Descriptor))
-        (keep : ∀ e ∈ log.push (.recovered call receipt), e ∈ next)
-        (rest : (∀ e ∈ next, e ∈ observations) ∧ ∀ c ∈ calls, covered c) :
-        (∀ e ∈ log, e ∈ observations) ∧ ∀ c ∈ call :: calls, covered c :=
-      ⟨fun e h => rest.1 _ (keep _ (Array.mem_push_of_mem _ h)),
-        List.forall_mem_cons.mpr ⟨⟨_, _, _, read, rest.1 _ (keep _ (by simp))⟩, rest.2⟩⟩
-    -- Only an empty lookup can append another observation before the tail.
-    rcases receipt with _ | _ | _ | _ | ⟨(_ | (_ | _)), (_ | _)⟩
-    all_goals try (simp only [BaseIO.pure_eq] at run; exact finish _ (fun _ h => h) (ih _ run))
-    by_cases cancel : (IO.checkCanceled v).val = true
-    · simp [BaseIO.bind_eq, BaseIO.pure_eq, cancel] at run
-    simp only [BaseIO.bind_eq, BaseIO.pure_eq, cancel, Bool.false_eq_true, ↓reduceIte] at run
-    exact finish _ (fun _ h => Array.mem_push_of_mem _ h) (ih _ run)
+  apply Triple.of_BaseIO run
+  unfold recoverPending
+  vcgen invariants · fun pref suff acc _ =>
+    (suff = [] ∧ ∃ log, acc.1 = some (true, log)) ∨
+    (acc.1 = none ∧ ∀ c ∈ pref, ∃ r a b, PreparedGrant.recoverReceipt journal authority c a = ⟨r, b⟩ ∧
+      Observation.recovered c r ∈ acc.2)
+  case vc1 => exact .inr fun _ h => nomatch h
+  case vc2 => grind only
+  case vc3 ih h eq _ c mem =>
+    simp only [h, reduceCtorEq, exists_false, and_false, false_or, true_and,
+      Std.Internal.ForIn.toList_array, Array.mem_toList_iff] at ih
+    exact (Prod.mk.inj eq).2 ▸ ih c mem
+  case vc4 | vc5 => exact .inl ⟨_, rfl⟩
+  case vc6 | vc7 =>
+    right; intro c hc
+    grind only [List.mem_append, List.mem_singleton, Array.mem_push]
+
+/-- A policy denial rules out its entire generation for the rest of this batch,
+but in later batches only the exact calls in its ordered bucket stay excluded. -/
+public theorem policy_exact [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (denied : Array (Call OperationId Claimant Descriptor)) (seen batch : Nat)
+    (call : Call OperationId Claimant Descriptor) :
+    refusal batch call (some .pending) = some .pendingCall ∧
+    refusal batch call (some .attempted) = some .earlierCandidate ∧
+    refusal batch call (some (.policy seen (denied.filter (·.key == call.key)))) =
+      if seen == batch || denied.contains call then some .earlierCandidate else none := by
+  simp only [refusal, Bool.or_eq_true, Array.contains_iff_mem, Array.mem_filter, beq_iff_eq, and_true]
 
 end Hydra.Controller.AdmissionLoop
 
 namespace Hydra.Controller.LiveAdmission
-set_option experimental.vcgen true in
 /-- The recheck uses only this observation. Failure or absence returns
 a deferral in the state left by the reader. -/
 public theorem Routes.guard_run (routes : IO (Routes OperationId Claimant Descriptor))
@@ -82,16 +82,12 @@ public theorem Routes.guard_run (routes : IO (Routes OperationId Claimant Descri
       match routes s with
       | .error _ u => .ok none u
       | .ok ready u => if ready call then authorize call submit u else .ok none u := by
-  cases hr : routes s with
-  | error _ u => simpa [hr] using show Routes.guard routes authorize call submit s = .ok none u from
-      Triple.ok_of (by unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD])
-  | ok ready u =>
-    cases yes : ready call
-    · simpa [hr, yes] using show Routes.guard routes authorize call submit s = .ok none u from
-        Triple.ok_of (by unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD])
-    · simpa [hr, yes] using show Routes.guard routes authorize call submit s = authorize call submit u from by
-        cases ha : authorize call submit u <;> [apply Triple.ok_of; apply Triple.error_of] <;>
-          unfold Routes.guard Routes.observe <;> vcgen <;> simp_all [Except.toOption, Option.getD]
+  simp only [Routes.guard, Routes.observe, EIO.bind_eq, EIO.lift_BaseIO_eq, BaseIO.bind_eq,
+    EIO.toBaseIO_eq, BaseIO.pure_eq]
+  cases routes s with
+  | error => exact EIO.pure_eq _ _
+  | ok ready u => cases h : ready call <;> simp only [Except.toOption, Option.getD, h,
+      Bool.false_eq_true, ↓reduceIte, EIO.pure_eq]
 
 /-- A reported submission requires an affirmative observation for the
 exact call and the original authorization on the same action. -/

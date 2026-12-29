@@ -1,37 +1,16 @@
 module
 
-public import HydraRegistryShardSQLite.IetsCoverage
-public import HydraRegistryShardSQLite.IetsRun
-public import HydraRegistryShardSQLite.Sealing
-public import HydraEvaluationLaws.Remote.Poll
-public import HydraEvaluationLaws.Execution.DistributedEvaluation
-public import HydraEvaluationLaws.Execution.ShardAuthority
-public import HydraFoundationProof.WP
-import Batteries.Lean.LawfulMonad
-import Init.Internal.Order.While
-import all HydraEvaluation.IetsJournal.Reader
-import all HydraEvaluationApi.Journal
-import all HydraEvaluationApi.Remote
-import all HydraEvaluationShards.ParallelEvaluation
-import all HydraRegistryShardSQLite.IetsCoverage
-import all HydraRegistryShardSQLite.IetsRun
-import all HydraRegistryShardSQLite.ReplayCheckpoint
-import all HydraRegistryShardSQLite.Registry
-import all HydraRegistryShardSQLite.Sealing
-import all HydraRegistryShards.ShardAuthority.Materialize
 public import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement.Core
 import all HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement.Core
+import all HydraRegistryShardSQLite.Sealing
 
 namespace Hydra.Controller.ShardAuthority.Refinement
 
-open Hydra.Evaluator Hydra.Evaluation Hydra.WP Std.WP
+open Hydra.Evaluator Hydra.Evaluation
 open IetsCoverage (Manifest)
 open IetsRun (Config)
 open Sealing (Observation ChildReplay)
-open scoped Hydra.WP
-set_option experimental.vcgen true
 variable {E : Type} {c : Config E}
-variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : World}
 
 /-- Positive facts observed across reads, independent of order, multiplicity
 and the availability of terminal markers. -/
@@ -48,19 +27,18 @@ private theorem common (possible : (allowed c.input).Nonempty) (combine : Direct
   exact ⟨answer, permitted, fun _ ⟨view, member, found⟩ => explains view member _ _ found⟩
 
 variable {obs : Observation} {coverage : Sealing.Coverage} {cert : Sealing.CertifiedCoverage} {m : Manifest}
-private theorem assignment_eq {a b : SQLite.Assignment} (h : a.epoch = b.epoch) (w : some a.worker = some b.worker) : a = b := by cases a; cases b; simp_all
 /-- Recover the exact child for an entry's settlement. -/
 private theorem reconciled (checked : obs.certify coverage = some cert) {entry : SQLite.Entry} (member : entry ∈ obs.frontier.entries)
     {report : SQLite.Report} (physical : report ∈ obs.physical) {s e : String} {children : Array SQLite.Obligation}
     (terminal : entry.terminal = some (.settle report.shard report.assignment s e children)) :
     ∃ child ∈ coverage.children, report ∈ child.positives := by
-  have matched := Sealing.checked_entry checked member; obtain ⟨child, found, _, _, shard, epoch, worker, contains⟩ := Sealing.Observation.certify_reconciles_positives checked member
-  refine ⟨child, found, (contains report).mpr ⟨physical, ?_⟩⟩
-  cases settlement : Sealing.settledUnder entry with
-  | none => simp [Sealing.matchesEntry, settlement] at matched
-  | some p =>
-    obtain ⟨ident, stamp, writer, _, _, _, settled⟩ := Sealing.settlementBinding settlement; rw [terminal] at settled; have same := SQLite.Command.settle.inj (Option.some.inj settled)
-    exact ⟨same.1.trans (ident.trans shard.symm), same.2.1.trans (assignment_eq (stamp.trans epoch.symm) (writer.trans worker.symm))⟩
+  obtain ⟨child, settled, first, _, _, rows⟩ := Sealing.checked_entry checked member
+  obtain ⟨_, _, _, _, _, _, command⟩ := Sealing.settlementBinding settled
+  have same := SQLite.Command.settle.inj (Option.some.inj (terminal.symm.trans command))
+  refine ⟨child, Array.mem_of_find?_eq_some first, ?_⟩
+  simp only [rows, Array.mem_mergeSort, Array.mem_filter, beq_iff_eq, Prod.mk.injEq]
+  exact ⟨physical, same.1, same.2.1⟩
+
 /-- Physical replay correspondence required for each child. Connect retained
 ordinals and assignments to the completed cursor independently of the
 meaning of the jobs. -/
@@ -86,12 +64,7 @@ private theorem recovered (closed : m.certify obs = some cert.evidence) (checked
       latest ∈ obs.physical ∧ latest.name = name ∧ latest.fact = first.fact ∧
       (∃ entry ∈ obs.frontier.entries, ∃ s e successors, entry.terminal = some (.settle latest.shard latest.assignment s e successors)) ∧
       ∃ child ∈ coverage.children, latest ∈ child.positives ∧ ∃ view ∈ views, view.Replays child ∧ view.Cites latest := by
-  have bound : obs.frontier.parent.root.scope = m.evidence ∧ cert.evidence = m.evidence := by
-    unfold Manifest.certify at closed; split at closed <;> try contradiction
-    exact ⟨beq_iff_eq.mp (Bool.and_eq_true_iff.mp ‹_›).1, (Option.some.inj closed).symm⟩
-  have covered : m.member obs.frontier.parent cert.evidence name = true := by
-    obtain ⟨job, mem, same⟩ := required; simp only [Manifest.member, bound.1, bound.2, beq_self_eq_true, Bool.true_and]
-    obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp mem; exact Array.any_eq_true.mpr ⟨i, h, beq_iff_eq.mpr same⟩
+  have covered := (IetsCoverage.Manifest.certify_covers closed (name := name)).mpr required
   obtain ⟨_, first, _, _, found, parent, _, latest, entry, _, _, _, physical, _, key, fact, member, terminal⟩ := Manifest.certify_requires_positive closed covered
   obtain ⟨child, hc, hr⟩ := reconciled checked member physical terminal; obtain ⟨view, hv, evidence⟩ := backed child hc; have ⟨_, _, _, _, _, _, _, _, witnessed⟩ := evidence
   exact ⟨first, latest, by simp [Sealing.Observation.lookup, found], parent, physical, key, fact, ⟨entry, member, _, _, _, terminal⟩, child, hc, hr, view, hv, evidence, witnessed latest hr⟩

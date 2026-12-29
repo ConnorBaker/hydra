@@ -110,54 +110,16 @@ public theorem verdict_iff
       name ∈ unresolved →
       guardedVerdict obs member diagnostics unresolved name = .unknown) := by
   classical
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro report
-    cases hrep : obs.canonical.find? (·.name == name) with
-    | some r => simp [guardedVerdict, hrep]
+  cases first : obs.canonical.find? (·.name == name) with
+  | some report => simp [guardedVerdict, first]
+  | none =>
+    cases diag : diagnostics name with
+    | some d => simp [guardedVerdict, first, diag]
     | none =>
-      cases hdiag : diagnostics name with
-      | some d => simp [guardedVerdict, hrep, hdiag]
-      | none =>
-        by_cases hun : name ∈ unresolved
-        · simp [guardedVerdict, hrep, hdiag, hun]
-        · cases hl : obs.lookup member name <;> simp [guardedVerdict, hrep, hdiag, hun, hl]
-  · intro diag
-    cases hrep : obs.canonical.find? (·.name == name) with
-    | some r => simp [guardedVerdict, hrep]
-    | none =>
-      cases hdiag : diagnostics name with
-      | some d => simp [guardedVerdict, hrep, hdiag]
-      | none =>
-        by_cases hun : name ∈ unresolved
-        · simp [guardedVerdict, hrep, hdiag, hun]
-        · cases hl : obs.lookup member name <;> simp [guardedVerdict, hrep, hdiag, hun, hl]
-  · have habs := Sealing.Observation.lookup_absent_iff obs member name
-    cases hrep : obs.canonical.find? (·.name == name) with
-    | some r => simp [guardedVerdict, hrep]
-    | none =>
-      cases hdiag : diagnostics name with
-      | some d => simp [guardedVerdict, hrep, hdiag]
-      | none =>
-        by_cases hun : name ∈ unresolved
-        · simp [guardedVerdict, hrep, hdiag, hun]
-        · cases hl : obs.lookup member name with
-          | absent =>
-            have hseal := (habs.mp hl).2
-            simp [guardedVerdict, hrep, hdiag, hun, hl, hseal]
-          | present r =>
-            have hne : obs.lookup member name ≠ .absent := by simp [hl]
-            simp only [guardedVerdict, hrep, hdiag, hun, hl, not_false_eq_true, ↓reduceIte,
-              reduceCtorEq, false_iff, true_and]
-            intro hseal
-            exact hne (habs.mpr ⟨hrep, hseal⟩)
-          | error e => exact e.elim
-          | unknown =>
-            have hne : obs.lookup member name ≠ .absent := by simp [hl]
-            simp only [guardedVerdict, hrep, hdiag, hun, hl, not_false_eq_true, ↓reduceIte,
-              reduceCtorEq, false_iff, true_and]
-            intro hseal
-            exact hne (habs.mpr ⟨hrep, hseal⟩)
-  · intro hrep hdiag hun
-    simp [guardedVerdict, hrep, hdiag, hun]
+      by_cases pending : name ∈ unresolved
+      · simp [guardedVerdict, first, diag, pending]
+      · have absence := Sealing.Observation.lookup_absent_iff obs member name
+        cases answer : obs.lookup member name <;>
+          simpa [guardedVerdict, first, diag, pending, answer] using absence
 
 end Hydra.Evaluation.DistributedRefinement

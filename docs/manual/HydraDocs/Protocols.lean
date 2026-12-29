@@ -116,16 +116,16 @@ Choreography and endpoint sessions
 CSLib Mech specifies local computations, messages, and branch selections in one global program (lacking asynchronous communication and recursive procedures).
 :::
 
-:::theorem "projected-dialogue" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.Dialogue.endpoint_projection, Hydra.Protocol.Dialogue.trace, Hydra.Protocol.Dialogue.completed_trace")
-Projecting a finite transcript onto both roles delivers the whole transcript in order from arbitrary stores; every finite run delivers a prefix, and joint termination requires exactly the prescribed communications.
+:::theorem "projected-dialogue" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Sessions.Transcript.Routing.projects, Hydra.Sessions.Transcript.Spec.residual, Hydra.Sessions.Transcript.Spec.completed_trace")
+For one script with distinct peers for each message, the projected endpoints can deliver the prescribed transcript in order from arbitrary stores. When a common participant mediates every message, each run consumes a prefix and leaves the projected suffix, and joint termination requires the whole trace. In a two-party dialogue the client is such a participant. Delivery does not validate a script or correlate endpoints projected from different scripts.
 :::
 
 :::definition "authority-call-session" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.Exchange, Hydra.Protocol.AuthorityCall.Delivered, Hydra.Protocol.Progress.exchange, Hydra.Protocol.ReservationGrant.retryable, Hydra.Protocol.CompletionRecovery.exchange")
 One request-indexed choreography handles both command-specific and uniform replies. The caller retains the request on every event. Its policy decides separately whether a cut or a particular reply permits retry.
 :::
 
-:::theorem "authority-call-exchange" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.service_trace, Hydra.Protocol.AuthorityCall.projected_iff")
-Each permitted reply admits a terminating exchange. For a uniform reply type, terminating exchanges project to exactly the traces accepted by the one-shot `RequestReply.caller`. Retry traces can span multiple exchanges.
+:::theorem "authority-call-exchange" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.service_trace, Hydra.Protocol.AuthorityCall.projected_iff, Hydra.Sessions.RequestReplyChoreo.trace_iff, Hydra.Sessions.RequestReplyChoreo.request_trace_iff")
+A unary exchange either has not started, has written the request into the server cell with a reply pending, or has also written an allowed reply into the client cell and terminated. For fixed initial endpoints and store, the trace fixes the entire residual network and store. Each permitted reply admits a terminating exchange from every prior service cell. With an injective request encoding, only the original singleton request reaches that pending configuration. Even an answer relation allowing no reply can reach it. For a uniform reply type, terminating exchanges project to exactly the traces accepted by the one-shot `RequestReply.caller`. Retry traces can span multiple exchanges.
 :::
 
 :::theorem "authority-call-retry" (parent := "protocols") (uses := "authority-call-exchange, authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.trace_keeps_request, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.project_retry")
@@ -266,8 +266,8 @@ Bounded pull choreography and retry transport checking attempt, source, position
 
 {session_table HydraDocs.SessionDiagramData.evaluationPagesTable "Remote report reader transitions"}
 
-:::theorem "bounded-page-delivery-refinement" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-session, report-delivery-refinement") (lean := "Hydra.Protocol.EvaluationPages.exchange_trace, Hydra.Protocol.PagedReportDelivery.trace_refines_prefix, Hydra.Protocol.EvaluationSettlement.release_requires_whole_attempt")
-Finite paths preserve attempt/source and advance by accepted report count; exhaustion retries hold the cursor fixed, halve the positive limit, and refine the local inbox without establishing name coverage.
+:::theorem "bounded-page-delivery-refinement" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-session, report-delivery-refinement") (lean := "Hydra.Protocol.EvaluationPages.exchange_trace, Hydra.Protocol.EvaluationPages.page_exchange, Hydra.Protocol.PagedReportDelivery.trace_refines_prefix, Hydra.Protocol.EvaluationSettlement.release_requires_whole_attempt")
+The network can deliver an arbitrary reply. An accepted page additionally has a typed response at the advanced cursor. Finite paths preserve attempt/source and advance by accepted report count; exhaustion retries hold the cursor fixed, halve the positive limit, and refine the local inbox without establishing name coverage.
 :::
 
 :::theorem "ordered-range-session" (parent := "remote-evaluation-protocol") (uses := "placement-caller-session, bounded-page-delivery-refinement, projected-dialogue") (lean := "Hydra.Protocol.RangeSession.page_exchange_iff, Hydra.Protocol.RangeSession.Complete.progress, Hydra.Protocol.RangeSession.crossed")
@@ -393,8 +393,8 @@ Worker pool sessions
 {choreography_sequence HydraDocs.ChoreographyDiagramData.contractWorker "Worker 7 has no charge. Grant count 3 guards closure and provider version v5 guards the write. The local clock read is hidden."}
 {choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, observes a changed version with instance B ready and reopens launches for B."}
 
-:::theorem "warm-pool-fleet-turn" (parent := "warm-pool-sessions") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Inspection.matched_iff")
-The scaler interleaves serial lane transcripts independently (`scaledDown` closes against grant count and provider version; `activated` checks version, desired replica, and serving instance before reopening); successful reads match a gate iff `desired = 1` and both name the same serving instance.
+:::theorem "warm-pool-fleet-turn" (parent := "warm-pool-sessions") (uses := "mech-syntax") (lean := "Hydra.Sessions.Transcript.Routing.endpoint_projection, Hydra.Protocol.WarmPool.wrong_instance, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Inspection.matched_iff")
+Projection can also deliver a literal activation naming the wrong instance. The fleet model interleaves serial lane transcripts independently (`scaledDown` closes against grant count and provider version; `activated` checks version, desired replica, and serving instance before reopening); successful reads match a gate iff `desired = 1` and both name the same serving instance.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.baselinePoll "One successful poll. A new challenge can return the same interval as an earlier poll."}
@@ -410,8 +410,8 @@ Inventory and per-generation reconciliation
 
 {session_table HydraDocs.SessionDiagramData.reconciliationTable "Reconciliation cycle transitions"}
 
-:::theorem "dispatch-reconciliation-paths" (parent := "reconciliation-protocol") (uses := "grant-receipt-replay") (lean := "Hydra.Protocol.Reconciliation.Cycle.sessionPath, Hydra.Protocol.Reconciliation.Cycle.exchangeTrace, Hydra.Controller.ReconciliationTrace.Witness.exchangeTrace")
-Each cycle reads keys first (stopping on failure or absent dispatch), preserves generation and assignment on worker messages, returns the decision matching grant history, and projects observed witnesses to terminating endpoints in order.
+:::theorem "dispatch-reconciliation-paths" (parent := "reconciliation-protocol") (uses := "grant-receipt-replay") (lean := "Hydra.Protocol.Reconciliation.Cycle.sessionPath, Hydra.Protocol.Reconciliation.Cycle.exchangeTrace, Hydra.Controller.ReconciliationTrace.Witness.exchangeTrace, Hydra.Controller.ReconciliationTrace.Recorded.uncertain")
+A cycle reads keys first. Its work branch preserves the generation and assignment on worker messages and derives the receipt from the supplied decision state, which can differ from the lookup state. Observed witnesses project to terminating endpoints in order. Losing the resolution reply leaves the transcript through submission, not evidence for or against a commit.
 :::
 
 # Replay, retention, and joint observation

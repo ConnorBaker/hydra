@@ -2,6 +2,7 @@ module
 
 public import HydraNixApi.DerivationEvidence
 public import HydraWorker.Protocol.WorkerControl.Joint
+import HydraFoundation.Distinct
 import HydraStoreApi.Retention.Handle
 import HydraNixApi.Nix.Path
 
@@ -27,15 +28,16 @@ private def tag := "hydra-realization:2:"
 Reject selectors, unrootable names and malformed addresses before admission. -/
 public def encode (work : Work) : Except String String := do
   let text := tag ++ (toJson work).compress
-  unless text.utf8ByteSize ≤ 8192 && !work.names.isEmpty &&
-      decide (work.names.Pairwise (· < ·)) &&
+  unless text.utf8ByteSize ≤ 8192 && Outputs.ordered work.names &&
       (Nix.pathName? "/nix/store" work.derivation).isSome do
     throw "expected one local derivation and a sorted nonempty selection"
+  let job := work.job
+  let outputs := job.outputs.lookupGroup Prod.fst job.outputs.size
   for (name, literal) in work.outputs do
-    unless name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c) &&
+    unless name.toList.all Nix.isNameChar &&
         literal.all (fun path => (Nix.pathName? "/nix/store" path).isSome) do
       throw "invalid local output name or path"
-    discard <| DerivationEvidence.request "/nix/store" work.job name
+    discard <| DerivationEvidence.request "/nix/store" job name outputs.named
   return text
 
 /-- Reject legacy, malformed and noncanonical launch descriptions. -/
@@ -66,9 +68,8 @@ public def readReference (owner : Subject) (bytes : ByteArray) : Option (List Ro
   let (supplied, entries) ← ((Json.parse text).bind (fromJson? (α := Subject × List Row))).toOption
   guard (supplied = owner ∧ (toJson (owner, entries)).compress = text)
   let work ← (decode owner.descriptor).toOption
-  guard (entries.map Row.name = work.names)
-  guard (entries.all fun row => !row.narHash.isEmpty &&
-    (Nix.pathName? "/nix/store" row.path).isSome && Outputs.agrees work.job.outputs row.name row.path)
+  guard (entries.all₂ (fun row output => row.name == output.1 && !row.narHash.isEmpty &&
+    (Nix.pathName? "/nix/store" row.path).isSome && output.2.all (· == row.path)) work.outputs)
   return entries
 
 open Hydra.Protocol.WorkerControl.Joint (Request)

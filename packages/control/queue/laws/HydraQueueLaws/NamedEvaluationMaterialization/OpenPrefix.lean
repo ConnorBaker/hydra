@@ -1,11 +1,15 @@
 module
 
 public import HydraNixApi.Report
+public import HydraQueue.NamedEvaluationMaterialization.Joint
+import all HydraQueue.NamedEvaluationMaterialization.Joint
+import HydraNixApi.Outputs
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraQueue.ReportMaterialization
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueue.NamedEvaluationMaterialization.Selection
+import HydraFoundation.Distinct
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraQueue.ReportMaterialization.Core
 import all HydraIngestion.Ingestion
@@ -16,6 +20,34 @@ import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 runtime request-list specialization for named Iets jobs. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization
+
+namespace Joint
+
+open Hydra.Evaluator
+
+/-- An ordered request with an exact witness returns that very projection.
+No distinctness assumption on unrelated declarations is required. -/
+public theorem project_complete (rule : Rule) (job : Iets.Job) (p : Projection rule job)
+    (ordered : rule.outputs ≠ [] ∧ rule.outputs.Pairwise (· < ·)) : project rule job = .ok p := by
+  have flat : (rule.outputs.flatMap fun name => job.outputs.toList.filter (·.1 == name)) = p.entries := by
+    have aux (ys : List (String × Option String))
+        (h : ∀ row ∈ ys, job.outputs.toList.filter (·.1 == row.1) = [row]) :
+        ((ys.map Prod.fst).flatMap fun name => job.outputs.toList.filter (·.1 == name)) = ys := by
+      induction ys with
+      | nil => rfl
+      | cons row rows ih =>
+        rw [List.forall_mem_cons] at h
+        simp only [List.map_cons, List.flatMap_cons, h.1, ih h.2, List.singleton_append]
+    simpa only [p.names] using aux p.entries p.unique
+  have order := (Outputs.ordered_iff _).mpr ordered
+  have law := (job.outputs.lookupGroup Prod.fst rule.outputs.length).get_eq
+  simp only [project, order, ↓reduceIte, law, flat]
+  split
+  · rfl
+  · rename_i bad
+    exact False.elim (bad ⟨p.names, p.unique⟩)
+
+end Joint
 
 section Refinement
 
@@ -33,15 +65,9 @@ public theorem mem_selectedOutputs_iff (rules : Array Rule) (name : List String)
     output ∈ selectedOutputs rules name job ↔
       (∃ rule ∈ rules, rule.name = name ∧ rule.output = output) ∧
       ∃ path, (output, path) ∈ job.outputs := by
-  rw [selectedOutputs, Array.mem_filterMap]; constructor
-  · rintro ⟨rule, member, selected⟩; split at selected
-    · rename_i h; obtain ⟨same, found⟩ := Bool.and_eq_true_iff.mp h
-      obtain ⟨i, bound, present⟩ := Array.any_eq_true.mp found; obtain rfl := Option.some.inj selected
-      exact ⟨⟨rule, member, eq_of_beq same, rfl⟩, job.outputs[i].2, by rw [← eq_of_beq present]; exact Array.getElem_mem bound⟩
-    · contradiction
-  · rintro ⟨⟨rule, member, same, rfl⟩, path, present⟩
-    obtain ⟨i, bound, equal⟩ := Array.mem_iff_getElem.mp present
-    exact ⟨rule, member, ite_eq_left (Bool.and_eq_true_iff.mpr ⟨by simp [same], Array.any_eq_true.mpr ⟨i, bound, by simp [equal]⟩⟩)⟩
+  simp only [selectedOutputs, Array.lookupByKey_eq, Array.mem_filter, Array.mem_map,
+    Array.find?_isSome, Prod.exists, beq_iff_eq, and_assoc]
+  simp
 
 variable {Source Id InputKey Provenance Outcome Evidence : Type}
 

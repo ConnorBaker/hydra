@@ -2,6 +2,7 @@ module
 
 public import HydraQueue.NamedPlacement
 public import HydraNixApi.Report
+import HydraFoundation.Distinct
 
 /-! An evaluator's configured rules determine which positive answers
 justify realization requests. The caller restricts the rules to the
@@ -31,7 +32,8 @@ public structure Rule where
 /-- Select the configured outputs present in the first accepted positive
 answer at this exact segmented name. An unresolved path still names an output. -/
 public def selectedOutputs (rules : Array Rule) (name : List String) (job : Iets.Job) : Array String :=
-  rules.filterMap fun rule =>
-    if rule.name == name && job.outputs.any (·.1 == rule.output) then some rule.output else none
+  let requested := (rules.filter (·.name == name)).map Rule.output
+  let available := job.outputs.lookupByKey Prod.fst requested.size
+  requested.filter fun output => (available.get output).isSome
 
 end Hydra.Controller.NamedEvaluationMaterialization

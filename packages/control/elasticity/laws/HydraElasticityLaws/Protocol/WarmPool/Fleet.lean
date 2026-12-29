@@ -12,18 +12,20 @@ warm-pool fleet lanes. -/
 
 namespace Hydra.Protocol.WarmPool.Fleet
 
-open Cslib
+open Cslib Cslib.StatefulProcesses Hydra.Sessions
 
 variable {Lane : Type} [DecidableEq Lane]
 
 /-- One tagged rendezvous advances just that lane's projected roles. -/
-@[expose] public def parallel (Lane : Type) : LTS (Lane → Configuration) (Lane × Label) where
-  Tr x event y := network.Tr (x event.1) event.2 (y event.1) ∧
+@[expose] public def parallel (Lane : Type) :
+    LTS (Lane → Cfg Role (Transcript.sig Role Message) Empty Empty) (Lane × Cfg.TrLabel.{0} Role Empty) where
+  Tr x event y := Cfg.lts.Tr (x event.1) event.2 (y event.1) ∧
     ∀ j, j ≠ event.1 → y j = x j
 
 /-- Start one network per lane on its ordered transcript. -/
-@[expose] public def initial (messages : Lane → List Message) (stores : Lane → Store)
-    (i : Lane) : Configuration := ⟨endpoint (messages i), stores i⟩
+@[expose] public def initial (messages : Lane → List Message)
+    (stores : Lane → (Transcript.sig Role Message).Store) (i : Lane) :
+    Cfg Role (Transcript.sig Role Message) Empty Empty := ⟨spec.endpoint (messages i), stores i⟩
 
 open Hydra.Controller.WarmPool Hydra.WP Std.WP
 open Hydra.Controller.WarmPool.Fleet (State turn)

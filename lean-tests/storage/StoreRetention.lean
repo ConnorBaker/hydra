@@ -89,6 +89,13 @@ private def auditRetained (directory : System.FilePath) (registry : Registry)
   require (!checkRequisites receipt.table root.path (expected.filter (· != leaf)))
     "accepted a recursive answer with a missing leaf"
   let some row := receipt.table[leaf]? | throw (IO.userError "expected a registered leaf")
+  let repeated := expected.reverse ++ #[root.path, leaf]
+  require (checkRequisites receipt.table root.path repeated &&
+      !checkRequisites (receipt.table.erase leaf) root.path repeated &&
+      !checkRequisites (receipt.table.erase leaf) root.path (expected.filter (· != leaf)))
+    "duplicate answers changed coverage or hid missing metadata"
+  let cycle := receipt.table.insert leaf { row with references := #[root.path, root.path] }
+  require (checkRequisites cycle root.path repeated) "a reachable cycle lost its evidence"
   let extra := root.path ++ "-disconnected"
   let disconnected := receipt.table.insert extra { row with references := #[extra] }
   require (checkRequisites disconnected root.path expected &&

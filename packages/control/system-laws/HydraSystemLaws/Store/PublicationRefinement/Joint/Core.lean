@@ -228,13 +228,7 @@ of the query and verification together at that receiving observation. -/
       Command registry.nix registry.client #["store", "verify", "--stdin"]
         (some (String.intercalate "\n" (pin.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
       PublicationEvidence.Query registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots live v t ∧
-      recordedView pin.original = recordedView live ∧
-      ∀ receiver : DestinationObservation Artifact String,
-        (∀ path row, live[path]? = some row → receiver.resolve path = some (row.artifact path) ∧ receiver.references (row.artifact path) = {a | a ∈ row.references}) →
-        (∀ path ∈ pin.observation.table.toList.map Prod.fst, ∀ artifact, receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
-        let roots := {a | a ∈ pin.observation.roots}
-        referenceClosure receiver.resolved.refersTo roots = referenceClosure (recordedView live).resolved.refersTo roots ∧
-        referenceClosure (recordedView live).resolved.refersTo roots ⊆ receiver.accepted
+      sameObservation pin.observation.table live = true
 
 /-- A successful capture for the retained binding supplies this verification
 trace and closure at the end of the final query. -/
@@ -244,8 +238,7 @@ public theorem retained_read {pin : Retention.Retained}
       (some pin.original) s = .ok pin.observation t) :
     VerifiedRead registry tag pin t := by
   obtain ⟨_, _, _, _, _, _, _, _, after, _, _, verify, last, right⟩ := capture_calls captured
-  have views : recordedView pin.original = recordedView after := recordedView_eq ((sameObservation_iff ..).mpr fun p => by rw [sameMetadata_lookup pin.exactMetadata]; exact (sameObservation_iff ..).mp right p)
-  exact ⟨_, _, _, _, verify, last, views, fun r reg tr => views ▸ retained_closure pin (verified_rows right reg tr)⟩
+  exact ⟨_, _, _, _, verify, last, right⟩
 
 /-- The two external promises about one particular verification and final
 recursive read. The daemon reports each row's complete reference set and
@@ -264,26 +257,15 @@ public def Interprets (registry : Retention.Registry) (tag : String) (pin : Rete
 
 variable {pin : Retention.Retained} {view : DestinationObservation Artifact String}
 
-private theorem sameObservation_of_recordedView_eq {table live : Table}
-    (eq : recordedView table = recordedView live) :
-    sameObservation table live = true := by
-  apply (sameObservation_iff ..).mpr; intro path
-  have hres := congrFun (congrArg (·.resolve) eq) path
-  cases h : table[path]? <;> cases k : live[path]? <;> simp [recordedView, resolve, h, k] at hres ⊢
-  rename_i m1 m2; have hid : m1.narHash = m2.narHash ∧ m1.narSize = m2.narSize := by simpa [Metadata.artifact] using hres
-  refine (Metadata.normalized_eq_iff m1 m2).mpr ⟨hid.1, hid.2, fun a => ?_⟩
-  have hmem : a ∈ (recordedView table).references (m1.artifact path) ↔ a ∈ (recordedView live).references (m1.artifact path) := by rw [congrFun (congrArg (·.references) eq) (m1.artifact path)]
-  simpa [recordedView, Metadata.artifact, h, k, hid.1, hid.2] using hmem
-
 /-- Interpret the verification and final query of the retained read at
 one view. The original and observed tables agree at every address. -/
 public theorem VerifiedRead.coherent
     (read : VerifiedRead registry tag pin t)
     (meaning : Interprets registry tag pin t view) :
     Coherent pin.observation.table view.references view.resolve view.accepted := by
-  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read; obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
-  have h := sameObservation_of_recordedView_eq recorded
-  exact verified_rows ((sameObservation_iff ..).mpr fun p => by rw [← sameMetadata_lookup pin.exactMetadata]; exact (sameObservation_iff ..).mp h p) rows trusted
+  obtain ⟨_, _, _, _, verify, query, same⟩ := read
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
+  exact verified_rows same rows trusted
 
 /-- Either a first read or a replay, including a replay after the worker
 disappeared, certifies the exact saved reachable set in the receiving view.
@@ -293,10 +275,8 @@ public theorem VerifiedRead.closure (read : VerifiedRead registry tag pin t)
     let roots := {a | a ∈ pin.observation.roots}
     referenceClosure view.resolved.refersTo roots =
       referenceClosure (recordedView pin.original).resolved.refersTo roots ∧
-    referenceClosure (recordedView pin.original).resolved.refersTo roots ⊆ view.accepted := by
-  obtain ⟨u, v, stdout, live, verified, last, same, result⟩ := read
-  obtain ⟨rows, trusted⟩ := meaning u v stdout live verified last
-  rw [same]; exact result view rows trusted
+    referenceClosure (recordedView pin.original).resolved.refersTo roots ⊆ view.accepted :=
+  retained_closure pin (read.coherent meaning)
 
 /-- The two reads need not coincide. Equal roots and metadata
 fix the reachable set even across different handles. Model loss by
@@ -398,7 +378,10 @@ private theorem installed
     refine ⟨s, _, _, _, _, _, ‹Retention.selectedBindings _ s = _›, rfl, ?_, ‹Retention.prepareLocked _ _ _ _ _ _ _ = _›⟩
     simp [binding, Retention.sources, Retention.Handle.reference, Function.comp_def]
   · obtain ⟨rfl, rfl⟩ := by simpa only [Option.some.injEq, Prod.mk.injEq] using ‹some (_, _) = some (pin, source)›
-    exact ⟨_, retained_read (NamedReceipt.Handoff.prepared_capture ‹Retention.prepareLocked _ _ _ _ _ _ _ = _›).choose_spec.choose_spec⟩
+    obtain ⟨_, _, _, _, done, prior⟩ := NamedReceipt.Handoff.prepared_capture (opts := #[])
+      ‹Retention.prepareLocked _ _ _ _ _ _ _ = _›
+    obtain ⟨_, _, run⟩ := NamedReceipt.Handoff.finished_capture done prior
+    exact ⟨_, retained_read run⟩
   all_goals cases ‹none = some (pin, source)›
 
 private theorem checked_family
@@ -408,7 +391,9 @@ private theorem checked_family
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›; obtain ⟨hfam, hatt⟩ := ‹Retention.Binding.family? _ = _ ∧ _›
     exact ⟨_, _, _, _, _, ‹Retention.readBinding _ _ _ = _›, rfl, hatt, by rw [hfam]; simp [Retention.sources, Retention.Handle.reference, Function.comp_def], ‹Retention.Binding.roots _ _ = _›, ‹Retention.rootsRegistered _ _ _ = _›⟩
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›
-    exact ⟨_, retained_read (NamedReceipt.Handoff.capture_scope ‹Retention.capture _ _ _ _ = _›).2.choose_spec⟩
+    have read := ‹Retention.capture _ _ _ _ = _›
+    unfold Retention.capture at read; obtain ⟨_, _, _, captured⟩ := EIO.bind_ok read
+    exact ⟨_, retained_read ((capture_result captured).2.2 ▸ captured)⟩
   all_goals first | exact (installed ‹_›).1 | exact (installed ‹_›).2
 
 /-- Successful retention uses the supplied registry and exact output

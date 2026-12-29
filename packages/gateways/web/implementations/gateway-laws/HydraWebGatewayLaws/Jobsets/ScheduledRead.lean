@@ -75,22 +75,13 @@ public theorem winner_iff {result : Option SelectedGrant}
 local notation "Event" => Iets.Report × String
 local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
 
-open EvaluationPages (Payload endpointLts endpoints)
-
 /-- The actual pull, validated page and the two endpoint messages for that page.
 Seeing a seal does not imply the entire prefix was drained. -/
 public def Pull (reader : Reader) (attempt : Journal.Attempt) (source : ByteArray)
     (marker : Journal.Terminal EvaluationOutcome) (s t : Token) : Prop :=
   ∃ page, reader.readPage attempt 0 1 s = .ok (.page page) t ∧ page.terminal = some marker ∧
     let cursor := EvaluationPages.Cursor.initial attempt source
-    EvaluationPages.Accepts cursor 1 page ∧
-    (∃ next, ∃ reply : EvaluationPages.Message Event (.awaiting cursor 1) next, reply.response = some (.page page)) ∧
-    let request : Payload ByteArray Event EvaluationOutcome := .pull attempt 0 1
-    ∃ final, (endpointLts ByteArray Event EvaluationOutcome).MTr
-        ⟨endpoints cursor 1 (.page page), fun _ _ => request⟩
-        [.com .consumer .journal request,
-         .com .journal .consumer (.reply (.page page) : Payload ByteArray Event EvaluationOutcome)] final ∧
-      final.store .consumer () = .reply (.page page) ∧ ∀ role, final.net role = .nil
+    EvaluationPages.Accepts cursor 1 page ∧ EvaluationPages.PageExchange cursor 1 page
 
 public theorem sessionAt_pull {attempt : Journal.Attempt} {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
@@ -106,10 +97,7 @@ public theorem sessionAt_pull {attempt : Journal.Attempt} {marker : Journal.Term
     obtain ⟨hseal, rfl⟩ := EIO.pure_ok last; cases hseal
     let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial attempt ev.source
     obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
-    refine ⟨page, call, retained, accepted, ?_, EvaluationPages.exchange_trace cursor 1 (.page page)⟩
-    by_cases drained : (cursor.advance page).Drained
-    · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
-    · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
+    exact ⟨page, call, retained, accepted, EvaluationPages.page_exchange accepted⟩
 
 private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}

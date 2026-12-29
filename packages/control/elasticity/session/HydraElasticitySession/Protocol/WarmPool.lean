@@ -1,7 +1,6 @@
 module
 
 public import Cslib.Languages.Mech.Choreography.Basic
-public import Cslib.Languages.StatefulProcesses.Network
 public import HydraElasticity.WarmPool
 public import HydraSessions.Transcript
 
@@ -13,8 +12,6 @@ observations and the order between gate changes and provider writes.
 -/
 
 namespace Hydra.Protocol.WarmPool
-
-open Cslib Cslib.StatefulProcesses
 
 open Hydra.Controller.WarmPool
 
@@ -67,66 +64,10 @@ open _root_.Hydra.Sessions
   hub := .scaler
   viaHub m := by cases m <;> simp [Message.roles]
 
-/-- Global choreography type for warm-pool turns. -/
-public abbrev Global := Languages.Mech.Choreography Role (Transcript.sig Role Message) Empty Empty
-/-- Projected local process type for a warm-pool participant. -/
-public abbrev Endpoint := Process Role (Transcript.localSig Message) Empty Empty
-/-- Synchronous configuration of a warm-pool network. -/
-public abbrev Configuration := Cfg Role (Transcript.sig Role Message) Empty Empty
-/-- Synchronous transition label for a warm-pool network. -/
-public abbrev Label := Cfg.TrLabel.{0} Role Empty
-/-- Private stores of all warm-pool participants. -/
-public abbrev Store := (Transcript.sig Role Message).Store
-
-/-- The literal choreography selected by a transcript. -/
-@[expose] public def exchange (messages : List Message) : Global :=
+/-- The global choreography selected by one reconciliation turn. -/
+@[expose] public def exchange (messages : List Message) :
+    Cslib.Languages.Mech.Choreography Role (Transcript.sig Role Message) Empty Empty :=
   spec.exchange messages
-
-/-- A participant skips exchanges between the other two roles. -/
-public abbrev project (role : Role) : Global → Option Endpoint :=
-  StraightLine.project role
-
-/-- Local programs for the scaler and its two independent services. -/
-@[expose] public def endpoint (messages : List Message) (role : Role) : Endpoint :=
-  spec.endpoint messages role
-
-/-- Each local program is a projection of the same global choreography. -/
-public theorem endpoint_projection (messages : List Message) (role : Role) :
-    project role (exchange messages) = some (endpoint messages role) :=
-  spec.endpoint_projection messages role
-
-/-- Synchronous communication by the projected roles. -/
-@[expose] public def network : LTS Configuration Label :=
-  Cfg.lts
-
-/-- Sender and receiver for this value. -/
-@[expose] public def Message.label (m : Message) : Label :=
-  .com m.roles.1 m.roles.2 m
-
-variable {messages : List Message} {store : Store}
-
-/-- Any supplied transcript can be delivered, even one unsupported by the
-reconciler. The terminating programs leave no further actions. -/
-public theorem trace (messages : List Message) (store : Store) :
-    ∃ final, network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
-      ∀ role, final.net role = .nil :=
-  let ⟨final, run, _, done⟩ := spec.trace messages store
-  ⟨final, run, done⟩
-
-/-- Every prefix follows the global order. In particular, neither service
-can bypass the scaler to complete a later communication while a close is
-still pending. -/
-public theorem residual {events final}
-    (run : network.MTr ⟨endpoint messages, store⟩ events final) :
-    ∃ prior rest, messages = prior ++ rest ∧ events = prior.map Message.label ∧
-      final.net = endpoint rest :=
-  spec.residual run
-
-/-- A terminating projection cannot skip a communication. -/
-public theorem completed_trace {events final}
-    (run : network.MTr ⟨endpoint messages, store⟩ events final)
-    (done : ∀ role, final.net role = .nil) : events = messages.map Message.label :=
-  spec.completed_trace run done
 
 /-- The call arguments of one contraction, including both write guards.
 A negative close is represented so the omitted-check example can be run. -/
@@ -152,10 +93,9 @@ differs from every activation using the serving instance it inspected. -/
 public theorem wrong_instance {demand : Demand} {view fresh : View} {i : Agent.WorkerInstance}
     (wrong : fresh.serving ≠ some i) :
     let messages := activation worker demand view fresh i
-    (∀ store : Store, ∃ final, network.MTr ⟨endpoint messages, store⟩
-      (messages.map Message.label) final ∧ ∀ role, final.net role = .nil) ∧
+    spec.Projects messages (exchange messages) ∧
     ∀ d x (y : View) j, y.serving = some j → messages ≠ activation worker d x y j := by
-  refine ⟨trace _, ?_⟩
+  refine ⟨spec.projects _, ?_⟩
   intro d x y j serving equal
   simp [activation] at equal
   obtain ⟨_, _, _, rfl, rfl⟩ := equal

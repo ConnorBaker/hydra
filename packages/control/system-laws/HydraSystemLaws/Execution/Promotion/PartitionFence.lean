@@ -263,21 +263,11 @@ public theorem provider_promotion_refines {request : Request} {cut : Cut}
       (∀ supLater, Relation.ReflTransGen Supervisor.Step sup supLater →
         supLater.heldBy = some request ∧ supLater.stopped = true) := by
   have ⟨_, _, fenceEq, _⟩ := check_sound checked
-  have receipt := receipt_of_verify verified
-  simp only [VerifiedPromotion.receipt, Receipt.mk.injEq] at receipt
-  have reqEq : p.ready.request = request := receipt.1
-  have fenEq : p.ready.fence = fence := receipt.2.1
-  have actEq : p.activated = activated := receipt.2.2.2
-  have ⟨next, step, route, _, applied⟩ := p.denotesPublish closed journal fenced
-    (by rw [reqEq]; exact oldEpoch) (by rw [fenEq, fenceEq]; exact atCut) coverage
-  rw [reqEq] at route
-  rw [actEq] at applied
-  have serving : next.admission = .serving ∧ request.candidate.epoch = next.authority.writer.epoch := by
-    unfold AuthorityHandoff.State.route at route; split at route <;> simp_all
-  have oldExcluded := AuthorityHandoff.State.cached_route_fenced fenced (.single step)
-  rw [oldEpoch] at oldExcluded
-  refine ⟨reqEq, fenEq,
-    ⟨next, step, route, applied ▸ ⟨⟨by simp [serving.1], serving.2⟩, serving.2, next.authority.covers, List.prefix_rfl⟩, oldExcluded⟩,
+  obtain ⟨req, fen, _, act⟩ := Receipt.mk.inj (receipt_of_verify verified)
+  obtain ⟨next, step, route, _, _, served, excluded⟩ := p.denotesPublish closed journal fenced
+    (req ▸ oldEpoch) (by rw [fen, fenceEq]; exact atCut) coverage
+  rw [req, act] at served
+  exact ⟨req, fen, ⟨next, step, req ▸ route, served, req ▸ excluded⟩,
     fun ackLater steps =>
       let ⟨_, wm, auth, _⟩ := Acknowledgements.closed_fences_replies closedAck steps
       ⟨wm, auth⟩,

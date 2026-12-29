@@ -113,11 +113,8 @@ public theorem safety_refinement {Scope Value : Type*}
   have projected (s : Scope) :
       Relation.ReflTransGen Authorized.State.Step (initial.completion s) (final.completion s) ∧
       Relation.ReflTransGen Cell.Step (initial.destination s) (final.destination s) := by
-    induction trace with
-    | refl => exact ⟨.refl, .refl⟩
-    | tail _ step ih =>
-      obtain ⟨hc, hd⟩ := step.project s
-      exact ⟨ih.1.trans hc, ih.2.trans hd⟩
+    exact ⟨Relation.ReflTransGen.lift' (fun f => f.completion s) (fun _ _ h => (h.project s).1) _ _ trace,
+      Relation.ReflTransGen.lift' (fun f => f.destination s) (fun _ _ h => (h.project s).2) _ _ trace⟩
   have stable : Relation.Preserves (Step atName rank) inv := fun _ _ step held => invStep held step
   refine ⟨fun s => ?_, fun s k oldA newA d lt cur => ?_, fun s q old vis => ?_,
     Relation.preserves_reflTransGen_iff.mpr stable trace invInit⟩

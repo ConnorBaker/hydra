@@ -20,6 +20,20 @@ theorem List.getElem?_groupByKey {α β : Type} [BEq β] [Hashable β] [LawfulBE
   | nil => simp
   | cons x xs ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
 
+/-- A universal test on the occupied groups suffices when omitted keys pass. -/
+theorem List.all_groupByKey_iff {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
+    {xs : List α} {key : α → β} {check : β → List α → Bool} (empty : ∀ k, check k [] = true) :
+    (xs.groupByKey key).all check ↔ ∀ k, check k (xs.filter (key · == k)) := by
+  rw [Std.HashMap.all_eq_true_iff_forall_mem_getElem]
+  simp only [← getElem?_groupByKey]
+  constructor
+  · intro h k
+    by_cases e : k ∈ xs.groupByKey key
+    · rw [Std.HashMap.getElem?_eq_some_getElem e]; exact h k e
+    · rw [Std.HashMap.getElem?_eq_none e]; exact empty k
+  · intro h k e
+    simpa only [Std.HashMap.getElem?_eq_some_getElem e, Option.getD_some] using h k
+
 /-- Index repeated lookups by first occurrence, even if a key appears more than once. -/
 @[inline] def Array.firstByKey {α : Type u} {β : Type v} [BEq β] [Hashable β]
     (xs : Array α) (key : α → β) : Std.HashMap β α :=
@@ -73,6 +87,32 @@ theorem Array.lookupByKey_eq [EquivBEq β] [LawfulHashable β] (xs : Array α) (
     rw [← Array.find?_append, Array.extract_append_extract]
     simp [Nat.max_eq_right (show queries ≤ xs.size by omega)]
   · exact getElem?_firstByKey _ _ _
+
+/-- All occurrences for a key in the original order. Keep the prepared table
+as data: a function-valued subtype can rebuild it in a loop after erasure. -/
+structure Array.Groups {α β : Type} [BEq β] [Hashable β] (xs : Array α) (key : α → β) where
+  /-- First-key representation, now indexing full buckets. -/
+  table : KeyLookup β (List α)
+  /-- The representation must agree with the original input at every key. -/
+  exactRows : ∀ k, (table.get k).getD [] = xs.toList.filter (key · == k)
+
+/-- Scan for a bounded number of requests, otherwise group once. -/
+@[inline] def Array.lookupGroup {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
+    (xs : Array α) (key : α → β) (queries : Nat) : Groups xs key :=
+  if queries ≤ 4 || xs.size ≤ 8 then
+    ⟨.scan (fun k => some (xs.filter (key · == k)).toList), by intro; simp [KeyLookup.get]⟩
+  else ⟨.index (xs.toList.groupByKey key), List.getElem?_groupByKey xs.toList key⟩
+
+@[inline] def Array.Groups.get {α β : Type} [BEq β] [Hashable β] {xs : Array α} {key : α → β}
+    (g : Groups xs key) (k : β) := (g.table.get k).getD []
+
+theorem Array.Groups.get_eq {α β : Type} [BEq β] [Hashable β] {xs : Array α} {key : α → β}
+    (g : Groups xs key) : g.get = fun k => xs.toList.filter (key · == k) := funext g.exactRows
+
+/-- Forget keys, retaining the exact ordered values required by Nix callers. -/
+@[inline] def Array.Groups.named {α β : Type} [BEq β] [Hashable β] {xs : Array (β × α)}
+    (g : Groups xs Prod.fst) : { read : β → List α // read = fun k => (xs.filter (·.1 == k)).toList.map Prod.snd } :=
+  ⟨fun k => (g.get k).map Prod.snd, by funext; rw [g.get_eq, Array.toList_filter]⟩
 
 /-- Cache first positions, with indices bounded by this array's size. -/
 @[inline] def Array.positionsBy {α : Type u} (xs : Array α) (key : α → β) (queries : Nat) :
@@ -189,6 +229,22 @@ theorem List.allDistinct_eq_true_iff_nodup {α : Type u}
     xs.allDistinct = true ↔ xs.Nodup := by
   simpa [List.allDistinct] using List.allDistinctBy_eq_true_iff_nodup xs id
 
+/-- Equal keys can reorder a stable sort. For keys
+injective on the input, the output depends only on the permutation class. -/
+theorem List.Perm.mergeSort_by {α β : Type u} [LE β] [DecidableLE β] [Std.IsLinearOrder β]
+    {xs ys : List α} (perm : xs.Perm ys) (key : α → β)
+    (unique : ∀ a ∈ xs, ∀ b ∈ xs, key a = key b → a = b) :
+    xs.mergeSort (fun a b => decide (key a ≤ key b)) = ys.mergeSort (fun a b => decide (key a ≤ key b)) := by
+  let le (a b : α) := decide (key a ≤ key b)
+  have sorted (l : List α) := List.pairwise_mergeSort (le := le)
+    (fun _ _ _ a b => decide_eq_true (Std.le_trans (of_decide_eq_true a) (of_decide_eq_true b)))
+    (fun a b => by simp [le, Std.le_total]) l
+  have left := List.mergeSort_perm xs le
+  have right := List.mergeSort_perm ys le
+  refine List.Perm.eq_of_pairwise ?_ (sorted _) (sorted _) (left.trans (perm.trans right.symm))
+  exact fun a b ha hb ab ba => unique a (left.mem_iff.mp ha) b (perm.mem_iff.mpr (right.mem_iff.mp hb))
+    (Std.le_antisymm (of_decide_eq_true ab) (of_decide_eq_true ba))
+
 /-! ## Canonical strictly-sorted arrays -/
 
 /-- Canonical strictly-sorted array of elements ordered by `key`. Strict order
@@ -201,24 +257,21 @@ structure StrictSortedBy {α : Type u} {β : Type v} (key : α → β) [LT β] w
   sorted : entries.toList.Pairwise (fun a b => key a < key b)
   deriving DecidableEq
 
-/-- Validate in linear time that `key` strictly increases along `xs`, given a
-transitive strict order `<`. -/
-def checkStrictPairwise {α : Type u} {β : Type v} (key : α → β) [LT β] [DecidableLT β]
-    (lt_trans : ∀ {x y z : β}, x < y → y < z → x < z) :
-    (xs : List α) → Option (PLift (xs.Pairwise (fun a b => key a < key b)))
-  | [] => some ⟨.nil⟩
-  | [_] => some ⟨.cons (by simp) .nil⟩
-  | a :: b :: rest =>
-    if hab : key a < key b then
-      match checkStrictPairwise key lt_trans (b :: rest) with
-      | some ⟨hrest⟩ =>
-        some ⟨.cons (by
-          intro c hc
-          rcases List.mem_cons.mp hc with rfl | hcre
-          · exact hab
-          · exact lt_trans hab ((List.pairwise_cons.mp hrest).1 c hcre)) hrest⟩
-      | none => none
-    else none
+/-- Compare successive entries without enumerating all pairs. -/
+def List.adjacent {α : Type u} (r : α → α → Prop) [DecidableRel r] : List α → Bool
+  | a :: b :: rest => decide (r a b) && adjacent r (b :: rest)
+  | [] | [_] => true
+
+/-- When this relation is transitive we decide precisely pairwise agreement. -/
+theorem List.adjacent_iff {α : Type u} (r : α → α → Prop) [DecidableRel r]
+    (trans : ∀ {x y z}, r x y → r y z → r x z) (xs : List α) : xs.adjacent r ↔ xs.Pairwise r := by
+  induction xs using List.adjacent.induct with
+  | case1 a b rest ih =>
+    rw [adjacent, Bool.and_eq_true, decide_eq_true_eq, ih, pairwise_cons (a := a)]
+    exact ⟨fun ⟨ab, tail⟩ => ⟨fun c h => (mem_cons.mp h).elim (fun e => e ▸ ab)
+      (fun hc => trans ab ((pairwise_cons.mp tail).1 c hc)), tail⟩,
+      fun ⟨all, tail⟩ => ⟨all b mem_cons_self, tail⟩⟩
+  | case2 | case3 => simp [adjacent]
 
 namespace StrictSortedBy
 
@@ -229,9 +282,9 @@ def checkArray {α : Type u} {β : Type v} (key : α → β)
     (lt_trans : ∀ {x y z : β}, x < y → y < z → x < z)
     (_lt_irrefl : ∀ x : β, ¬ (x < x))
     (errMsg : String) (xs : Array α) : Except String (StrictSortedBy key) :=
-  match checkStrictPairwise key lt_trans xs.toList with
-  | some ⟨hsorted⟩ => .ok ⟨xs, hsorted⟩
-  | none => .error errMsg
+  if h : xs.toList.adjacent (fun a b => key a < key b) then
+    .ok ⟨xs, (List.adjacent_iff (fun a b => key a < key b) (fun x y => lt_trans x y) _).mp h⟩
+  else .error errMsg
 
 /-- Sort `xs` by `key` using `mergeSort` and verify strict ascending key order,
 returning `errMsg` if duplicate (or incomparable) keys remain. -/
@@ -240,11 +293,7 @@ def ofArray {α : Type u} {β : Type v} (key : α → β)
     (lt_trans : ∀ {x y z : β}, x < y → y < z → x < z)
     (_lt_irrefl : ∀ x : β, ¬ (x < x))
     (errMsg : String) (xs : Array α) : Except String (StrictSortedBy key) :=
-  let sortedList := xs.toList.mergeSort (fun a b => decide (key a ≤ key b))
-  let entries := sortedList.toArray
-  match checkStrictPairwise key lt_trans entries.toList with
-  | some ⟨hsorted⟩ => .ok ⟨entries, hsorted⟩
-  | none => .error errMsg
+  checkArray key lt_trans _lt_irrefl errMsg (xs.mergeSort (fun a b => decide (key a ≤ key b)))
 
 /-- An array produced by `ofArray` is a permutation of its input. -/
 theorem ofArray_perm {α : Type u} {β : Type v} {key : α → β}
@@ -254,11 +303,10 @@ theorem ofArray_perm {α : Type u} {β : Type v} {key : α → β}
     {xs : Array α} {r : StrictSortedBy key}
     (h : ofArray key lt_trans lt_irrefl errMsg xs = .ok r) :
     r.entries.toList.Perm xs.toList := by
-  unfold ofArray at h
-  dsimp only at h
+  unfold ofArray checkArray at h
   split at h
   · cases h
-    simpa using List.mergeSort_perm xs.toList (fun a b => decide (key a ≤ key b))
+    exact Array.perm_iff_toList_perm.mp Array.mergeSort_perm
   · cases h
 
 /-- Number of entries in a `StrictSortedBy` array. -/

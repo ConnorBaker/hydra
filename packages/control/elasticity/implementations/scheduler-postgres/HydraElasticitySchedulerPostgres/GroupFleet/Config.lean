@@ -343,8 +343,7 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
         throw "shared grouped lanes must specify equivalent evaluationGroupBudget policies"
   -- Invocation ownership is shared even when capacity is not.
   if minLanes ≥ 2 then
-    let pins := c.lanes.toList.map fun l => RangePin.check l.managedWarmQueue.evaluator.invocationRange
-    unless decide (pins.Pairwise fun a b => RangePin.apart a b) do
+    unless RangePin.shared (c.lanes.toList.map (·.managedWarmQueue.evaluator.invocationRange)) do
       throw (if anyBudget then "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
         else "shared grouped lanes require disjoint invocation ranges")
 

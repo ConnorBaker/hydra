@@ -233,15 +233,10 @@ public def ReturnedTargets (psql : System.FilePath) (cfg : Config) (validate : A
 public theorem returnedTargets (psql : System.FilePath) (cfg : Config) (validate : Array Limit → Rule → Except String Unit) :
     ReturnedTargets psql cfg validate := by
   intro s t r done
-  unfold expandGroup at done
-  obtain ⟨⟨_, _, _, _, _, _, _, _⟩, _, prepped, body⟩ := EIO.bind_ok done
-  obtain ⟨prepared, rfl⟩ := IO.ofExcept_ok_iff.mp prepped
-  refine ⟨_, _, _, _, _, _, _, _, prepared, ?_⟩
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-  exact (EIO.pure_ok body).1.symm
+  apply Triple.of_ok done; unfold expandGroup
+  set_option experimental.vcgen true in vcgen invariants · fun _ _ _ _ => True
+  subst_vars
+  exact ⟨_, _, _, _, _, _, _, _, ‹_›, rfl⟩
 
 /-- Different aliases for one history need not be interchangeable credentials. If
 the first lane's target is substituted, the second lane's registry or ledger changes. -/

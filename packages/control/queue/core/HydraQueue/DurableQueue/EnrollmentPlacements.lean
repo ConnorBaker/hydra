@@ -7,6 +7,7 @@ public import HydraAdmission.EvaluationEnrollment
 import HydraQueue.DurableQueue.Capacity.Placements
 import HydraQueue.DurableQueue.RealizationEnrollment
 import Lean.Data.Json
+import HydraNixApi.Outputs
 
 namespace Hydra.Controller.DurableQueue
 
@@ -34,7 +35,7 @@ public def OutputSelector.parse (value : String) : OutputSelector := Id.run do
   unless value.startsWith tag do return .scalar value
   let .ok outputs := Json.parse (value.drop tag.length).toString >>= Lean.fromJson? (α := List String)
     | return .scalar value
-  if !outputs.isEmpty && decide (outputs.Pairwise (· < ·)) && value == jointSelection outputs then
+  if Hydra.Evaluator.Outputs.ordered outputs && value == jointSelection outputs then
     return .joint outputs
   return .scalar value
 

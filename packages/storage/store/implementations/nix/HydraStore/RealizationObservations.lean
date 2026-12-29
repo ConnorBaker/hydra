@@ -5,6 +5,7 @@ public import HydraNix.Direct
 public import HydraStoreApi.Realization
 public import Std.Data.ExtTreeMap
 public import Std.Data.ExtTreeSet
+public import HydraFoundation.Distinct
 
 /-!
 Combine checked Nix build reports in one named store. The finite table
@@ -38,6 +39,12 @@ public structure Observations where
 /-- The partial interpretation supplied by this one bundle. -/
 public def Bundle.interpretation (bundle : Bundle) : Hydra.Realization.Interpretation String String String :=
   fun derivation => if derivation == bundle.derivationPath then some bundle.output? else none
+
+/-- A prepared first-path lookup for repeated queries of this exact bundle. -/
+public def Bundle.paths (bundle : Bundle) (queries : Nat) :
+    { idx : Array.KeyLookup String (String × String) //
+      (fun name => (idx.get name).map Prod.snd) = bundle.output? } :=
+  ⟨bundle.outputs.lookupByKey Prod.fst queries, by funext; simp only [Array.lookupByKey_eq, Bundle.output?]⟩
 
 /-- No bundle has been observed in this store yet. -/
 public def Observations.empty (client : Nix.Client) (storeDir : System.FilePath) : Observations :=
@@ -127,7 +134,7 @@ open Hydra.Evaluator
 before constructing a comma-separated Nix output selection. -/
 public def checkAdditionalOutputs (dir : System.FilePath) (child first : String)
     (additional : List String) (document : Document) : Except String Unit := do
-  unless (first :: additional).Nodup do
+  unless (first :: additional).allDistinct do
     throw "duplicate generated output selection"
   for name in additional do
     let selected ← DerivationEvidence.request dir ⟨child, #[(name, none)]⟩ name
@@ -159,7 +166,8 @@ public def realizeGenerated (nix : System.FilePath) (origin target : Nix.Client)
   let chain ← IO.ofExcept (observeGeneratedChain producer [report])
   let some path := chain.terminal.output? terminal
     | throw (IO.userError s!"missing generated output {terminal}")
-  unless ∀ name ∈ additional, (chain.terminal.output? name).isSome do
+  let paths := chain.terminal.paths additional.length
+  unless ∀ name ∈ additional, ((paths.val.get name).map Prod.snd).isSome do
     throw (IO.userError "missing additional generated output")
   return ⟨producer, report, chain, path, terminal :: additional⟩
 

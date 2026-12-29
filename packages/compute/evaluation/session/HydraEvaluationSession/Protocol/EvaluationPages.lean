@@ -1,6 +1,5 @@
 module
 
-public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraEvaluationApi.Journal
 public import HydraSessions.Transcript
@@ -15,7 +14,7 @@ contracts.
 
 namespace Hydra.Protocol.EvaluationPages
 
-open Cslib Cslib.StatefulProcesses
+open Cslib.StatefulProcesses
 open Hydra.Evaluator.Journal (Attempt Page ReadResult Terminal)
 
 variable {Source Report Outcome : Type}
@@ -240,55 +239,46 @@ open _root_.Hydra.Sessions
   hub := .consumer
   viaHub p := by cases p <;> simp
 
-/-- The CSLib global syntax for one request and its reply. -/
-public abbrev Choreography (Source Report Outcome : Type) :=
-  Languages.Mech.Choreography Role (Transcript.sig Role (Payload Source Report Outcome)) Empty Empty
-
 /-- The successful communication branch of a page call, including an unavailable reply. -/
 @[expose] public def exchange (cursor : Cursor Source Outcome) (limit : Nat)
-    (answer : ReadResult Source Report Outcome) : Choreography Source Report Outcome :=
+    (answer : ReadResult Source Report Outcome) :=
   (spec Source Report Outcome).exchange [.pull cursor.attempt cursor.ordinal limit, .reply answer]
 
-/-- A role-local synchronous process. -/
-public abbrev Endpoint (Source Report Outcome : Type) :=
-  Process Role (Transcript.localSig (Payload Source Report Outcome)) Empty Empty
-
-/-- Project the straight-line literal communications of the exchange. -/
-public abbrev project (role : Role) :
-    Choreography Source Report Outcome → Option (Endpoint Source Report Outcome) :=
-  StraightLine.project role
-
-/-- The role programs of the pull obtained by endpoint projection. -/
-@[expose] public def endpoints (cursor : Cursor Source Outcome) (limit : Nat)
-    (answer : ReadResult Source Report Outcome) (role : Role) : Endpoint Source Report Outcome :=
-  (spec Source Report Outcome).endpoint [.pull cursor.attempt cursor.ordinal limit, .reply answer] role
-
-/-- The synchronous network configurations for the page exchange. -/
-public abbrev Configuration (Source Report Outcome : Type) :=
-  Cfg Role (Transcript.sig Role (Payload Source Report Outcome)) Empty Empty
-
-/-- Concrete communication labels for the page exchange. -/
-public abbrev Label (_Source _Report _Outcome : Type) :=
-  Cfg.TrLabel.{0} Role Empty
-
-/-- The CSLib network semantics for the projected endpoints. -/
-public def endpointLts (Source Report Outcome : Type) :
-    LTS (Configuration Source Report Outcome) (Label Source Report Outcome) :=
-  Cfg.lts
-
-/-- The projected network delivers the exact bounded request and returned response.
-Both endpoints terminate after the two synchronous communications. -/
-public theorem exchange_trace (cursor : Cursor Source Outcome) (limit : Nat)
-    (answer : ReadResult Source Report Outcome) :
-    let request := Payload.pull (Source := Source) (Report := Report) (Outcome := Outcome)
-      cursor.attempt cursor.ordinal limit
-    ∃ final, (endpointLts Source Report Outcome).MTr
-      ⟨endpoints cursor limit answer, fun _ _ => request⟩
-      [.com .consumer .journal request, .com .journal .consumer (.reply answer : Payload Source Report Outcome)] final ∧
-      final.store .consumer () = .reply answer ∧ ∀ role, final.net role = .nil := by
+/-- Both roles project from the bounded pull. The actual reply reaches the
+consumer's cell, independently of whether the consumer accepts that reply. -/
+@[expose] public def Delivered (cursor : Cursor Source Outcome) (limit : Nat)
+    (answer : ReadResult Source Report Outcome) : Prop :=
   let request : Payload Source Report Outcome := .pull cursor.attempt cursor.ordinal limit
-  obtain ⟨final, run, storeEq, done⟩ :=
-    (spec Source Report Outcome).trace [request, .reply answer] (fun _ _ => request)
-  exact ⟨final, run, by rw [storeEq]; rfl, done⟩
+  let programs := (spec Source Report Outcome).endpoint [request, .reply answer]
+  (∀ role, StraightLine.project role (exchange cursor limit answer) = some (programs role)) ∧
+  ∃ final, Cfg.lts.MTr ⟨programs, fun _ _ => request⟩
+    [.com .consumer .journal request, .com .journal .consumer (.reply answer : Payload Source Report Outcome)] final ∧
+    final.store .consumer () = .reply answer ∧ ∀ role, final.net role = .nil
+
+/-- The projected network delivers the exact request and answer, then terminates. -/
+public theorem exchange_trace (cursor : Cursor Source Outcome) (limit : Nat)
+    (answer : ReadResult Source Report Outcome) : Delivered cursor limit answer := by
+  let request : Payload Source Report Outcome := .pull cursor.attempt cursor.ordinal limit
+  obtain ⟨projection, deliver⟩ := (spec Source Report Outcome).projects [request, .reply answer]
+  obtain ⟨final, run, storeEq, done⟩ := deliver (fun _ _ => request)
+  exact ⟨projection, final, run, by rw [storeEq]; rfl, done⟩
+
+/-- A page exchange also has a typed response at the exact advanced cursor.
+This is stronger than delivery: the indexed message checks the page. -/
+@[expose] public def PageExchange (cursor : Cursor Source Outcome) (limit : Nat)
+    (page : Page Source Report Outcome) : Prop :=
+  (∃ after, ∃ reply : Message Report (.awaiting cursor limit) after,
+    reply.response = some (.page page) ∧ after.cursor = cursor.advance page) ∧
+  Delivered cursor limit (.page page)
+
+/-- An accepted page can be delivered and consumed. The consumer ends only
+when every declared ordinal has been read. -/
+public theorem page_exchange {cursor : Cursor Source Outcome} {limit : Nat}
+    {page : Page Source Report Outcome} (accepted : Accepts cursor limit page) :
+    PageExchange cursor limit page := by
+  refine ⟨?_, exchange_trace cursor limit (.page page)⟩
+  by_cases done : (cursor.advance page).Drained
+  · exact ⟨_, .finish cursor limit page accepted done, rfl, rfl⟩
+  · exact ⟨_, .more cursor limit page accepted done, rfl, rfl⟩
 
 end Hydra.Protocol.EvaluationPages

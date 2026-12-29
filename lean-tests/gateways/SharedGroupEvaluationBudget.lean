@@ -364,6 +364,22 @@ private def legacyLane (managedSess : Sql.Session) (ledgerC : Transaction) (poli
   Hydra.TestSupport.rejectWith (atomicLocalSwap ledgerC limits 2001 0 0 2 3 1 (some "old"))
     (·.toString.contains "revoked or unconfirmed takeover permission") "legacy lane lacks a veto"
 
+private def checkFirstReader (managedRo : Transaction) (specA : LaneSpec)
+    (readers : Array (LaneSpec × Transaction × Option Transaction)) (snap1 : Json) : IO Unit := do
+  -- Match the whole spec, and never call a later reader for a duplicate spec.
+  let calls ← IO.mkRef (0 : Nat)
+  let unexpected : Transaction := fun _ _ => do
+    calls.modify (· + 1)
+    throw (IO.userError "wrong lane reader")
+  let near := { specA with lastInvocation := specA.lastInvocation - 1 }
+  let shadowed := #[(near, unexpected, some unexpected)] ++ readers ++ #[(specA, unexpected, some unexpected)]
+  check ((← inspect managedRo shadowed) == snap1) "first exact reader changed the snapshot"
+  check ((← calls.get) == 0) "queried inexact or shadowed reader"
+  let failing := #[(specA, unexpected, some unexpected)] ++ readers
+  let .error (.userError "wrong lane reader") ← (inspect managedRo failing).toBaseIO
+    | throw (IO.userError "failed first exact reader was masked")
+  check ((← calls.get) == 1) "expected a single failed reader call"
+
 private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let target (name : String) : ServiceTarget := ⟨name, services⟩
   let txOf (name : String) : Transaction := (target name |>.connection psql).transaction
@@ -504,11 +520,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
     s!"unexpected lane a obs: held={obsA.heldCount} queued={repr obsA.queuedRegistrations}"
   check (obsB.heldCount == 0 && obsB.queuedRegistrations == some 4)
     s!"unexpected lane b obs: held={obsB.heldCount} queued={repr obsB.queuedRegistrations}"
-  -- Match the whole spec, and never call a later reader for a duplicate spec.
-  let unexpected : Transaction := fun _ _ => throw (IO.userError "wrong lane reader")
-  let near := { specA with lastInvocation := specA.lastInvocation - 1 }
-  let shadowed := #[(near, unexpected, some unexpected)] ++ readers ++ #[(specA, unexpected, some unexpected)]
-  check ((← inspect managedRo shadowed) == snap1) "first exact reader changed the snapshot"
+  checkFirstReader managedRo specA readers snap1
   -- Single-reader inspect must emit explicit JSON null for unobserved peer lanes.
   let snapOnlyA ← inspect managedRo #[(specA, roLedgerA, some roSourceA)]
   let parsedOnlyA : Snapshot ← IO.ofExcept (fromJson? snapOnlyA)

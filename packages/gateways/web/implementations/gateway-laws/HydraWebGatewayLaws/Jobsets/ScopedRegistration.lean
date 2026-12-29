@@ -291,10 +291,11 @@ namespace HydraWebGateway.ManagedWarm
 open Hydra.Controller.JobsetRunRegistry Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open ScheduledConfig (RangePin)
 
-/-- Shared journal or realization histories must not reuse an invocation. -/
+/-- Every two distinct occurrences in an accepted portfolio sharing an original
+or successor journal, or a realization ledger, have disjoint allocations. -/
 public def PortfolioSeparated : Prop :=
-  ∀ (a b : Member) (pa pb : RangePin) (x y : Assignment),
-    validPortfolioMembers #[a, b] →
+  ∀ (members : Array Member), validPortfolioMembers members →
+  members.toList.Pairwise fun a b => ∀ (pa pb : RangePin) (x y : Assignment),
     ((∃ id ∈ a.journals, id ∈ b.journals) ∨
       a.config.destination.ledgerHistory = b.config.destination.ledgerHistory) →
     a.config.evaluator.invocationRange = some pa → b.config.evaluator.invocationRange = some pb →
@@ -302,17 +303,35 @@ public def PortfolioSeparated : Prop :=
     Disjoint (Set.Icc x.allocation.first x.allocation.last) (Set.Icc y.allocation.first y.allocation.last)
 
 public theorem portfolio_separated : PortfolioSeparated := by
-  intro a b p q x y valid shared ha hb hx hy
-  have pair := List.pairwise_pair.mp (of_decide_eq_true (Bool.and_eq_true_iff.mp valid).2)
-  simp only [compatible, ha, hb, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
-    Bool.or_eq_false_iff, beq_eq_false_iff_ne] at pair
+  intro ms valid
+  have all := (Bool.and_eq_true_iff.mp valid).2
+  rw [List.all_groupByKey_iff (fun _ => rfl)] at all
+  let bucket (k : Domain × String) (hk : k.1 = .journal ∨ k.1 = .ledger) := by
+    have ok := all k
+    let group := ((ms.toList.flatMap Member.domains).filter (fun e => e.1 == k)).map Prod.snd
+    have checked : RangePin.shared (group.map (·.config.evaluator.invocationRange)) := by
+      change compatible k.1 group at ok
+      match group with
+      | [] | [_] => rfl
+      | _ :: _ :: _ =>
+        rcases hk with hk | hk <;> rw [hk] at ok
+        · exact ok
+        · exact (Bool.and_eq_true_iff.mp ok).2
+    have pairs := (List.pairwise_and_iff.mp ((RangePin.shared_iff _).mp checked)).1
+    unfold group at pairs
+    rw [List.pairwise_map, List.pairwise_map, List.pairwise_filter, List.pairwise_flatMap] at pairs
+    exact pairs.2
+  rw [List.pairwise_iff_forall_sublist]
+  intro a b earlier p q x y shared ha hb hx hy
+  obtain ⟨k, kind, one, two⟩ : ∃ k : Domain × String, (k.1 = .journal ∨ k.1 = .ledger) ∧
+      (k, a) ∈ a.domains ∧ (k, b) ∈ b.domains := by
+    rcases shared with ⟨id, one, two⟩ | same
+    · exact ⟨(.journal, id), Or.inl rfl, by simp [Member.domains, one], by simp [Member.domains, two]⟩
+    · exact ⟨(.ledger, b.config.destination.ledgerHistory), Or.inr rfl,
+        by simp [Member.domains, same], by simp [Member.domains]⟩
+  have pair := (bucket k kind).forall_sublist earlier _ one _ two (by simp) (by simp)
   apply (RangePin.apart_disjoint hx hy _).2.2
-  apply pair.2.resolve_left
-  rintro ⟨separate, different, _⟩
-  rcases shared with ⟨id, left, right⟩ | same
-  · have common := List.any_eq_true.mpr ⟨id, left, List.contains_iff_mem.mpr right⟩
-    exact Bool.false_ne_true (separate.symm.trans common)
-  · exact different same
+  simpa only [ha, hb, Option.map_some, Option.some.injEq, ne_eq] using pair
 
 -- Isolate the actual preflight, not subsequent service opening or provisioning.
 #guard Id.run do
@@ -338,6 +357,19 @@ public theorem portfolio_separated : PortfolioSeparated := by
   let right := {journalOnly with config.rule.authority := authority 'c', successor := some ⟨peer, none⟩}
   let separated := {right with successor := some ⟨extra, none⟩}
   let accepts (x y : Member) := validPortfolioMembers #[x, y]
+  -- A/B/A across X, X+Y, Y is legal. Sharing is not transitive. Adding X
+  -- to the last lane must nevertheless detect the nonadjacent collision.
+  let lane (label : String) (pin : RangePin) (id : String) : Member := {member label pin with
+    config.destination := history ("dest-" ++ label) none, config.wireHistory := label, config.rule.authority := id}
+  let first := lane "d1" a peer.val
+  let middle := {lane "d2" b peer.val with successor := some ⟨extra, none⟩}
+  let last := lane "d3" a extra.val
+  let conflict := #[first, middle, {last with successor := some ⟨peer, none⟩}]
+  unless validPortfolioMembers #[first, middle, last] && !validPortfolioMembers conflict &&
+      !validPortfolioMembers #[{ first with config.destination := history "d1" none }] &&
+      !validPortfolioMembers conflict.reverse && RangePin.shared [none] &&
+      !RangePin.shared [some a, some { b with ranges := a.ranges.reverse }] &&
+      !RangePin.shared [some a, some { b with owner := "missing" }] do return false
   return !accepts left right && !accepts right left && accepts left separated &&
     accepts left {right with config.evaluator.invocationRange := some b} &&
     !accepts left {separated with config.rule.authority := peer.val} &&

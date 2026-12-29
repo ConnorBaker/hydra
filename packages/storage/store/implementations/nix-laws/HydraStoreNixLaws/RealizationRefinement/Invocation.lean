@@ -411,7 +411,7 @@ public theorem generated
   cases eq
   exact ⟨a, queried, read, _, realized hReal, hFound, query, zero,
     ⟨selected, observed, hReq, checkedDoc, rfl⟩, hMore, hBuild, eq_of_beq hZero, rfl, rfl,
-    hTraced, by assumption, rfl, hRes⟩
+    hTraced, by assumption, rfl, by rw [← paths.property]; exact hRes⟩
 
 end
 

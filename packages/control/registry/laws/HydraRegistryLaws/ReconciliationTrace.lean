@@ -205,13 +205,9 @@ private def Witness.advance (witness : Witness OperationId Claimant Descriptor)
 /-- The observed payloads have a synchronous run of the projected endpoints.
 Failure phases retain their attempted calls and all replies actually observed. -/
 public theorem Witness.exchangeTrace (witness : Witness OperationId Claimant Descriptor) :
-    ∃ (programs : Role → Endpoint OperationId Claimant Descriptor)
-      (final : Configuration OperationId Claimant Descriptor),
-      (∀ role, project role (payloadChoreography witness.payloads) = some (programs role)) ∧
-      (endpointLts OperationId Claimant Descriptor).MTr
-        ⟨programs, fun _ _ => .requestKeys⟩ (witness.payloads.map Payload.label) final ∧
-      ∀ role, final.net role = .nil :=
-  payloadsExchangeTrace witness.payloads
+    let routing := spec OperationId Claimant Descriptor
+    routing.Projects witness.payloads (routing.exchange witness.payloads) :=
+  (spec _ _ _).projects witness.payloads
 
 /-- Check the scope observation without selecting a generation. A successful
 empty inventory reaches the listed phase with an empty list. -/

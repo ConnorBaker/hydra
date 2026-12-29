@@ -14,15 +14,36 @@ open Hydra.WP (World)
 private def key : Key := ⟨18446744073709551615, 4294967297⟩
 private def adjacent : Key := ⟨key.request, key.generation + 1⟩
 
-private def prepare (store : RecoverableStore) : IO Unit := do
+-- First-divergence checking inspired by Bernardo Meurer Costa and the Rio Build
+-- contributors (lovesegfault/rio-build 59e832144, rio-scheduler/src/db/tests/mbt_fence.rs).
+-- Use Hydra's own journal; a correct reply can still hide the wrong durable effect.
+private def prepare (store peer : RecoverableStore) : IO Unit := do
+  let mut model : GrantRecovery.State UInt64 UInt64 String Outcome := .empty
+  let mut position := 0
   for k in [key, adjacent] do
-    let .unknown ← store.resolve k 7 1 .succeeded | throw (IO.userError "missing generation")
-    store.reserve k
-    let .stale ← store.resolve k 7 1 .succeeded | throw (IO.userError "unassigned generation")
-    let .recorded (.granted 0) ← store.grant k 1 ⟨7, none, "build"⟩ | throw (IO.userError "grant")
-    let .recorded (.granted 1) ← store.grant k 2 ⟨7, some 0, "build"⟩ | throw (IO.userError "replace")
-    let .stale ← store.resolve k 7 0 .succeeded | throw (IO.userError "old assignment")
-    let .stale ← store.resolve k 8 1 .succeeded | throw (IO.userError "wrong claimant")
+    let steps : List (Journal.Command UInt64 UInt64 String × Journal.Reply) := [
+      (.resolve k 7 1 .succeeded, .resolve .unknown), (.reserve k, .reserved),
+      (.resolve k 7 1 .succeeded, .resolve .stale),
+      (.grant k 1 ⟨7, none, "build"⟩, .grant (.recorded (.granted 0))),
+      (.grant k 2 ⟨7, some 0, "build"⟩, .grant (.recorded (.granted 1))),
+      (.resolve k 7 0 .succeeded, .resolve .stale), (.resolve k 8 1 .succeeded, .resolve .stale),
+      (.grant k 1 ⟨7, none, "build"⟩, .grant (.recorded (.granted 0))),
+      (.grant k 2 ⟨7, some 0, "other"⟩, .grant .conflict)]
+    for (cmd, expected) in steps do
+      position := position + 1
+      let (reply, next) := cmd.run model
+      let actual ← match cmd with
+        | .reserve id => store.reserve id *> pure Journal.Reply.reserved
+        | .grant id op req => Journal.Reply.grant <$> store.grant id op req
+        | .resolve id who n d => Journal.Reply.resolve <$> store.resolve id who n d
+      unless reply == expected && actual == expected do
+        throw (IO.userError s!"step {position}: expected {repr expected}, model {repr reply}, store {repr actual}")
+      for probe in [key, adjacent] do
+        let status ← peer.read probe
+        let dispatch ← peer.dispatch probe
+        unless status = next.read probe ∧ dispatch = next.pendingDispatch probe do
+          throw (IO.userError s!"diverged at step {position}, generation {probe.generation}")
+      model := next
 
 private def race (one two : RecoverableStore) : IO Unit := do
   let start ← IO.Promise.new (α := Unit)
@@ -179,7 +200,7 @@ private def cutSQLite (exe db : String) : IO Unit := do
   for committed in [false, true] do
     let sql := (if committed then batch else body) ++ "\n.quit\n"
     let path := s!"{db}.cut-{committed}"
-    prepare (← SQLite.openRecoverableStore exe path)
+    prepare (← SQLite.openRecoverableStore exe path) (← SQLite.openRecoverableStore exe path)
     let copy := path ++ ".raw"
     IO.FS.writeBinFile copy (← IO.FS.readBinFile path)
     let "committed" ← Hydra.Sql.SQLite.linesInput exe copy sql
@@ -209,6 +230,8 @@ private def cutSQLite (exe db : String) : IO Unit := do
     let .stale ← store.resolve key 7 0 .failed | throw (IO.userError "accepted superseded assignment")
     let .conflict ← store.resolve key 7 1 .failed | throw (IO.userError "changed decision")
     let .pending ← store.read adjacent | throw (IO.userError "changed adjacent generation")
+    let some ⟨2, 7, 1, "build"⟩ ← store.dispatch adjacent
+      | throw (IO.userError "cut changed adjacent dispatch")
 
 private def checkSQLite (exe db : String) (store : RecoverableStore) : IO Unit := do
   let sql := fun statement => discard (SQLiteHistory.query exe db statement)
@@ -559,7 +582,7 @@ def main (args : List String) : IO Unit := do
     cutSQLite exe db
     interrupted localStore (← SQLite.openStore exe db)
       (fun statement => discard (SQLiteHistory.query exe db statement)) true
-    prepare localStore
+    prepare localStore (← sqlite)
     checkSQLite exe db localStore
     compete localStore (← sqlite) (db ++ ".sqlite-winner")
     runReplacement localStore (← sqlite)
@@ -567,7 +590,7 @@ def main (args : List String) : IO Unit := do
     let remote ← postgres
     interrupted remote (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
       (fun statement => discard (Hydra.Sql.Postgres.transactionOn { cmd := psql } statement false)) false
-    prepare remote
+    prepare remote (← postgres)
     compete remote (← postgres) (db ++ ".postgres-winner")
     runReplacement remote (← postgres)
     race remote (← postgres)

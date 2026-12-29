@@ -252,24 +252,28 @@ requires a registration at every address, including at each leaf. -/
 @[expose] public def referencesAt (table : Table) (path : String) : List String :=
   (table[path]?.map (·.references.toList)).getD []
 
-/-- Check both inclusions. Every reported path must be reachable. The
-answer must also contain the root and be closed under the recorded edges.
+open Hydra.Availability
+
+/-- Check each recursive query as a set against the recorded direct rows.
 An internally closed but disconnected component cannot supply extra paths. -/
 public def checkRequisites (table : Table) (root : String) (paths : Array String) : Bool :=
-  Hydra.Availability.checkClosedReachable (referencesAt table) (fun x => (table[x]?).isSome)
-    root paths.toList
+  checkClosedReachable (referencesAt table) table.contains root paths.toList
 
-open Hydra.Availability
+/-- The exact closure is necessary and sufficient provided every reported
+path has metadata. A missing row is not evidence for a leaf. -/
+public theorem checkRequisites_iff (table : Table) (path : String) (paths : Array String) :
+    checkRequisites table path paths = true ↔
+      {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt table x) {path} ∧
+        ∀ x ∈ paths, ∃ row, table[x]? = some row := by
+  simp only [checkRequisites, checkClosedReachable_iff, Array.mem_toList_iff,
+    Std.TreeMap.contains_eq_isSome_getElem?, Option.isSome_iff_exists]
 
 /-- The checked answer is exactly the closure of the recorded direct rows.
 This conclusion does not assume a discovery order from Nix. -/
 public theorem checkRequisites_sound {table : Table} {path : String} {paths : Array String}
     (ok : checkRequisites table path paths = true) :
-    {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt table x) {path} := by
-  simpa only [Array.mem_toList_iff] using
-    Hydra.Availability.checkClosedReachable_eq_referenceClosure
-      (referencesAt table) (fun x => (table[x]?).isSome) path paths.toList ok
-
+    {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt table x) {path} :=
+  ((checkRequisites_iff ..).mp ok).1
 
 /-- Require the precise union, even when a closed table has extra components. -/
 @[expose] public def exactCoverage (table : Table) (paths : List String) : Bool :=

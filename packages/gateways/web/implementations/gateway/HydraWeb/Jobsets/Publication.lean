@@ -26,10 +26,12 @@ open Hydra.Jobset Hydra.Evaluator
 terminal bundle. A missing path or a reported path alone cannot pass. -/
 public def matchesBundle (name : List String) (job : Iets.Job)
     (terminal : String → Option String) (builds : Array Build) : Bool :=
-  (builds.toList.filter (·.selection.name == name)).all fun b =>
+  let selected := builds.toList.filter (·.selection.name == name)
+  let reported := job.outputs.lookupGroup Prod.fst selected.length
+  selected.all fun b =>
     b.derivationPath == job.drvPath &&
     b.outputPath == terminal b.selection.output &&
-    b.outputPath.any (OutputPath.agrees job.outputs b.selection.output)
+    b.outputPath.any (fun path => Outputs.agrees job.outputs b.selection.output path reported.named)
 
 end Hydra.Web.Jobsets.PublicationReads
 

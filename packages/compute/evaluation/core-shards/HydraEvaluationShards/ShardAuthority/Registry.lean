@@ -2,8 +2,7 @@ module
 
 public import Lean.Data.Json
 public import HydraEvaluationApi.ShardAuthority.Types
-import Init.Data.Array.QSort
-import Init.Data.List.Sort
+import HydraFoundation.Distinct
 
 /-!
 # Evaluation scope authority
@@ -41,7 +40,7 @@ public structure Parent where
 Sort by identifier so that the durable descriptor ignores presentation order. -/
 public def initialPartition (scopes : Array Obligation) : Option (List Obligation) :=
   let original := scopes.toList
-  if original ≠ [] ∧ (original.map Obligation.id).Nodup then
+  if original ≠ [] ∧ scopes.allDistinctBy Obligation.id then
     some (original.mergeSort fun left right => decide (left.id ≤ right.id))
   else none
 
@@ -50,7 +49,7 @@ with distinct keys. Reordering does not change which obligations are installed. 
 public theorem initialPartition_exact {scopes : Array Obligation} {canonical : List Obligation}
     (normalized : initialPartition scopes = some canonical) :
     canonical.Perm scopes.toList ∧ (canonical.map Obligation.id).Nodup ∧ canonical ≠ [] := by
-  simp only [initialPartition] at normalized
+  simp only [initialPartition, Array.allDistinctBy_eq_true_iff_nodup] at normalized
   split at normalized
   · rename_i valid
     cases normalized
@@ -61,45 +60,23 @@ public theorem initialPartition_exact {scopes : Array Obligation} {canonical : L
     exact valid.1 permuted.symm.eq_nil
   · simp at normalized
 
-private theorem eq_of_obligation_key {scopes : List Obligation}
-    (distinct : (scopes.map Obligation.id).Nodup) (a b : Obligation)
-    (aMem : a ∈ scopes) (bMem : b ∈ scopes) (sameKey : a.id = b.id) : a = b := by
-  induction scopes with
-  | nil => simp at aMem
-  | cons head tail ih =>
-    have ⟨fresh, uniqueTail⟩ := List.nodup_cons.mp distinct
-    rcases List.mem_cons.mp aMem with rfl | aTail <;> rcases List.mem_cons.mp bMem with rfl | bTail
-    · rfl
-    · exact (fresh (sameKey.symm ▸ List.mem_map_of_mem bTail)).elim
-    · exact (fresh (sameKey ▸ List.mem_map_of_mem aTail)).elim
-    · exact ih uniqueTail aTail bTail
-
 /-- A permutation of the submitted peer inventory produces exactly the same
 descriptor, including for invalid inputs. -/
 public theorem initialPartition_perm {left right : Array Obligation}
     (permuted : left.toList.Perm right.toList) : initialPartition left = initialPartition right := by
-  have sameShape : (left.toList ≠ [] ∧ (left.toList.map Obligation.id).Nodup) ↔
-      (right.toList ≠ [] ∧ (right.toList.map Obligation.id).Nodup) := by
-    refine and_congr (not_congr ?_) (permuted.map Obligation.id).nodup_iff
-    rw [← List.length_eq_zero_iff, ← List.length_eq_zero_iff, permuted.length_eq]
-  by_cases valid : left.toList ≠ [] ∧ (left.toList.map Obligation.id).Nodup
-  · simp only [initialPartition, ite_eq_left valid, ite_eq_left (sameShape.mp valid)]
-    let leKey (a b : Obligation) := decide (a.id ≤ b.id)
-    have sorted (scopes : List Obligation) : List.Pairwise (fun a b => leKey a b = true)
-        (scopes.mergeSort leKey) := by
-      apply List.pairwise_mergeSort
-      · exact fun _ _ _ ab bc => decide_eq_true (Std.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc))
-      · intro a b
-        simpa only [leKey, Bool.or_eq_true, decide_eq_true_eq] using (Std.le_total (a := a.id) (b := b.id))
-    have leftPerm := List.mergeSort_perm left.toList leKey
-    have rightPerm := List.mergeSort_perm right.toList leKey
+  simp only [initialPartition, Array.allDistinctBy_eq_true_iff_nodup, ne_eq, ← List.length_eq_zero_iff,
+    ← permuted.length_eq, ← (permuted.map Obligation.id).nodup_iff]
+  split
+  · rename_i valid
     apply congrArg some
-    refine List.Perm.eq_of_pairwise ?_ (sorted _) (sorted _) (leftPerm.trans (permuted.trans rightPerm.symm))
-    intro a b aMem bMem ab ba
-    exact eq_of_obligation_key valid.2 a b (leftPerm.mem_iff.mp aMem)
-      (permuted.mem_iff.mpr (rightPerm.mem_iff.mp bMem))
-      (Std.le_antisymm (of_decide_eq_true ab) (of_decide_eq_true ba))
-  · simp only [initialPartition, ite_eq_right valid, ite_eq_right ((not_congr sameShape).mp valid)]
+    refine permuted.mergeSort_by Obligation.id ?_
+    intro a ha b hb eq
+    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ha
+    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hb
+    have unique := List.nodup_iff_eq_of_getElem_eq.mp valid.2
+    simp only [List.length_map, List.getElem_map] at unique
+    cases unique i j hi hj eq; rfl
+  · rfl
 
 /-- Current execution authority for one scope. Epoch zero means unassigned. -/
 public abbrev Assignment := Hydra.Evaluation.ShardAuthority.Assignment String

@@ -54,33 +54,6 @@ public theorem galoisConnection_referenceClosure_usableRoots
     GaloisConnection (referenceClosure refersTo) (usableRoots refersTo) :=
   fun roots available => usable_iff_subset_usableRoots refersTo available roots
 
-/-- A closure certificate covers the roots, lies within one store observation,
-and contains every immediate reference of each artifact it certifies. -/
-public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact → Prop)
-    (available roots : Set Artifact) :
-    usable refersTo available roots ↔
-      ∃ certificate : Set Artifact, roots ⊆ certificate ∧ certificate ⊆ available ∧
-        ∀ ⦃parent child⦄, parent ∈ certificate → refersTo parent child → child ∈ certificate := by
-  rw [usable_iff]
-  constructor
-  · intro present
-    refine ⟨referenceClosure refersTo roots, ?_, present, ?_⟩
-    · intro root included
-      exact (mem_referenceClosure refersTo roots root).mpr ⟨root, included, .refl⟩
-    · intro parent child certified reference
-      obtain ⟨root, included, reachesParent⟩ :=
-        (mem_referenceClosure refersTo roots parent).mp certified
-      exact (mem_referenceClosure refersTo roots child).mpr
-        ⟨root, included, reachesParent.tail reference⟩
-  · rintro ⟨certificate, coversRoots, certifiedPresent, closed⟩ artifact included
-    obtain ⟨root, rootIncluded, reachable⟩ :=
-      (mem_referenceClosure refersTo roots artifact).mp included
-    apply certifiedPresent
-    clear included
-    induction reachable with
-    | refl => exact coversRoots rootIncluded
-    | tail _ reference ih => exact closed ih reference
-
 /-- The Mathlib `ClosureOperator` induced by `referenceClosure refersTo` via
 `ClosureOperator.ofPred`, with closed sets equal to `refersTo`-closed sets. -/
 @[expose] public def referenceClosureOp (refersTo : Artifact → Artifact → Prop) :
@@ -90,22 +63,184 @@ public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact
     (fun _ x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩)
     (fun _ _ _ hx step => let ⟨r, hr, path⟩ := (mem_referenceClosure ..).mp hx
       (mem_referenceClosure ..).mpr ⟨r, hr, path.tail step⟩)
-    (fun _ _ sub closed => (usable_iff ..).mp ((usable_iff_exists_closed_subset ..).mpr ⟨_, sub, Set.Subset.rfl, closed⟩))
+    (by
+      intro _ _ sub closed artifact included
+      obtain ⟨_, starts, path⟩ := (mem_referenceClosure ..).mp included
+      clear included
+      induction path with
+      | refl => exact sub starts
+      | tail _ reference ih => exact closed ih reference)
 
 @[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop) (roots : Set Artifact) :
     referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
 
+/-- A closure certificate covers the roots, lies within one store observation,
+and contains every immediate reference of each artifact it certifies. -/
+public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact → Prop)
+    (available roots : Set Artifact) :
+    usable refersTo available roots ↔
+      ∃ certificate : Set Artifact, roots ⊆ certificate ∧ certificate ⊆ available ∧
+        ∀ ⦃parent child⦄, parent ∈ certificate → refersTo parent child → child ∈ certificate := by
+  let c := referenceClosureOp refersTo
+  exact ⟨fun h => ⟨_, c.le_closure roots, h, c.isClosed_closure roots⟩,
+    fun ⟨_, start, inside, closed⟩ =>
+      (ClosureOperator.closure_min (c := c) start closed).trans inside⟩
+
 section FiniteReachability
 
-variable {α : Type*} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] [BEq α] [LawfulBEq α]
+open Std (TreeSet)
 
-/-- Expand a finite graph from `seen` for at most `n` rounds along `edges`,
-stopping early when a round adds no new vertices. -/
-public def expandReachable (edges : α → List α) : Nat → List α → List α
-  | 0, seen => seen
-  | n + 1, seen =>
-    let more := (Std.TreeSet.ofList (seen ++ seen.flatMap edges)).toList
-    if more == seen then seen else expandReachable edges n more
+variable {α : Type*} [Ord α]
+
+/- Discovery on enqueue, inspired by Jörg Thalheim's traversal in Rio Build
+(Bernardo Meurer, Jörg Thalheim and Rio contributors), lovesegfault/rio-build
+59e832144, rio-store/src/grpc/put_path_chunked/validate.rs:483–531.
+
+`incoming` holds the unscanned suffix of one row. Drain `todo` before
+expanding the next layer `fresh`. Only a first discovery joins `fresh`;
+repeated edges never queue more work. Stop at the requested depth or an
+empty layer. Reject an inadmissible vertex before expanding it. -/
+private def walk (edges : α → List α) (allow : α → Bool) (rounds : Nat) (seen : TreeSet α)
+    (todo fresh incoming : List α) : Option (TreeSet α) :=
+  match incoming, todo with
+  | [], [] =>
+    match fresh, rounds with
+    | [], _ | _ :: _, 0 => some seen
+    | _ :: _, n + 1 => walk edges allow n seen fresh [] []
+  | [], x :: xs => walk edges allow rounds seen xs fresh (edges x)
+  | y :: ys, todo =>
+    let next := seen.containsThenInsert y
+    if next.1 then walk edges allow rounds next.2 todo fresh ys
+    else if allow y then walk edges allow rounds next.2 todo (y :: fresh) ys
+    else none
+termination_by (rounds, todo.length, incoming.length)
+
+/-- Keep the original list at depth zero. Positive rounds expand by one layer
+of `edges` each; the result is canonical even if the seeds repeat. -/
+public def expandReachable [Std.TransOrd α] [Std.LawfulEqOrd α]
+    (edges : α → List α) (n : Nat) (seen : List α) : List α :=
+  if n = 0 then seen else ((walk edges (fun _ => true) n ∅ [] [] seen).getD ∅).toList
+
+/-- Accept just the exact reference closure of `root`, with every node valid.
+Input order and duplicates are immaterial. Every allowed discovery is in
+`domain`, so its size bounds the number of nonempty layers. -/
+public def checkClosedReachable [Std.TransOrd α] [Std.LawfulEqOrd α]
+    (edges : α → List α) (valid : α → Bool) (root : α) (nodes : List α) : Bool :=
+  let domain := TreeSet.ofList nodes
+  let reached := walk edges (fun x => domain.contains x && valid x) domain.size ∅ [] [] [root]
+  reached.any (fun s => s.size == domain.size)
+
+variable [Std.TransOrd α]
+
+/-- Once every discovered vertex is in the domain, comparing sizes suffices. -/
+private theorem size_eq_iff {domain seen : TreeSet α} (sub : ∀ x ∈ seen, x ∈ domain) :
+    (seen.size == domain.size) = true ↔ {x | x ∈ domain} = {x | x ∈ seen} := by
+  have sizes := TreeSet.size_diff_add_size_inter_eq_size_left (t₁ := domain) (t₂ := seen)
+  rw [TreeSet.size_inter_eq_size_right sub] at sizes
+  rw [beq_iff_eq, Set.Subset.antisymm_iff]
+  have le : {x | x ∈ seen} ⊆ {x | x ∈ domain} := fun x => sub x
+  rw [and_iff_left le]
+  have empty := TreeSet.isEmpty_diff_iff (t₁ := domain) (t₂ := seen)
+  rw [TreeSet.isEmpty_eq_size_eq_zero, beq_iff_eq] at empty
+  exact (show seen.size = domain.size ↔ (domain \ seen).size = 0 by omega).trans empty
+
+variable [Std.LawfulEqOrd α]
+
+/- The discovered and pending vertices are reachable; together they contain
+all roots and all children of discovered vertices. Thus when nothing is
+pending, minimality of the closure gives equality. Each nonempty next
+layer pays for one round; `budget` rules out premature exhaustion. -/
+private theorem walk_spec (edges : α → List α) (allow : α → Bool) (roots : Set α)
+    (domain : TreeSet α) (rounds : Nat) (seen : TreeSet α) (todo fresh incoming : List α)
+    (budget : domain.size + fresh.length ≤ rounds + seen.size)
+    (inside : ∀ x, x ∈ seen ∨ x ∈ incoming ++ (todo ++ fresh).flatMap edges →
+      x ∈ referenceClosure (fun x y => y ∈ edges x) roots)
+    (start : ∀ x ∈ roots, x ∈ seen ∨ x ∈ incoming ++ (todo ++ fresh).flatMap edges)
+    (sent : ∀ x ∈ seen, ∀ y ∈ edges x, y ∈ seen ∨ y ∈ incoming ++ (todo ++ fresh).flatMap edges)
+    (good : ∀ x ∈ seen, allow x = true) :
+    let result := walk edges allow rounds seen todo fresh incoming
+    let reach := referenceClosure (fun x y => y ∈ edges x) roots
+    (∀ x ∈ result.getD ∅, x ∈ reach) ∧
+      ((∀ x, allow x = true → x ∈ domain) →
+        (result.any (fun s => s.size == domain.size) = true ↔
+          {x | x ∈ domain} = reach ∧ ∀ x ∈ domain, allow x = true)) := by
+  let c := referenceClosureOp (fun x y => y ∈ edges x)
+  induction rounds, seen, todo, fresh, incoming using walk.induct edges allow with
+  | case1 _ seen =>
+    rw [walk]
+    simp only [List.flatMap_nil, List.append_nil, List.not_mem_nil, or_false] at inside start sent
+    have exactSet : {x | x ∈ seen} = referenceClosure (fun x y => y ∈ edges x) roots :=
+      Set.Subset.antisymm (fun _ hx => inside _ hx)
+        (ClosureOperator.closure_min (c := c) start (fun x y hx => sent x hx y))
+    refine ⟨inside, fun within => ?_⟩
+    change (seen.size == domain.size) = true ↔ _
+    rw [size_eq_iff (fun x hx => within x (good x hx)), ← exactSet]
+    exact ⟨fun eq => ⟨eq, fun x hx => good x ((Set.ext_iff.mp eq x).mp hx)⟩, And.left⟩
+  | case2 seen _ _ =>
+    rw [walk]
+    refine ⟨fun x hx => inside x (.inl hx), fun within => ?_⟩
+    have subset : ∀ x ∈ seen, x ∈ domain := fun x hx => within x (good x hx)
+    have le := (TreeSet.size_inter_eq_size_left subset).symm.le.trans
+      TreeSet.size_inter_le_size_right
+    simp only [List.length_cons] at budget
+    omega
+  | case3 _ _ _ _ ih =>
+    rw [walk]
+    simp only [List.nil_append, List.append_nil] at inside start sent ih
+    refine ih ?_ inside start sent good
+    simp only [List.length_cons, List.length_nil] at budget ⊢
+    omega
+  | case4 _ _ _ _ _ ih =>
+    rw [walk]
+    simp only [List.cons_append, List.flatMap_cons, List.nil_append] at inside start sent
+    exact ih budget inside start sent good
+  | case5 _ _ _ _ _ _ next old ih =>
+    rw [walk, ite_eq_left old]
+    simp only [next, TreeSet.containsThenInsert_snd, TreeSet.containsThenInsert_fst,
+      TreeSet.size_insert, TreeSet.mem_insert, TreeSet.contains_iff_mem,
+      Std.LawfulEqOrd.compare_eq_iff_eq] at old ih ⊢
+    rw [ite_eq_left old] at ih
+    apply ih budget
+    all_goals
+      simp only [List.mem_append, List.mem_cons] at inside start sent ⊢
+      grind only
+  | case6 _ _ _ y _ _ next new pass ih =>
+    rw [walk, ite_eq_right new, ite_eq_left pass]
+    simp only [next, TreeSet.containsThenInsert_snd, TreeSet.containsThenInsert_fst,
+      TreeSet.contains_iff_mem] at new ih ⊢
+    have reaches := inside y (.inr (List.mem_cons_self ..))
+    have step : ∀ z ∈ edges y, z ∈ referenceClosure (fun x y => y ∈ edges x) roots :=
+      fun _ hz => c.isClosed_closure roots reaches hz
+    apply ih
+    · rw [List.length_cons, TreeSet.size_insert, ite_eq_right (mt TreeSet.contains_iff_mem.mp new)]
+      omega
+    all_goals
+      simp only [TreeSet.mem_insert, Std.LawfulEqOrd.compare_eq_iff_eq, List.flatMap_cons,
+        List.flatMap_append, List.mem_append, List.mem_cons] at inside start sent ⊢
+      grind only
+  | case7 _ _ _ y _ _ _ new blocked =>
+    rw [walk, ite_eq_right new, ite_eq_right blocked]
+    refine ⟨fun _ hx => (TreeSet.not_mem_emptyc hx).elim, fun _ => ⟨Bool.false_ne_true.elim, ?_⟩⟩
+    rintro ⟨eq, valid⟩
+    have reachable := inside y (.inr (List.mem_cons_self ..))
+    exact (blocked (valid y ((Set.ext_iff.mp eq y).mpr reachable))).elim
+
+private theorem walk_from (edges : α → List α) (allow : α → Bool) (domain : TreeSet α)
+    (rounds : Nat) (roots : List α) (budget : domain.size ≤ rounds) :
+    let result := walk edges allow rounds ∅ [] [] roots
+    let reach := referenceClosure (fun x y => y ∈ edges x) {x | x ∈ roots}
+    (∀ x ∈ result.getD ∅, x ∈ reach) ∧
+      ((∀ x, allow x = true → x ∈ domain) →
+        (result.any (fun s => s.size == domain.size) = true ↔
+          {x | x ∈ domain} = reach ∧ ∀ x ∈ domain, allow x = true)) :=
+  walk_spec edges allow {x | x ∈ roots} domain rounds ∅ [] [] roots budget
+    (by
+      simp only [TreeSet.not_mem_emptyc, false_or, List.append_nil, List.flatMap_nil]
+      exact fun _ hx => (mem_referenceClosure ..).mpr ⟨_, hx, .refl⟩)
+    (by simp only [TreeSet.not_mem_emptyc, false_or, List.append_nil, List.flatMap_nil,
+      Set.mem_ofPred_eq, imp_self, implies_true])
+    (fun _ hx => (TreeSet.not_mem_emptyc hx).elim)
+    (fun _ hx => (TreeSet.not_mem_emptyc hx).elim)
 
 /-- Every vertex produced by `expandReachable` stays inside `referenceClosure`
 whenever the initial frontier does. -/
@@ -114,50 +249,38 @@ public theorem expandReachable_subset_referenceClosure (edges : α → List α) 
     (inside : ∀ x ∈ seen, x ∈ referenceClosure (fun x y => y ∈ edges x) roots) :
     ∀ x ∈ expandReachable edges n seen,
       x ∈ referenceClosure (fun x y => y ∈ edges x) roots := by
-  induction n generalizing seen with
-  | zero => exact inside
-  | succ n ih =>
-    rw [expandReachable]
-    dsimp only
-    split
-    · exact inside
-    apply ih
-    intro x member
-    simp only [Std.TreeSet.mem_toList, Std.TreeSet.mem_ofList, List.contains_iff_mem,
-      List.mem_append, List.mem_flatMap] at member
-    rcases member with old | ⟨y, prior, edge⟩
-    · exact inside x old
-    · obtain ⟨r, hr, path⟩ := (mem_referenceClosure ..).mp (inside y prior)
-      exact (mem_referenceClosure ..).mpr ⟨r, hr, path.tail edge⟩
+  rw [expandReachable]
+  split
+  · exact inside
+  let c := referenceClosureOp (fun x y => y ∈ edges x)
+  have sub : {x | x ∈ seen} ⊆ c roots := fun x => inside x
+  exact fun x hx => c.le_closure_iff.mp sub
+    ((walk_from edges (fun _ => true) ∅ n seen (Nat.zero_le _)).1 x (TreeSet.mem_toList.mp hx))
 
-/-- Check that `nodes` contains `root`, every node satisfies `valid`, every node
-is reached from `root` within `nodes.length` expansion rounds of `edges`, and
-`nodes` is closed under `edges`. -/
-public def checkClosedReachable [DecidableEq α] (edges : α → List α) (valid : α → Bool)
-    (root : α) (nodes : List α) : Bool :=
-  let reached := expandReachable edges nodes.length [root]
-  decide (root ∈ nodes ∧ ∀ x ∈ nodes,
-    x ∈ reached ∧ valid x = true ∧ ∀ y ∈ edges x, y ∈ nodes)
+/-- Neither a closed superset nor a reachable subset suffices. Validity is
+required even at leaves, independently of their (empty) reference lists. -/
+public theorem checkClosedReachable_iff (edges : α → List α) (valid : α → Bool)
+    (root : α) (nodes : List α) :
+    checkClosedReachable edges valid root nodes = true ↔
+      {x | x ∈ nodes} = referenceClosure (fun x y => y ∈ edges x) {root} ∧
+        ∀ x ∈ nodes, valid x = true := by
+  let : BEq α := beqOfOrd
+  let domain := TreeSet.ofList nodes
+  let allow := fun x => domain.contains x && valid x
+  have spec := (walk_from edges allow domain domain.size [root] le_rfl).2
+    (fun _ pass => (Bool.and_eq_true_iff.mp pass).1)
+  simp only [checkClosedReachable, allow, domain, TreeSet.mem_ofList, TreeSet.contains_ofList,
+    List.contains_iff_mem, List.mem_singleton, Set.ofPred_eq_eq_singleton, Bool.and_eq_true] at spec ⊢
+  exact spec.trans (and_congr_right fun _ =>
+    forall_congr' fun _ => forall_congr' fun hx => and_iff_right hx)
 
 /-- An accepted `checkClosedReachable` answer equals the exact
 `referenceClosure` of `{root}` under `edges`. -/
-public theorem checkClosedReachable_eq_referenceClosure [DecidableEq α] (edges : α → List α)
-    (valid : α → Bool)
-    (root : α) (nodes : List α)
+public theorem checkClosedReachable_eq_referenceClosure (edges : α → List α)
+    (valid : α → Bool) (root : α) (nodes : List α)
     (ok : checkClosedReachable edges valid root nodes = true) :
-    {x | x ∈ nodes} = referenceClosure (fun x y => y ∈ edges x) {root} := by
-  unfold checkClosedReachable at ok
-  obtain ⟨first, all⟩ := of_decide_eq_true ok
-  apply Set.Subset.antisymm
-  · intro x hx
-    have inside := expandReachable_subset_referenceClosure edges {root} nodes.length [root]
-      (by simp [mem_referenceClosure, Relation.ReflTransGen.refl])
-    exact inside x (all x hx).1
-  · apply (usable_iff ..).mp
-    apply (usable_iff_exists_closed_subset ..).mpr
-    exact ⟨_, Set.singleton_subset_iff.mpr first, Set.Subset.rfl,
-      fun x y hx hy => (all x hx).2.2 y hy⟩
+    {x | x ∈ nodes} = referenceClosure (fun x y => y ∈ edges x) {root} :=
+  ((checkClosedReachable_iff ..).mp ok).1
 
 end FiniteReachability
-
 end Hydra.Availability

@@ -82,9 +82,10 @@ The realization agent reads the derivation, builds in the selected store, and in
 * *Agent execution.* `Hydra.Agent.realize` returns a bundle including the requested output and matching known paths; destination availability requires a separate store query.
 :::
 
-:::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-cache-start") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff")
+:::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-cache-start") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.matchesOutputs_iff")
 Direct worker realization, generated build chains, and local named-demand execution preserve path coherence and admissible answers under a consistent evidence record:
 
+* *Joint terminal names.* The named-demand check is equivalent to a permutation of the requested names with a unique agreeing declaration per returned path. Different names can share a path. Equal cardinality alone would allow a repeated name to stand in for an omitted one.
 * *Path agreement & acceptance.* Accepted bindings extend one partial interpretation without conflicts; an output or generated chain is admissible iff the record matches input and root and satisfies validity, trust, and freshness (`Bundle.accepted_output_iff`).
 * *Direct, generated & named-demand invocations.* Tracing `realizeFrom` (`NixInvocation.realized`) establishes derivation staging, zero-status target query/build, and retained type-101 transcripts. `checkDemand_iff` checks per-output demand against a single terminal report, and local named-demand (`NamedDemand.completed`) commits sorted distinct names through the {bpref "worker-cache-start"}[worker guard].
 :::
@@ -102,6 +103,12 @@ The {ref "realization-interface"}[store client] takes explicit store selectors f
 
 :::group "nix-store-backend"
 Nix store queries and transfer
+:::
+
+:::theorem "exact-requisites" (parent := "nix-store-backend") (uses := "reference-closure-certificate") (lean := "Hydra.Availability.checkClosedReachable_iff, Hydra.Store.PublicationEvidence.checkRequisites_iff, Hydra.Store.PublicationEvidence.captureWith_calls")
+A recursive answer passes iff its set is exactly the root’s reference closure and every reported path has a metadata row. Repetitions and order do not matter. A disconnected cycle, a reachable leaf with no metadata and a shortened answer that hides the same leaf all fail. Size suffices only after every discovered vertex is checked against the domain. Successful capture brackets verification with two agreeing reads; it does not establish continuity between them.
+
+The worklist records discovery before scheduling expansion. This idea comes from [Jörg Thalheim’s Rio Build directory validation](https://github.com/lovesegfault/rio-build/blob/59e832144d67c1b1973272ef394ffc6ef2629f4b/rio-store/src/grpc/put_path_chunked/validate.rs#L483-L531) (Bernardo Meurer Costa, Jörg Thalheim and the Rio Contributors). Hydra uses its own Lean implementation and closure laws, not Rio code.
 :::
 
 :::definition "nix-exact-publication-selection" (parent := "nix-store-backend") (uses := "reference-closure-certificate") (lean := "Hydra.Store.Nix.Client, Hydra.Store.PublicationRefinement.exactView, Hydra.Store.PublicationRefinement.select")
@@ -122,7 +129,7 @@ Verified captures, derivation footprint estimates, replica staging, and output t
 
 ## What the Nix queries establish
 
-:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, reference-closure, store-retention-release, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
+:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, exact-requisites, reference-closure, store-retention-release, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
 Direct reference audits, store replay, continuous protection, and joint destination reads certify closure usability across store cuts:
 
 * *Audited closures & replay.* `auditSelection_closure` checks recursive `--requisites` answers against direct references at every reachable path; `VerifiedRead.replay` and `DurablePublication.publish_checked` preserve reachable closures and check publication before acceptance.

@@ -41,8 +41,10 @@ private def build (target : Local) (owner : Subject) (id : Recovery.ExecutionIde
   let command ← config.joinBuild id work.installable mode (some link)
   unless command.exitCode == 0 do throw (IO.userError "joint build command failed")
   let chain ← IO.ofExcept (work.interpret target.client doc.json command.report)
-  let paths ← work.names.mapM fun name => do
-    let some path := chain.terminal.output? name | throw (IO.userError "missing terminal output")
+  let names := work.names
+  let terminal := chain.terminal.paths names.length
+  let paths ← names.mapM fun name => do
+    let some path := (terminal.val.get name).map Prod.snd | throw (IO.userError "missing terminal output")
     OutputRoot.check config.directory id name path target.client
     return path
   let capture ← PublicationEvidence.capturePaths config.nix target.client (scope id "joined") paths.toArray

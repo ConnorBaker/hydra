@@ -41,7 +41,6 @@ open Hydra.Protocol.EvaluationPages
 open Journal (Attempt)
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Reader" => Journal.Reader ByteArray ByteArray ByteArray
-local notation "Answer" => Journal.ReadResult ByteArray ByteArray ByteArray
 local notation "Result" => Except CallError Profiles.Opening
 variable {reader : Reader} {attempt : Attempt} {source : ByteArray} {s t : Token}
 
@@ -86,15 +85,6 @@ public theorem crossed {request supplied : Profiles.Request} {expected binding :
 open Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
-/-- The raw synchronous request and response. Receiving a message does not
-by itself establish a valid page. -/
-public def Exchange (attempt : Attempt) (source : ByteArray) (answer : Answer) : Prop :=
-  let request : Payload ByteArray ByteArray ByteArray := .pull attempt 0 1
-  ∃ final, (endpointLts ByteArray ByteArray ByteArray).MTr
-      ⟨endpoints (.initial attempt source) 1 answer, fun _ _ => request⟩
-      [.com .consumer .journal request,
-       .com .journal .consumer (.reply answer : Payload ByteArray ByteArray ByteArray)] final ∧
-    final.store .consumer () = .reply answer ∧ ∀ role, final.net role = .nil
 /-- The actual successful read projects to one accepted session response.
 There is no admission receipt, even for a sealed page. -/
 public theorem observed {opening : Profiles.Opening}
@@ -102,23 +92,21 @@ public theorem observed {opening : Profiles.Opening}
     opening = .observed ∧ ∃ page, reader.readPage attempt 0 1 s = .ok (.page page) t ∧
       page.attempt = attempt ∧ page.source = source ∧
       let cursor := Cursor.initial attempt source
-      Accepts cursor 1 page ∧ Exchange attempt source (.page page) ∧
-      ∃ next, ∃ reply : Message ByteArray (.awaiting cursor 1) next, reply.response = some (.page page) := by
+      Accepts cursor 1 page ∧ PageExchange cursor 1 page := by
   apply Triple.of_ok run; unfold reattach
   vcgen <;> subst_vars <;> (cases h : ‹Except Remote.Error _› <;> simp [Except.map, h] at *; subst_vars)
   · rfl
   · let cursor : Cursor ByteArray ByteArray := .initial attempt source
     obtain ⟨_, raw, call, accepts, _⟩ := Remote.Poll.fresh (before := cursor) ‹Remote.pollFresh _ _ _ _ _ _ _ = _›
-    refine ⟨raw, call, accepts.sameAttempt, accepts.sameSource, accepts, exchange_trace cursor 1 (.page raw), ?_⟩
-    by_cases drained : (cursor.advance raw).Drained
-    · exact ⟨_, .finish _ _ _ accepts drained, rfl⟩
-    · exact ⟨_, .more _ _ _ accepts drained, rfl⟩
+    exact ⟨raw, call, accepts.sameAttempt, accepts.sameSource, accepts, page_exchange accepts⟩
+
 /-- A checked rejection retains the actual reply and the exact validator
 error. Malformed messages project only to the raw exchange. -/
 public theorem rejected {cause : Remote.Error}
     (run : reattach reader attempt source s = .ok (.error cause) t) :
     Remote.pollFresh reader attempt source 0 none 1 s = .ok (.error cause) t ∧
-      ∃ answer, reader.readPage attempt 0 1 s = .ok answer t ∧ Exchange attempt source answer := by
+      ∃ answer, reader.readPage attempt 0 1 s = .ok answer t ∧
+        Delivered (.initial attempt source) 1 answer := by
   apply Triple.of_ok run; unfold reattach
   vcgen <;> subst_vars <;> (cases h : ‹Except Remote.Error _› <;> simp [Except.map, h] at *; subst_vars)
   · exact ‹Remote.pollFresh _ _ _ _ _ _ _ = _›

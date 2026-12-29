@@ -21,15 +21,16 @@ public def validate (policy : Policy) : Except String Unit := do
     throw "expected distinct joint job selections"
   for rule in policy.joint do
     unless JournalAuthority.valid rule.authority && Profiles.validKey rule.profile &&
-        !rule.outputs.isEmpty && decide (rule.outputs.Pairwise (· < ·)) && rule.outputs.all
-          (fun name => !name.isEmpty && name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c)) do
+        Outputs.ordered rule.outputs && rule.outputs.all
+          (fun name => !name.isEmpty && name.toList.all Hydra.Store.Nix.isNameChar) do
       throw "expected a protected journal, profile and ordered static output selection"
 
 private def localJob (report : Report) (selected : Projection rule report.job) : Except String Unit := do
   unless (Hydra.Store.Nix.pathName? "/nix/store" report.job.drvPath).isSome do
     throw "expected a local static derivation"
+  let outputs := report.job.outputs.lookupGroup Prod.fst selected.entries.length
   for (name, path) in selected.entries do
-    discard <| DerivationEvidence.request "/nix/store" report.job name
+    discard <| DerivationEvidence.request "/nix/store" report.job name outputs.named
     unless path.all (fun p => (Hydra.Store.Nix.pathName? "/nix/store" p).isSome) do
       throw "malformed selected output path"
 

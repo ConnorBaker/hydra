@@ -6,6 +6,7 @@ public import HydraRegistryShardSQLite.ReplayCheckpoint
 public import HydraStoreApi.Evaluation
 public import HydraIngestion.Remote
 import HydraSqlSQLite.Client
+import Std.Data.HashMap.Basic
 
 /-!
 # Parent evaluation closure
@@ -269,30 +270,36 @@ private def isAbandoned (entry : Entry) : Bool :=
   | some (.abandon ..) => true
   | _ => false
 
-private def sameChild (shard : String) (assignment : Assignment) (child : ChildReplay) : Bool :=
-  child.citation.shard == shard && child.citation.assignment == assignment
+private instance : Hashable Assignment where hash a := hash (a.epoch, a.worker)
 
-private def matchesChild (observation : Observation) (entry : Entry) (child : ChildReplay) : Bool :=
-  let physical := observation.physical.filter fun report =>
-    report.shard == child.citation.shard && report.assignment == child.citation.assignment
-  child.parent == observation.frontier.parent && child.obligation == entry.obligation &&
-    physical.mergeSort (fun left right => left.ordinal ≤ right.ordinal) == child.positives
+-- Pass the lookup to its consumer so the shared thunk holds the table, not
+-- an eta-expanded function that could rebuild the index for each probe.
+private def withFirst {α Key β : Type} [BEq Key] [Hashable Key] (rows : Array α) (key : α → Key)
+    (queries : Nat) (use : (Key → Option α) → β) : β :=
+  if queries ≤ 1 then use fun k => rows.find? (key · == k)
+  else
+    let index := Thunk.mk fun _ => rows.foldr (fun x m => m.insert (key x) x)
+      (.emptyWithCapacity rows.size : Std.HashMap Key α)
+    use fun k => index.get[k]?
 
-private def matchesEntry (observation : Observation) (coverage : Coverage) (entry : Entry) : Bool :=
-  match settledUnder entry with
-  | some (shard, assignment) =>
-    (coverage.children.find? (sameChild shard assignment)).any (matchesChild observation entry)
-  | none => false
-
-/-- Compare proposed replay evidence with every exact settled assignment and
-its physical positive receipts in the committed view. -/
+/-- Match each settlement against the first replay for its exact assignment.
+The physical bucket, unlike the replay lookup, must retain every occurrence
+in source order: ordinal ties are significant. -/
 public def Observation.certify (observation : Observation) (coverage : Coverage) :
     Option CertifiedCoverage := do
   let entries := observation.frontier.entries
-  if entries.size == coverage.children.size && entries.all (matchesEntry observation coverage) then
-    let citations := (coverage.children.map (·.citation)).mergeSort (fun left right => left.shard ≤ right.shard)
-    return ⟨coverage.evidence, citations⟩
-  else none
+  guard (entries.size == coverage.children.size)
+  let source (r : Report) := (r.shard, r.assignment)
+  let groups := Thunk.mk fun _ => observation.physical.groupByKey source
+  let physical key :=
+    if entries.size ≤ 1 then observation.physical.filter (source · == key)
+    else groups.get[key]?.getD #[]
+  guard (withFirst coverage.children (fun c => (c.citation.shard, c.citation.assignment)) entries.size fun first =>
+    entries.all fun entry => (settledUnder entry).any fun key => (first key).any fun child =>
+      child.parent == observation.frontier.parent && child.obligation == entry.obligation &&
+        (physical key).mergeSort (fun left right => left.ordinal ≤ right.ordinal) == child.positives)
+  let citations := (coverage.children.map (·.citation)).mergeSort (fun left right => left.shard ≤ right.shard)
+  return ⟨coverage.evidence, citations⟩
 
 private def commitResult (executable database : System.FilePath) (roster : Option Ledger.Roster)
     (observation : Observation) (outcome : Outcome) : IO Result := do

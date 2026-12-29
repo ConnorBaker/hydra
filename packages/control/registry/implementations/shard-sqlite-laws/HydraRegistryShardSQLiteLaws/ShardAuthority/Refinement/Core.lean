@@ -7,18 +7,12 @@ public import HydraEvaluationLaws.Remote.Poll
 public import HydraEvaluationLaws.Execution.DistributedEvaluation
 public import HydraEvaluationLaws.Execution.ShardAuthority
 public import HydraFoundationProof.WP
-import Batteries.Lean.LawfulMonad
-import Init.Internal.Order.While
-import all HydraEvaluation.IetsJournal.Reader
-import all HydraEvaluationApi.Journal
-import all HydraEvaluationApi.Remote
-import all HydraEvaluationShards.ParallelEvaluation
+import HydraEvaluationApi.Journal
+import HydraFoundationProof.Distinct
+import Std.Data.HashMap.Lemmas
+import Std.Data.HashSet.Lemmas
 import all HydraRegistryShardSQLite.IetsCoverage
-import all HydraRegistryShardSQLite.IetsRun
-import all HydraRegistryShardSQLite.ReplayCheckpoint
-import all HydraRegistryShardSQLite.Registry
 import all HydraRegistryShardSQLite.Sealing
-import all HydraRegistryShards.ShardAuthority.Materialize
 
 /-!
 # Common interpretation of finite Iets report families
@@ -38,20 +32,9 @@ private theorem Observation.lookup_denotes (observation : Observation)
     (member : Parent → String → List String → Bool) (name : List String) :
     observation.lookup member name = (observation.discovery member).lookup name := by
   classical
-  let discovery := observation.discovery member
-  have foundReport : discovery.report name = (observation.canonical.find? (·.name == name)).map Except.ok := rfl
-  cases found : observation.canonical.find? (·.name == name) with
-  | some report => simp [lookup, found, discovery, ← (discovery.lookup_present_iff name report).mpr (by simp [foundReport, found])]
-  | none =>
-    have unreported : discovery.report name = none := by simp [foundReport, found]
-    by_cases hasCoverage : covers observation member name = true
-    · have := (discovery.lookup_absent_iff name).mpr ⟨unreported, hasCoverage⟩; change observation.lookup member name = discovery.lookup name; simp [lookup, found, hasCoverage, this]
-    · change observation.lookup member name = discovery.lookup name
-      cases observed : discovery.lookup name with
-      | present report => have := (discovery.lookup_present_iff name report).mp observed; simp [unreported] at this
-      | absent => exact (hasCoverage ((discovery.lookup_absent_iff name).mp observed).2).elim
-      | error e => exact e.elim
-      | unknown => simp [lookup, found, hasCoverage]
+  cases found : observation.canonical.find? (·.name == name) <;>
+    simp [lookup, discovery, Hydra.Evaluation.Discovery.lookup, found]
+  split <;> rename_i h <;> simp [h]
 
 /-- Within this observation API an absence entails both successful coverage
 of the queried name and lack of any retained positive citation for that name. -/
@@ -67,6 +50,24 @@ public theorem Observation.lookup_absent_iff (observation : Observation)
   | none => simp [covers, receipt]
   | some value => rcases value with ⟨parent, outcome⟩; cases outcome <;> simp [covers, receipt, and_assoc]
 
+private theorem withFirst_eq {α Key β : Type} [BEq Key] [Hashable Key] [LawfulBEq Key]
+    (xs : Array α) (key : α → Key) (q : Nat) (use : (Key → Option α) → β) :
+    withFirst xs key q use = use (fun k => xs.find? (key · == k)) := by
+  unfold withFirst
+  split
+  · rfl
+  · exact congrArg use (funext (Array.getElem?_firstByKey xs key))
+
+private theorem groupByKey_eq_filter {α Key : Type} [BEq Key] [Hashable Key] [LawfulBEq Key]
+    (xs : Array α) (key : α → Key) (k : Key) :
+    (xs.groupByKey key)[k]?.getD #[] = xs.filter (key · == k) := by
+  simp only [Array.groupByKey, Array.forIn_pure_yield_eq_foldl, pure_bind, Id.run_pure]
+  cases xs with | mk xs =>
+    simp only [List.foldl_toArray, List.filter_toArray]
+    induction xs using List.reverseRecOn with
+    | nil => simp
+    | append_singleton xs x ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
+
 private theorem settlementBinding {entry : Entry} {shard : String} {assignment : Assignment}
     (found : settledUnder entry = some (shard, assignment)) :
     shard = entry.obligation.id ∧ assignment.epoch = entry.epoch ∧
@@ -78,13 +79,25 @@ private theorem settlementBinding {entry : Entry} {shard : String} {assignment :
     | claim | abandon => simp [settledUnder, terminal] at found
     | settle => simp only [settledUnder, terminal] at found; split at found <;> simp_all
 
+/-- Reconcile the exact first replay and the complete ordered subsequence,
+not just membership of its reports. -/
 private theorem checked_entry {observation : Observation} {coverage : Coverage} {certified : CertifiedCoverage}
     (accepted : observation.certify coverage = some certified) {entry : Entry}
-    (retained : entry ∈ observation.frontier.entries) : matchesEntry observation coverage entry = true := by
-  have checked : observation.frontier.entries.all (matchesEntry observation coverage) = true := by
-    simp only [Observation.certify] at accepted
-    split at accepted <;> [exact (Bool.and_eq_true_iff.mp ‹_›).2; contradiction]
-  obtain ⟨i, bound, atIndex⟩ := Array.mem_iff_getElem.mp retained; rw [← atIndex]; exact Array.all_eq_true.mp checked i bound
+    (retained : entry ∈ observation.frontier.entries) :
+    ∃ child : ChildReplay, settledUnder entry = some (child.citation.shard, child.citation.assignment) ∧
+      coverage.children.find? (fun c => (c.citation.shard, c.citation.assignment) ==
+        (child.citation.shard, child.citation.assignment)) = some child ∧
+      child.parent = observation.frontier.parent ∧ child.obligation = entry.obligation ∧
+      child.positives = (observation.physical.filter fun report =>
+        (report.shard, report.assignment) == (child.citation.shard, child.citation.assignment)).mergeSort
+          (fun left right => left.ordinal ≤ right.ordinal) := by
+  simp [Observation.certify, Option.bind_eq_some_iff, -Array.all_eq_true,
+    Array.all_eq_true_iff_forall_mem, Option.any_eq_true, withFirst_eq] at accepted
+  obtain ⟨shard, assignment, settled, child, first, ⟨parent, scope⟩, rows⟩ := accepted.2.1 entry retained
+  have key := Array.find?_some first
+  rw [beq_iff_eq] at key
+  simp only [Thunk.get, groupByKey_eq_filter, ite_self] at rows
+  exact ⟨child, key.symm ▸ settled, key.symm ▸ first, parent, scope, key.symm ▸ rows.symm⟩
 
 /-- Each retained obligation has an exact replay candidate with precisely the
 positive reports accepted for that physical authority. -/
@@ -98,18 +111,10 @@ public theorem Observation.certify_reconciles_positives {observation : Observati
       some child.citation.assignment.worker = entry.worker ∧
       ∀ report, report ∈ child.positives ↔ report ∈ observation.physical ∧
         report.shard = child.citation.shard ∧ report.assignment = child.citation.assignment := by
-  have matched := checked_entry accepted retained
-  cases settlement : settledUnder entry with
-  | none => simp [matchesEntry, settlement] at matched
-  | some assignment =>
-    obtain ⟨child, witness, exactMatch⟩ := (Option.any_eq_true _ _).mp
-      (by simpa [matchesEntry, settlement] using matched : (coverage.children.find? (sameChild assignment.1 assignment.2)).any (matchesChild observation entry) = true)
-    have fields := Bool.and_eq_true_iff.mp exactMatch; have binding := Bool.and_eq_true_iff.mp fields.1
-    have exactChild := Array.find?_some witness; simp only [sameChild, Bool.and_eq_true_iff, beq_iff_eq] at exactChild
-    obtain ⟨shard, epoch, worker, _⟩ := settlementBinding settlement
-    refine ⟨child, Array.mem_of_find?_eq_some witness, beq_iff_eq.mp binding.1, beq_iff_eq.mp binding.2,
-      exactChild.1.trans shard, exactChild.2 ▸ epoch, exactChild.2 ▸ worker, fun report => ?_⟩
-    rw [← beq_iff_eq.mp fields.2, Array.mem_mergeSort, Array.mem_filter]; simp only [Bool.and_eq_true_iff, beq_iff_eq]
+  obtain ⟨child, settled, first, parent, scope, rows⟩ := checked_entry accepted retained
+  obtain ⟨shard, epoch, worker, _⟩ := settlementBinding settled
+  refine ⟨child, Array.mem_of_find?_eq_some first, parent, scope, shard, epoch, worker, fun report => ?_⟩
+  simp only [rows, Array.mem_mergeSort, Array.mem_filter, beq_iff_eq, Prod.mk.injEq]
 
 end Hydra.Controller.ShardAuthority.Sealing
 
@@ -117,6 +122,27 @@ namespace Hydra.Controller.ShardAuthority.IetsCoverage
 
 open Hydra.Evaluator
 open SQLite (Entry Obligation Parent Report)
+
+private theorem withMembership_eq {α Key β : Type} [BEq Key] [Hashable Key] [LawfulBEq Key]
+    (rows : Array α) (key : α → Option Key) (queries : Nat) (use : (Key → Bool) → β) :
+    withMembership rows key queries use = use (fun k => rows.any (key · == some k)) := by
+  unfold withMembership
+  split
+  · rfl
+  · apply congrArg use
+    funext k
+    apply Bool.eq_iff_iff.mpr
+    simp [Thunk.get, -Array.any_eq_true, Array.any_eq_true']
+
+private theorem noMissing (missing : Option Expected) (x y : String) :
+    missing.elim (.inl x) (fun job => .inr job.name) = (Sum.inl y : String ⊕ List String) ↔
+      missing = none ∧ x = y := by cases missing <;> simp
+
+private theorem Manifest.certify_covers {m : Manifest} {obs : Sealing.Observation} {evidence : String}
+    (closed : m.certify obs = some evidence) {name : List String} :
+    m.member obs.frontier.parent evidence name = true ↔ ∃ job ∈ m.required, job.name = name := by
+  simp [Manifest.certify, Manifest.assess, Option.bind_eq_some_iff, noMissing] at closed
+  simp [Manifest.member, closed.1, ← closed.2.2, -Array.any_eq_true, Array.any_eq_true']
 
 /-- A covered name has a first citation and agrees with its expected fact if
 the manifest specified one. A missing required name therefore prevents a seal. -/
@@ -131,40 +157,24 @@ public theorem Manifest.certify_requires_positive {manifest : Manifest}
         latest ∈ observation.physical ∧ latest.parent = observation.frontier.parent ∧
         latest.name = name ∧ latest.fact = report.fact ∧ entry ∈ observation.frontier.entries ∧
         entry.terminal = some (.settle latest.shard latest.assignment scope settlement successors) := by
-  have allRetained : manifest.required.all (retained observation) = true := by
-    unfold Manifest.certify at closed; split at closed <;> [exact (Bool.and_eq_true_iff.mp ‹_›).2; contradiction]
-  obtain ⟨i, bound, requiredAt⟩ := Array.any_eq_true.mp (by unfold Manifest.member at covered; exact (Bool.and_eq_true_iff.mp covered).2)
-  have sameName : manifest.required[i].name = name := beq_iff_eq.mp requiredAt
-  have retainedAt := Array.all_eq_true.mp allRetained i bound; unfold retained at retainedAt
-  cases found : observation.canonical.find? (·.name == manifest.required[i].name) with
-  | none => simp [found] at retainedAt
-  | some report =>
-    rw [found] at retainedAt; have fields := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp retainedAt).1; rw [sameName] at found
-    refine ⟨manifest.required[i], report, Array.getElem_mem bound, sameName, found, beq_iff_eq.mp fields.1,
-      fun fact specified => by have c := fields.2; simp only [specified, Option.all_some, beq_iff_eq] at c; exact c.symm, ?_⟩
-    obtain ⟨j, inPhysical, physicalAt⟩ := Array.any_eq_true.mp (Bool.and_eq_true_iff.mp retainedAt).2
-    simp only [sameName, Bool.and_eq_true_iff, beq_iff_eq] at physicalAt
-    obtain ⟨k, inEntries, current⟩ := Array.any_eq_true.mp physicalAt.2
-    let latest := observation.physical[j]; let entry := observation.frontier.entries[k]; change settledFor latest entry = true at current
-    cases terminal : entry.terminal with
-    | none => simp [settledFor, terminal] at current
-    | some command => cases command with
-      | claim | abandon => simp [settledFor, terminal] at current
-      | settle id assignment scope settlement successors =>
-        simp only [settledFor, terminal, Bool.and_eq_true_iff, beq_iff_eq] at current; obtain ⟨⟨⟨⟨sameShard, _⟩, sameAssignment⟩, _⟩, _⟩ := current
-        exact ⟨latest, entry, scope, settlement, successors, Array.getElem_mem inPhysical, physicalAt.1.1.1,
-          physicalAt.1.1.2, physicalAt.1.2, Array.getElem_mem inEntries, by simpa only [sameShard, sameAssignment] using terminal⟩
+  obtain ⟨required, mem, eq⟩ := (certify_covers closed).mp covered
+  simp [Manifest.certify, Manifest.assess, Option.bind_eq_some_iff, noMissing,
+    Sealing.withFirst_eq, withMembership_eq, -Array.any_eq_true, Array.any_eq_true',
+    Option.any_eq_true, Option.all_eq_true] at closed
+  obtain ⟨report, found, ⟨parent, agreed⟩, physical⟩ := closed.2.1 required mem
+  obtain ⟨latest, rows, ⟨⟨entry, present, current⟩, bound⟩, named, fact⟩ := physical
+  obtain ⟨_, _, _, scope, evidence, next, terminal⟩ := Sealing.settlementBinding current
+  exact ⟨required, report, mem, eq, eq ▸ found, parent, agreed,
+    latest, entry, scope, evidence, next, rows, bound, named.trans eq, fact, present, terminal⟩
 
 end Hydra.Controller.ShardAuthority.IetsCoverage
 
 namespace Hydra.Controller.ShardAuthority.Refinement
 
-open Hydra.Evaluator Hydra.Evaluation Hydra.WP Std.WP
+open Hydra.Evaluator Hydra.Evaluation
 open IetsCoverage (Manifest)
 open IetsRun (Config)
 open Sealing (Observation ChildReplay)
-open scoped Hydra.WP
-set_option experimental.vcgen true
 variable {E : Type} {c : Config E}
 
 /-- Retain normalized job facts, without their physical origin. -/

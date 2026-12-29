@@ -21,6 +21,15 @@ public theorem Except.bind_ok {ε α β : Type} {x : Except ε α} {k : α → E
     (x >>= k) = .ok b ↔ ∃ a, x = .ok a ∧ k a = .ok b :=
   ⟨Except.bind_ok, fun ⟨_, hx, hk⟩ => by rw [hx]; exact hk⟩
 
+/-- A pure refusal cannot run its continuation. Recover the test
+and the *same* accepted value, without requiring equality on errors. -/
+public theorem Except.unless_throw_ok_iff {ε α : Type} {p : Prop} [Decidable p]
+    {e : ε} {yes : Except ε α} {k : Unit → Except ε α} {a : α} :
+    (if p then yes else throw e >>= k) = .ok a ↔ p ∧ yes = .ok a := by
+  split
+  · exact ⟨fun h => ⟨by assumption, h⟩, And.right⟩
+  · rename_i denied; exact iff_of_false (by intro h; cases h) (fun h => denied h.1)
+
 /-- Invert `(f <$> x : Except ε β) = .ok b`. -/
 public theorem Except.map_ok {ε α β : Type} {f : α → β} {x : Except ε α} {b : β}
     (h : (f <$> x) = .ok b) : ∃ a, x = .ok a ∧ f a = b := by
@@ -40,6 +49,14 @@ public theorem Except.map_ok {ε α β : Type} {f : α → β} {x : Except ε α
     {k : α → Except ε' β} {b : β} :
     (x.mapError f >>= k) = .ok b ↔ ∃ a, x = .ok a ∧ k a = .ok b := by
   rw [Except.bind_ok_iff]; simp only [Except.mapError_ok]
+
+/-- `OptionT.lift` bypasses absence. A raised error still arrives in the
+base monad's own postcondition, at the world in which the action failed. -/
+public theorem Spec.lift_OptionT {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {α : Type} (x : m α) (post : α → Pred) (eposts : (Unit → Pred) × EPosts) :
+    Triple (OptionT.lift x) (wp x post eposts.2) post eposts :=
+  Spec.monadLift_OptionT x post eposts
 
 /-! ## `OptionT (ReaderT _ IO)` guard characterization -/
 

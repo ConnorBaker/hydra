@@ -11,6 +11,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observati
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all Lean.Data.Json.Basic
+import HydraFoundationProof.WP.Guard
 
 /-! What does a successful `--inspect-fleet` let its caller conclude? Ordered
 local reads and routing checks, not a simultaneous snapshot. Installation
@@ -52,26 +53,13 @@ private theorem decoded (pins : Json) (x : DbOidRow) :
     pins.getObjValAs? String "sysId" = .ok x.sysId ∧ pins.getObjValAs? Nat "oid" = .ok x.oid := by
   rcases x with ⟨⟨db, sys⟩, oid⟩
   change instFromJsonDbOidRow.fromJson pins = _ ↔ _
-  unfold instFromJsonDbOidRow.fromJson
-  cases pins.getObjValAs? String "db" <;> cases pins.getObjValAs? String "sysId" <;>
-    cases pins.getObjValAs? Nat "oid" <;> simp [bind, Except.bind, Except.mapError, pure, Except.pure, and_assoc]
+  simp only [instFromJsonDbOidRow.fromJson, Except.bind_ok_iff, Hydra.WP.Except.mapError_ok,
+    pure, Except.pure, Except.ok.injEq, DbOidRow.mk.injEq, DbIdentity.mk.injEq]
+  grind
 
 private theorem checked {α β : Type} (x : Except String α) (f : α → IO β) (b : β) (s t : World) :
     (IO.ofExcept x >>= f) s = .ok b t ↔ ∃ a, x = .ok a ∧ f a s = .ok b t := by
   simp [EIO.bind_ok_iff, IO.ofExcept_ok_iff]
-
-private theorem guard_ok {α : Type} (p : Prop) [Decidable p] (e : IO.Error)
-    (yes : IO α) (k : Unit → IO α) (a : α) (s t : World) :
-    (if p then yes else throw e >>= k) s = .ok a t ↔ p ∧ yes s = .ok a t := by
-  split <;> simp_all [EIO.bind_throw_eq]
-
-private theorem reject_ok {α : Type} (p : Prop) [Decidable p] (e : IO.Error)
-    (yes : IO α) (k : Unit → IO α) (a : α) (s t : World) :
-    (if p then throw e >>= k else yes) s = .ok a t ↔ ¬p ∧ yes s = .ok a t := by
-  split <;> simp_all [EIO.bind_throw_eq]
-
-private theorem ite_bind {α β : Type} (p : Prop) [Decidable p] (a b : IO α) (f : α → IO β) :
-    ((if p then a else b) >>= f) = if p then a >>= f else b >>= f := by split <;> rfl
 
 variable {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term)
   {psql file : System.FilePath} {s t : World}
@@ -88,7 +76,8 @@ public theorem inspected :
   · apply List.mapM_ok_iff
     intro name u row v
     rw [EIO.bind_ok_iff]
-    simp only [checked, decoded, beq_iff_eq, guard_ok, EIO.pure_ok_iff]
+    simp only [checked, decoded, beq_iff_eq, EIO.ite_ok_iff, EIO.bind_throw_eq,
+      reduceCtorEq, and_false, or_false, EIO.pure_ok_iff]
     constructor
     · rintro ⟨raw, _, q, _, parsed, pins, get, id, ⟨db, sys, oid⟩, _, kind, rfl, rfl, rfl⟩
       exact ⟨raw, pins, _, q, parsed, rfl, get, db, sys, oid, kind⟩
@@ -96,8 +85,9 @@ public theorem inspected :
       rintro ⟨raw, pins, db, q, parsed, h, get, d, sys, oid, kind⟩
       change k = name at h; subst k
       exact ⟨raw, v, q, j, parsed, pins, get, ⟨⟨db, i⟩, n⟩, ⟨d, sys, oid⟩, _, kind, rfl, rfl, rfl⟩
-  · simp only [List.allDistinct_eq_true_iff_nodup, guard_ok, List.forIn_cons, List.forIn_nil,
-      bind_assoc, checked, beq_iff_eq, reject_ok, pure_bind, ite_bind]
+  · simp only [List.allDistinct_eq_true_iff_nodup, List.forIn_cons, List.forIn_nil,
+      bind_assoc, checked, beq_iff_eq, pure_bind, ite_bind, EIO.ite_ok_iff,
+      EIO.bind_throw_eq, reduceCtorEq, and_false, or_false, false_or]
     apply and_congr_right; intro _
     constructor
     · rintro ⟨_, ha, _, la, rfl, _, hb, _, lb, rfl, _, j, _, k, ne, out⟩
@@ -106,15 +96,6 @@ public theorem inspected :
       exact ⟨a, ha, a, la, rfl, b, hb, b, lb, rfl, x, j, y, k, ne, out⟩
 
 open Std.WP
-
-private theorem preserve_decode (P : World → Prop) {α : Type} (x : Except String α) :
-    Triple (IO.ofExcept x) P (fun _ => P) (fun _ => P) := by
-  exact Triple.intro fun u h => (Spec.ofExcept_IO x (fun _ => P) (fun _ => P)).le_wp u
-    ⟨fun _ _ => h, fun _ _ => h⟩
-
-private theorem abort {α β : Type} (P : World → Prop) (e : IO.Error) (f : α → IO β) :
-    Triple ((throw e : IO α) >>= f) P (fun _ => P) (fun _ => P) := by
-  apply Triple.intro; intro u h; rw [EIO.wp_apply_eq, EIO.bind_throw_eq]; exact h
 
 /-- Preserve *any* database invariant preserved by each observer query and
 stdout, also on errors. In particular no setup/writer capability is needed,
@@ -127,20 +108,16 @@ public theorem read_only (P : World → Prop)
     Triple (executeCommand hooks (.inspectFleet psql file)) P (fun _ => P) (fun _ => P) := by
   rw [executeCommand, inspectFleet]
   refine Triple.bind _ _ (fun _ => P) (Spec.list_mapM (fun _ _ _ => P) ?_) ?_
-  intro pref name suff h _
-  have mem : name ∈ services := by unfold services; rw [h]; simp
-  refine Triple.bind _ _ (fun _ => P) (reader name mem) ?_
-  intro raw
-  rotate_left
-  intro rows
-  simp only [List.forIn_cons, List.forIn_nil, bind_assoc, ite_bind, pure_bind]
-  all_goals
-    repeat' first
-      | exact stdout _
-      | exact Triple.pure _ (fun _ h => h)
-      | exact abort P _ _
-      | (refine Triple.bind _ _ (fun _ => P) (preserve_decode P _) ?_; intro)
-      | split
+  · intro pref name suff h _
+    have mem : name ∈ services := List.mem_iff_append.mpr ⟨pref, suff, h⟩
+    refine Triple.bind _ _ (fun _ => P) (reader name mem) ?_
+    intro raw
+    apply Triple.intro; intro u valid
+    set_option experimental.vcgen true in vcgen <;> exact valid
+  · intro rows
+    simp only [List.forIn_cons, List.forIn_nil, bind_assoc, pure_bind, ite_bind]
+    apply Triple.intro; intro u valid
+    set_option experimental.vcgen true in vcgen [stdout] <;> exact valid
 
 /-- Reconstructing the traversal for the very same execution cannot choose
 different rows. No determinism across separate invocations is assumed. -/
@@ -532,11 +509,10 @@ public theorem checked_trigger {link render placement authority mkRender found w
   obtain ⟨⟨call, orig⟩, u, proposal, rest⟩ := OptionT.bind_some ok
   obtain ⟨view, z, decision, _⟩ := OptionT.bind_some rest
   unfold Reconcile.triggerAt at expected
-  split at expected <;> [skip; exact (EIO.throw_bind_ok_absurd expected).elim]
-  obtain ⟨⟨run, reg⟩, _, seen, result⟩ := EIO.bind_ok expected
-  obtain ⟨matchRun, rfl⟩ := EIO.pure_ok result
-  have same : run = tr.run := congrArg Scheduled.Trigger.run matchRun
-  subst run
+  obtain ⟨_, expected⟩ := EIO.unless_throw_ok expected
+  rw [bind_pure_comp, EIO.map_ok_iff] at expected
+  obtain ⟨⟨run, reg⟩, seen, same⟩ := expected
+  obtain rfl : run = tr.run := congrArg Scheduled.Trigger.run same
   exact ⟨l, v, reg, call, orig, u, view, z, lookup, seen, OptionT.lift_some proposal,
     OptionT.lift_some decision⟩
 

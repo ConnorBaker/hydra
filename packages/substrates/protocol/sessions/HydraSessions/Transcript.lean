@@ -2,211 +2,147 @@ module
 
 public import HydraSessions.StraightLine
 
-/-! Literal message transcripts over a uniform cell signature, instantiated
-from `Hydra.Sessions.StraightLine`. -/
+/-! Literal messages over a uniform cell signature. Delivery in list order needs
+only distinct peers. With a shared hub, every run respects that order. -/
 
 namespace Hydra.Sessions.Transcript
 
 open Cslib Cslib.StatefulProcesses Hydra.Protocol.EndpointSteps
 
-/-- Local signature for each participant in a literal transcript. -/
-public abbrev localSig (Val : Type) : Mech.LocalSig :=
-  uniformLocalSig Unit Val
+/-- One message cell per participant. -/
+public abbrev sig (Role Val : Type) : Mech.Sig Role := uniformSig Role Unit Val
 
-/-- Network signature for a literal transcript. -/
-public abbrev sig (Role Val : Type) : Mech.Sig Role :=
-  uniformSig Role Unit Val
+/-- The recipient's cell. -/
+public abbrev cell {Val : Type} : (uniformLocalSig Unit Val).Var Val := uniformVar ()
 
-/-- The single local state variable of each participant. -/
-public abbrev cell {Val : Type} : (localSig Val).Var Val :=
-  uniformVar ()
+/-- Each literal value determines its two peers. -/
+public structure Routing (Role Val : Type) where
+  /-- Sender and receiver, in that order. -/
+  roles : Val → Role × Role
+  /-- A communication is never local. -/
+  distinct : ∀ m, (roles m).1 ≠ (roles m).2
 
-/-- Convert one literal transcript message into a straight-line step. -/
-@[expose] public def toStep {Role Val : Type} (roles : Val → Role × Role)
-    (distinct : ∀ m, (roles m).1 ≠ (roles m).2) (m : Val) :
-    StraightLine.Step Role (sig Role Val) Empty :=
-  .com (roles m).1 (.val m) (roles m).2 cell (distinct m)
+/-- A common participant orders all communications in a transcript. -/
+public structure Spec (Role Val : Type) extends Routing Role Val where
+  /-- Mediating participant. -/
+  hub : Role
+  /-- No pair can communicate independently of the hub. -/
+  viaHub : ∀ m, (roles m).1 = hub ∨ (roles m).2 = hub
 
-/-- Convert a list of literal transcript messages into straight-line steps. -/
-@[expose] public def steps {Role Val : Type} (roles : Val → Role × Role)
-    (distinct : ∀ m, (roles m).1 ≠ (roles m).2) (messages : List Val) :
-    List (StraightLine.Step Role (sig Role Val) Empty) :=
-  messages.map (toStep roles distinct)
+variable {Role Val : Type}
 
-/-- The literal choreography selected by a transcript. -/
-@[expose] public def exchange {Role Val : Type} (roles : Val → Role × Role)
-    (distinct : ∀ m, (roles m).1 ≠ (roles m).2) (messages : List Val) :
+namespace Routing
+
+variable (r : Routing Role Val)
+
+/-- One literal send overwrites the receiving cell. -/
+@[expose] public def toStep (m : Val) : StraightLine.Step Role (sig Role Val) Empty :=
+  let peers := r.roles m
+  .com peers.1 (.val m) peers.2 cell (r.distinct m)
+
+/-- The concrete communication observed for one literal message. -/
+@[expose] public def label (m : Val) : Cfg.TrLabel.{0} Role Empty :=
+  let peers := r.roles m
+  .com peers.1 peers.2 m
+
+/-- Build the global syntax without an intermediate list of steps. -/
+@[expose] public def exchange (messages : List Val) :
     Languages.Mech.Choreography Role (sig Role Val) Empty Empty :=
-  StraightLine.toChoreo (steps roles distinct messages)
+  messages.foldr (fun m rest => .pre (r.toStep m).toPrefix rest) .nil
 
-/-- The projected local program for `role` in a literal transcript. -/
-@[expose] public def endpoint {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (messages : List Val) (role : Role) :
-    Process Role (localSig Val) Empty Empty :=
-  StraightLine.endpoint (steps roles distinct messages) role
+/-- Folding directly gives the same syntax as compiling every literal to a step first. -/
+public theorem exchange_eq (messages : List Val) :
+    r.exchange messages = StraightLine.toChoreo (messages.map r.toStep) := by
+  rw [StraightLine.toChoreo, List.foldr_map]
+  rfl
 
-/-- The concrete communication label for one literal transcript message. -/
-@[expose] public def label {Role Val : Type} (roles : Val → Role × Role) (m : Val) :
-    Cfg.TrLabel.{0} Role Empty :=
-  .com (roles m).1 (roles m).2 m
+variable [DecidableEq Role]
 
-/-- Each local program is obtained by projecting the same transcript choreography. -/
-public theorem endpoint_projection {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (messages : List Val) (role : Role) :
-    StraightLine.project role (exchange roles distinct messages) =
-      some (endpoint roles distinct messages role) :=
-  StraightLine.project_toChoreo (steps roles distinct messages) role
+/-- Project directly from the same messages, skipping unrelated roles. -/
+@[expose] public def endpoint (messages : List Val) (role : Role) :
+    Process Role (sig Role Val role) Empty Empty :=
+  messages.foldr (fun m rest => (r.toStep m).project role rest) .nil
 
-private theorem globalTrace_build {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (messages : List Val) (store : (sig Role Val).Store) :
-    StraightLine.GlobalTrace (steps roles distinct messages) store
-      (messages.map (label roles))
-      (messages.foldl (fun s m => s[⟨(roles m).2, cell⟩ := m]) store) := by
+/-- Direct projection gives exactly the programs of the corresponding step list. -/
+public theorem endpoint_eq (messages : List Val) :
+    r.endpoint messages = StraightLine.endpoint (messages.map r.toStep) := by
+  funext role
+  exact List.foldr_map.symm
+
+/-- Every participant projects from one choreography. -/
+public theorem endpoint_projection (messages : List Val) (role : Role) :
+    StraightLine.project role (r.exchange messages) = some (r.endpoint messages role) := by
+  rw [r.exchange_eq, r.endpoint_eq, StraightLine.project_toChoreo]
+
+/-- All messages are delivered, each receiver keeps its last write, and all roles stop. -/
+@[expose] public def Delivered (messages : List Val) (store : (sig Role Val).Store) : Prop :=
+  ∃ final, Cfg.lts.MTr ⟨r.endpoint messages, store⟩ (messages.map r.label) final ∧
+    final.store = messages.foldl (fun s m => s[⟨(r.roles m).2, cell⟩ := m]) store ∧
+    ∀ role, final.net role = .nil
+
+/-- Delivery is possible from any stores, even without mediation or application checks. -/
+public theorem trace (messages : List Val) (store : (sig Role Val).Store) :
+    r.Delivered messages store := by
+  unfold Delivered
+  rw [r.endpoint_eq]
+  refine ⟨⟨StraightLine.endpoint [], _⟩, StraightLine.trace_sound ?_, rfl, fun _ => rfl⟩
   induction messages generalizing store with
   | nil => exact .nil store
-  | cons m tail ih =>
-    exact .cons (.com (distinct m) (.val m) rfl rfl) (ih _)
+  | cons m tail ih => exact .cons (.com (r.distinct m) (.val m) rfl rfl) (ih _)
 
-/-- Every supplied transcript can be exchanged from any initial local stores. -/
-public theorem trace {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (messages : List Val) (store : (sig Role Val).Store) :
-    ∃ final : Cfg Role (sig Role Val) Empty Empty,
-      (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-        ⟨endpoint roles distinct messages, store⟩
-        (messages.map (label roles)) final ∧
-      final.store = messages.foldl (fun s m => s[⟨(roles m).2, cell⟩ := m]) store ∧
-      ∀ role, final.net role = .nil :=
-  ⟨_, StraightLine.trace_sound (globalTrace_build roles distinct messages store), rfl, fun _ => rfl⟩
+/-- The given global exchange projects to these programs and they can deliver
+this entire script. This says nothing about the admissibility of the script. -/
+@[expose] public def Projects (messages : List Val)
+    (choreo : Languages.Mech.Choreography Role (sig Role Val) Empty Empty) : Prop :=
+  (∀ role, StraightLine.project role choreo = some (r.endpoint messages role)) ∧
+  ∀ store, r.Delivered messages store
 
-private theorem globalTrace_labels {Role Val : Type} [DecidableEq Role]
-    {roles : Val → Role × Role} {distinct : ∀ m, (roles m).1 ≠ (roles m).2}
-    {messages : List Val} {store finalStore : (sig Role Val).Store}
+/-- Projection and delivery for the same concrete choreography. -/
+public theorem projects (messages : List Val) : r.Projects messages (r.exchange messages) :=
+  ⟨r.endpoint_projection messages, r.trace messages⟩
+
+private theorem globalTrace_labels {messages : List Val} {store finalStore : (sig Role Val).Store}
     {events : List (Cfg.TrLabel.{0} Role Empty)}
-    (gt : StraightLine.GlobalTrace (steps roles distinct messages) store events finalStore) :
-    events = messages.map (label roles) := by
+    (gt : StraightLine.GlobalTrace (messages.map r.toStep) store events finalStore) :
+    events = messages.map r.label := by
   induction messages generalizing store events with
   | nil => cases gt; rfl
   | cons m tail ih =>
     cases gt with
     | cons enabled rest =>
       cases enabled with
-      | com _ eval hl hstore =>
+      | com _ eval hl _ =>
         cases hl
         cases eval
-        simp [label, ih rest]
+        exact congrArg (_ :: ·) (ih rest)
 
-/-- Under hub mediation, every finite run consumes a prefix of the transcript
-and leaves the projected suffix. -/
-public theorem residual {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (hub : Role) (viaHub : ∀ m, (roles m).1 = hub ∨ (roles m).2 = hub)
-    {messages : List Val} {store : (sig Role Val).Store}
-    {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Cfg Role (sig Role Val) Empty Empty}
-    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-      ⟨endpoint roles distinct messages, store⟩ events final) :
-    ∃ prior rest, messages = prior ++ rest ∧ events = prior.map (label roles) ∧
-      final.net = endpoint roles distinct rest := by
-  have touches : ∀ s ∈ steps roles distinct messages, s.Touches hub := by
-    intro s hs
-    obtain ⟨m, _, rfl⟩ := List.mem_map.mp hs
-    exact (viaHub m).imp Eq.symm Eq.symm
-  obtain ⟨stepPrior, stepRest, eq, gt, finalNet⟩ := StraightLine.trace_residual touches run
-  obtain ⟨prior, rest, msgEq, hp, hr⟩ := List.map_eq_append_iff.mp eq
-  rw [← hp] at gt
-  rw [← hr] at finalNet
-  exact ⟨prior, rest, msgEq, globalTrace_labels gt, finalNet⟩
-
-/-- Under hub mediation, a terminating run cannot omit, reorder, or invent a communication. -/
-public theorem completed_trace {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    (hub : Role) (viaHub : ∀ m, (roles m).1 = hub ∨ (roles m).2 = hub)
-    {messages : List Val} {store : (sig Role Val).Store}
-    {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Cfg Role (sig Role Val) Empty Empty}
-    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-      ⟨endpoint roles distinct messages, store⟩ events final)
-    (done : ∀ role, final.net role = .nil) :
-    events = messages.map (label roles) := by
-  have touches : ∀ s ∈ steps roles distinct messages, s.Touches hub := by
-    intro s hs
-    obtain ⟨m, _, rfl⟩ := List.mem_map.mp hs
-    exact (viaHub m).imp Eq.symm Eq.symm
-  exact globalTrace_labels (StraightLine.trace_complete touches run done)
-
-/-- Specification of a hub-mediated literal message transcript: each message has
-distinct sender and receiver roles, at least one of which is the mediating hub. -/
-public structure Spec (Role Val : Type) [DecidableEq Role] where
-  /-- Sender and receiver pair for each message. -/
-  roles : Val → Role × Role
-  /-- Every message connects two distinct roles. -/
-  distinct : ∀ m, (roles m).1 ≠ (roles m).2
-  /-- Mediating hub role participating in every message. -/
-  hub : Role
-  /-- Every message has the hub as either its sender or its receiver. -/
-  viaHub : ∀ m, (roles m).1 = hub ∨ (roles m).2 = hub
+end Routing
 
 namespace Spec
 
-variable {Role Val : Type} [DecidableEq Role]
+variable (spec : Spec Role Val) {messages : List Val}
 
-/-- The literal choreography selected by a transcript. -/
-@[expose] public def exchange (spec : Spec Role Val) (messages : List Val) :
-    Languages.Mech.Choreography Role (sig Role Val) Empty Empty :=
-  Transcript.exchange spec.roles spec.distinct messages
+private theorem touches (s) (hs : s ∈ messages.map spec.toStep) : s.Touches spec.hub := by
+  obtain ⟨m, _, rfl⟩ := List.mem_map.mp hs
+  exact (spec.viaHub m).imp Eq.symm Eq.symm
 
-/-- The projected local program for `role` in a literal transcript. -/
-@[expose] public def endpoint (spec : Spec Role Val) (messages : List Val) (role : Role) :
-    Process Role (localSig Val) Empty Empty :=
-  Transcript.endpoint spec.roles spec.distinct messages role
+variable [DecidableEq Role] {store : (sig Role Val).Store}
+  {events : List (Cfg.TrLabel.{0} Role Empty)} {final : Cfg Role (sig Role Val) Empty Empty}
 
-/-- The concrete communication label for one literal transcript message. -/
-@[expose] public def label (spec : Spec Role Val) (m : Val) :
-    Cfg.TrLabel.{0} Role Empty :=
-  Transcript.label spec.roles m
-
-/-- Each local program is obtained by projecting the same transcript choreography. -/
-public theorem endpoint_projection (spec : Spec Role Val) (messages : List Val) (role : Role) :
-    StraightLine.project role (spec.exchange messages) =
-      some (spec.endpoint messages role) :=
-  Transcript.endpoint_projection spec.roles spec.distinct messages role
-
-/-- Every supplied transcript can be exchanged from any initial local stores. -/
-public theorem trace (spec : Spec Role Val) (messages : List Val) (store : (sig Role Val).Store) :
-    ∃ final : Cfg Role (sig Role Val) Empty Empty,
-      (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-        ⟨spec.endpoint messages, store⟩
-        (messages.map spec.label) final ∧
-      final.store = messages.foldl (fun s m => s[⟨(spec.roles m).2, cell⟩ := m]) store ∧
-      ∀ role, final.net role = .nil :=
-  Transcript.trace spec.roles spec.distinct messages store
-
-/-- Under hub mediation, every finite run consumes a prefix of the transcript
-and leaves the projected suffix. -/
-public theorem residual (spec : Spec Role Val)
-    {messages : List Val} {store : (sig Role Val).Store}
-    {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Cfg Role (sig Role Val) Empty Empty}
-    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-      ⟨spec.endpoint messages, store⟩ events final) :
+/-- A finite run consumes a prefix and leaves the projected suffix. -/
+public theorem residual (run : Cfg.lts.MTr ⟨spec.endpoint messages, store⟩ events final) :
     ∃ prior rest, messages = prior ++ rest ∧ events = prior.map spec.label ∧
-      final.net = spec.endpoint rest :=
-  Transcript.residual spec.roles spec.distinct spec.hub spec.viaHub run
+      final.net = spec.endpoint rest := by
+  rw [spec.endpoint_eq] at run
+  obtain ⟨_, _, eq, gt, net⟩ := StraightLine.trace_residual (spec.touches (messages := messages)) run
+  obtain ⟨prior, rest, split, rfl, rfl⟩ := List.map_eq_append_iff.mp eq
+  exact ⟨prior, rest, split, spec.globalTrace_labels gt, net.trans (spec.endpoint_eq rest).symm⟩
 
-/-- Under hub mediation, a terminating run cannot omit, reorder, or invent a communication. -/
-public theorem completed_trace (spec : Spec Role Val)
-    {messages : List Val} {store : (sig Role Val).Store}
-    {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Cfg Role (sig Role Val) Empty Empty}
-    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
-      ⟨spec.endpoint messages, store⟩ events final)
-    (done : ∀ role, final.net role = .nil) :
-    events = messages.map spec.label :=
-  Transcript.completed_trace spec.roles spec.distinct spec.hub spec.viaHub run done
+/-- Joint termination cannot omit, reorder or invent a communication. -/
+public theorem completed_trace (run : Cfg.lts.MTr ⟨spec.endpoint messages, store⟩ events final)
+    (done : ∀ role, final.net role = .nil) : events = messages.map spec.label := by
+  rw [spec.endpoint_eq] at run
+  exact spec.globalTrace_labels (StraightLine.trace_complete spec.touches run done)
 
 end Spec
 

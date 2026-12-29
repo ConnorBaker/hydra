@@ -588,24 +588,41 @@ open ScheduledConfig JobsetRunRegistry
 private def Member.journals (m : Member) : List String :=
   m.config.rule.authority :: m.successor.toList.map (·.id.val)
 
-private def compatible (a b : Member × Thunk (Option (Array InvocationRange × InvocationRange))) : Bool :=
-  let l := a.1.config; let r := b.1.config
-  let x := l.destination; let y := r.destination
-  let shared := x.ledgerHistory == y.ledgerHistory || (x.evaluationOrigin == y.evaluationOrigin ||
-    x.realizationOrigin == y.realizationOrigin || l.wireHistory == r.wireHistory)
-  (!shared || a.1.grouped && b.1.grouped && l.sameDestination r &&
-    l.evaluationGroupBudget.toList.isEqv r.evaluationGroupBudget.toList GroupEvaluationBudget.Policy.equiv) &&
-    (!(a.1.journals.any b.1.journals.contains || shared) || RangePin.apart a.2 b.2)
+-- Histories of the same kind share a namespace. An evaluator may be
+-- original in one lane and successor in another, or play both roles in one.
+private inductive Domain where
+  | journal | ledger | evaluation | realization | wire
+  deriving DecidableEq, Hashable
+
+private def Member.domains (m : Member) : List ((Domain × String) × Member) :=
+  let c := m.config; let d := c.destination
+  ((m.journals.eraseDups.map (Domain.journal, ·)) ++
+    [(Domain.ledger, d.ledgerHistory), (Domain.evaluation, d.evaluationOrigin),
+     (Domain.realization, d.realizationOrigin), (Domain.wire, c.wireHistory)]).map (·, m)
+
+-- Equal destination coordinates must all identify one grouped fleet.
+-- Therefore the ledger bucket covers all destination peers for allocation.
+private def compatible (kind : Domain) (members : List Member) : Bool :=
+  match members with
+  | first :: second :: rest =>
+    let pins := fun _ : Unit => RangePin.shared (members.map (·.config.evaluator.invocationRange))
+    match kind with
+    | .journal => pins ()
+    | .ledger => first.grouped && (second :: rest).all (fun m => m.grouped &&
+        first.config.sameDestination m.config && first.config.evaluationGroupBudget.toList.isEqv
+          m.config.evaluationGroupBudget.toList GroupEvaluationBudget.Policy.equiv) && pins ()
+    | _ => (second :: rest).all (·.config.destination.ledgerHistory == first.config.destination.ledgerHistory)
+  | _ => true
 
 private def validPortfolioMembers (members : Array Member) : Bool :=
   let ids := Std.HashSet.ofArray (members.map (·.config.evaluator.ledgerHistory))
   let origins := Std.HashSet.ofArray (members.flatMap fun m =>
     #[m.config.evaluator.evaluationOrigin, m.config.evaluator.realizationOrigin])
-  let routes := members.toList.map fun m => (m, RangePin.check m.config.evaluator.invocationRange)
   ids.size == members.size && origins.size == 2 * members.size &&
     members.all (fun m => let d := m.config.destination
       !ids.contains d.ledgerHistory && !origins.contains d.evaluationOrigin && !origins.contains d.realizationOrigin) &&
-    decide (routes.Pairwise fun a b => compatible a b)
+    ((members.toList.flatMap Member.domains).groupByKey Prod.fst).all
+      (fun k group => compatible k.1 (group.map Prod.snd))
 
 def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Scoped.Portfolio := do
   validateJobsets jobs

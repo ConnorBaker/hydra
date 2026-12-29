@@ -23,25 +23,22 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 /-- Independent of the journal rewrite: the transfer constructor re-encodes
 only the work, never a new demand. Validating the stored bytes when reopening
 is a separate codec and database obligation. -/
-private theorem sameDemand {intent original target work call}
+private theorem candidate_fields {intent original target work call}
     (ok : Successor.candidate intent original target = .ok (work, call)) :
-    ∃ binding, ResourceReservation.Binding.decode original.call.request.descriptor = .ok binding ∧
-      call.key = original.call.key ∧ call.request.claimant = original.call.request.claimant ∧
-      call.operation = intent.operation ∧
+    call.key = original.call.key ∧ call.operation = intent.operation ∧
+    ∃ old binding, original.work = .ok old ∧
+      ResourceReservation.Binding.decode original.call.request.descriptor = .ok binding ∧
+      old.authority ≠ target.val ∧ NamedEvaluationConsumer.validReplacement old work
+        original.call.operation intent.operation target.val ∧
+      work.attempt = ⟨old.attempt.invocation, intent.attempt⟩ ∧ work.operation = intent.token ∧
+      call.request.claimant = original.call.request.claimant ∧ call.request.expected = some 0 ∧
       ResourceReservation.Binding.encode {binding with work := work.encode} = .ok call.request.descriptor := by
-  unfold Successor.candidate at ok
-  cases h : original.work <;> rw [h] at ok
-  · contradiction
-  dsimp only [Bind.bind, Except.bind] at ok
-  split at ok; case h_1 => contradiction
-  split at ok; case isFalse => contradiction
-  split at ok; case h_1 => contradiction
-  rename_i b decoded
-  split at ok; case h_1 => contradiction
-  rename_i encoded formed
-  simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ok
-  rw [← ok.2, ← ok.1]
-  exact ⟨b, decoded, rfl, rfl, rfl, formed⟩
+  simp only [Successor.candidate, Except.unless_throw_ok_iff, Except.bind_ok_iff, pure, Except.pure,
+    Except.ok.injEq, Prod.mk.injEq] at ok
+  obtain ⟨old, prior, _, made, valid, binding, decoded, _, encoded, rfl, rfl⟩ := ok
+  have facts := Descriptor.created made
+  simp only [Bool.and_eq_true, bne_iff_ne] at valid
+  exact ⟨rfl, rfl, old, binding, prior, decoded, valid.1, valid.2, facts.1, facts.2.2.2.2.1, rfl, rfl, encoded⟩
 
 /-- For a pooled reservation the same candidate builder replaces the work but
 not the registered vector. This is not the SQL proof for a fenced takeover. -/
@@ -56,8 +53,8 @@ public theorem reservedDemand {l : ManagedWarm.Transfer grouped} {i : Successor.
   apply Triple.of_ok ok; unfold Successor.reserve
   set_option experimental.vcgen true in vcgen
   subst_vars
-  obtain ⟨_, a, b, c, _, d⟩ := sameDemand ‹_›
-  exact ⟨_, _, a, b, c, d⟩
+  obtain ⟨key, _, _, _, _, decoded, _, _, _, _, claimant, _, encoded⟩ := candidate_fields ‹_›
+  exact ⟨_, _, decoded, key, claimant, encoded⟩
 
 /-- The managed writer can repair several keys at one durable commit. Its
 finite internal explanation may change the managed rows only. Local grants

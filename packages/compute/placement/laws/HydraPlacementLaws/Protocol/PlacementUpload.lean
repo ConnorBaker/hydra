@@ -334,29 +334,24 @@ return includes a cleanup attempt whose receipt is unknown. -/
     | .release .. => []
 
 /-- A literal choreography for the delivered exchanges of one path. -/
-@[expose] public def exchange (snapshot : Snapshot) (events : List Session.Event) : Dialogue.Global Value :=
+@[expose] public def exchange (snapshot : Snapshot) (events : List Session.Event) :=
   Dialogue.exchange Value.sender (messages snapshot events)
 
 /-- The same message list projects to the caller and the service.
 Their synchronous trace exists from arbitrary initial stores. This
 property alone does not constrain which message lists are legal. -/
 public def Projects (snapshot : Snapshot) (events : List Session.Event) : Prop :=
-  let script := messages snapshot events
-  let programs := Dialogue.endpoint Value.sender script
-  (∀ role, Dialogue.project role (exchange snapshot events) = some (programs role)) ∧
-    ∀ store : Dialogue.Store Value, ∃ final,
-      (Dialogue.network Value).MTr ⟨programs, store⟩ (script.map (Dialogue.label Value.sender)) final ∧
-        ∀ role, final.net role = .nil
+  (Dialogue.spec Value.sender).Projects (messages snapshot events) (exchange snapshot events)
 
 /-- Each legal service path, including one that stops before all reads,
 projects to the caller path and to both synchronous endpoint programs.
 Here a shorter path gives its own terminating script. A cut in a longer
-script instead leaves the suffix programs given by `Dialogue.residual`. -/
+script instead leaves the suffix programs given by `Transcript.Spec.residual`. -/
 public theorem exchange_trace
     (path : (service produces snapshot retained).MTr .ready events after) :
     (Session.caller snapshot).MTr .ready events after ∧
       Agrees produces snapshot retained after ∧ Projects snapshot events := by
   obtain ⟨client, aligned⟩ := project path
-  exact ⟨client, aligned trivial, Dialogue.endpoint_projection _ _, Dialogue.trace _ _⟩
+  exact ⟨client, aligned trivial, (Dialogue.spec Value.sender).projects _⟩
 
 end Hydra.Protocol.Placement.Upload.Global

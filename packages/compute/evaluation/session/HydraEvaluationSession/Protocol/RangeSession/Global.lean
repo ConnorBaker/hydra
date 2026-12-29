@@ -6,6 +6,7 @@ public import HydraSessions.Dialogue
 namespace Hydra.Protocol.RangeSession
 
 open Hydra.Evaluator.Journal (Attempt)
+open Cslib.StatefulProcesses Hydra.Sessions
 
 /-- Stop exactly at the advertised length. A noninitial request must
 still have a byte to read. The empty report requires one response. -/
@@ -84,34 +85,28 @@ public structure Conversation (service : Call → Reply → Prop)
   /-- Every paired call and answer satisfies the service relation. -/
   served : ∀ x ∈ xs, service ⟨authority, attempt, ordinal, x.2.offset, limit⟩ x
 
-/-- The same finite choreography projects to both roles and terminates
-with the indicated list of communications. -/
-@[expose] public def Exchanges (ms : List Message) (events : List (Dialogue.Label Message)) : Prop :=
-  (∀ role, Dialogue.project role (Dialogue.exchange sender ms) =
-    some (Dialogue.endpoint sender ms role)) ∧
-  ∀ store, ∃ final, (Dialogue.network Message).MTr
-    ⟨Dialogue.endpoint sender ms, store⟩ events final ∧ ∀ role, final.net role = .nil
-
 /-- Canonical communications at the two projected endpoints. -/
 @[expose] public def labels (authority : Option String) (attempt : Attempt)
-    (ordinal limit : Nat) (xs : List Reply) : List (Dialogue.Label Message) :=
-  (messages authority attempt ordinal limit xs).map (Dialogue.label sender)
+    (ordinal limit : Nat) (xs : List Reply) : List (Cfg.TrLabel.{0} Dialogue.Role Empty) :=
+  (messages authority attempt ordinal limit xs).map (Dialogue.spec sender).label
 
 /-- Literal communications are executable, even without admissibility. -/
 public theorem exchanges (authority : Option String) (attempt : Attempt)
     (ordinal limit : Nat) (xs : List Reply) :
-    Exchanges (messages authority attempt ordinal limit xs) (labels authority attempt ordinal limit xs) :=
-  ⟨Dialogue.endpoint_projection _ _, Dialogue.trace _ _⟩
+    let ms := messages authority attempt ordinal limit xs
+    (Dialogue.spec sender).Projects ms (Dialogue.exchange sender ms) :=
+  (Dialogue.spec sender).projects _
 
 variable {service : Call → Reply → Prop}
 
 /-- Locate the actual request and reply at any cut of the transcript.
 The server relation and client acceptance refer to that same request. -/
 public theorem Conversation.at_cut (law : Conversation service authority attempt ordinal limit xs)
-    {events : List (Dialogue.Label Message)} {store : Dialogue.Store Message}
-    {final : Dialogue.Configuration Message}
-    (run : (Dialogue.network Message).MTr
-      ⟨Dialogue.endpoint sender (messages authority attempt ordinal limit xs), store⟩ events final)
+    {events : List (Cfg.TrLabel.{0} Dialogue.Role Empty)}
+    {store : (Transcript.sig Dialogue.Role Message).Store}
+    {final : Cfg Dialogue.Role (Transcript.sig Dialogue.Role Message) Empty Empty}
+    (run : Cfg.lts.MTr
+      ⟨(Dialogue.spec sender).endpoint (messages authority attempt ordinal limit xs), store⟩ events final)
     (done : ∀ role, final.net role = .nil)
     (split : xs = before ++ response :: after) :
     let q : Call := ⟨authority, attempt, ordinal, (payload before).size, limit⟩
@@ -122,11 +117,13 @@ public theorem Conversation.at_cut (law : Conversation service authority attempt
     (RequestReply.caller q Matches).MTr .ready [.request q, .response response] (.accepted response) ∧
     service q response ∧
     (response.2.offset + response.2.bytes.size = response.2.header.size ↔ after = []) := by
-  rw [Dialogue.completed_trace run done]
+  rw [(Dialogue.spec sender).completed_trace run done]
   have pos : response.2.offset = (payload before).size :=
     (law.checked.at_position split).2.2.2.1
   refine ⟨?_, law.checked _ _ _ split, ?_, (law.complete.progress law.checked split).1⟩
-  · simp [labels, messages, split, pos, Dialogue.label, sender, Dialogue.Role.other]
+  · simp only [labels, messages, split, List.flatMap_append, List.flatMap_cons,
+      List.map_append, List.cons_append, List.nil_append, List.map_cons, pos]
+    rfl
   · exact pos ▸ law.served response (by simp [split])
 
 private def sample (authority : Option String) : Reply :=
@@ -152,26 +149,28 @@ private theorem admissible (a : Option String) :
 /-- Two individually admissible scripts can exchange messages even
 when paired across different authorities. Literal receives accept the
 other echo. The caller's range check rejects it. -/
-public theorem crossed (a b : Option String) (diff : a ≠ b) (store : Dialogue.Store Message) :
+public theorem crossed (a b : Option String) (diff : a ≠ b)
+    (store : (Transcript.sig Dialogue.Role Message).Store) :
     ∃ chunk : Hydra.Evaluator.Journal.ReportChunk ByteArray ByteArray,
       let script := fun route => messages route ⟨9, 0⟩ 0 1 [(route, chunk)]
       let mixed := fun role => match role with
-        | Dialogue.Role.client => Dialogue.endpoint sender (script a) .client
-        | Dialogue.Role.service => Dialogue.endpoint sender (script b) .service
+        | Dialogue.Role.client => (Dialogue.spec sender).endpoint (script a) .client
+        | Dialogue.Role.service => (Dialogue.spec sender).endpoint (script b) .service
       Conversation Matches a ⟨9, 0⟩ 0 1 [(a, chunk)] ∧
       Conversation Matches b ⟨9, 0⟩ 0 1 [(b, chunk)] ∧
       ¬ Rounds a ⟨9, 0⟩ 0 1 [(b, chunk)] ∧
-      ∃ final, (Dialogue.network Message).MTr ⟨mixed, store⟩
+      ∃ final, Cfg.lts.MTr ⟨mixed, store⟩
         (labels a ⟨9, 0⟩ 0 1 [(b, chunk)]) final ∧ ∀ role, final.net role = .nil := by
   refine ⟨(sample a).2, ?_⟩
   intro script mixed
   refine ⟨admissible a, admissible b, ?_, ?_⟩
   · exact fun bad =>
       diff (bad.at_position (earlier := []) (later := []) (response := sample b) rfl).1.symm
-  · have confused : mixed = Dialogue.endpoint sender (messages a ⟨9, 0⟩ 0 1 [sample b]) := by
+  · have confused : mixed = (Dialogue.spec sender).endpoint (messages a ⟨9, 0⟩ 0 1 [sample b]) := by
       funext role
       cases role <;> rfl
     rw [confused]
-    exact Dialogue.trace sender (messages a ⟨9, 0⟩ 0 1 [sample b]) store
+    obtain ⟨final, run, _, done⟩ := (Dialogue.spec sender).trace (messages a ⟨9, 0⟩ 0 1 [sample b]) store
+    exact ⟨final, run, done⟩
 
 end Hydra.Protocol.RangeSession

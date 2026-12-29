@@ -34,23 +34,15 @@ public theorem selected {routes : Array (Endpoint ε)} {call assignment endpoint
     ∃ work id, ∃ route : Protected ε id, PostgresEnrollment.evaluationWork call = .ok work ∧
       assignment = 0 ∧ endpoint ∈ routes ∧ endpoint = .bound route ∧
       endpoint.authority = work.authority ∧ endpoint.claimant = call.request.claimant := by
-  unfold select at ok
-  cases checked : PostgresEnrollment.evaluationWork call with
-  | error => rw [checked] at ok; contradiction
-  | ok work =>
-    rw [checked] at ok; simp only [bind, Except.bind] at ok
-    split at ok
-    case isFalse => contradiction
-    split at ok
-    case h_2 => contradiction
-    rename_i found
-    split at ok
-    case h_2 => contradiction
-    split at ok
-    case isFalse => contradiction
-    rename_i claimant; cases ok
-    exact ⟨work, _, _, rfl, by assumption, Array.mem_of_find?_eq_some found, rfl,
-      by have matched := Array.find?_some found; exact eq_of_beq matched, claimant⟩
+  simp only [select, Except.unless_throw_ok_iff, Except.bind_ok_iff] at ok
+  obtain ⟨work, checked, assignment, ok⟩ := ok
+  split at ok; case h_2 => contradiction
+  rename_i found
+  split at ok; case h_2 => contradiction
+  obtain ⟨claimant, returned⟩ := Except.unless_throw_ok_iff.mp ok
+  cases returned
+  have authority := Array.find?_some found
+  exact ⟨work, _, _, checked, assignment, Array.mem_of_find?_eq_some found, rfl, eq_of_beq authority, claimant⟩
 
 /-- Every successful visit compared the retained registration immediately
 before invoking the common consumer on the identical call and assignment. -/
@@ -70,11 +62,9 @@ public theorem refused {source writer : Tx} {c : Config} {routes : Array (Endpoi
     (bad : select routes row.call row.assignment = .error reason)
     (decode quiescent store mode) :
     visitWithPolicy source writer c routes decode quiescent store row mode = throw (IO.userError reason) := by
-  funext s
-  have lhs : visitWithPolicy source writer c routes decode quiescent store row mode s = .error (IO.userError reason) s := by
-    apply Triple.error_of; unfold visitWithPolicy; rw [bad]; vcgen <;> first | grind | simp_all [toString]
-  have rhs : (throw (IO.userError reason) : IO Unit) s = .error (IO.userError reason) s := by apply Triple.error_of; vcgen
-  exact lhs.trans rhs.symm
+  unfold visitWithPolicy
+  rw [bad, IO.ofExcept_eq]
+  funext s; rw [EIO.throw_eq]; exact EIO.bind_throw_eq ..
 
 /-- A successful pass checked the source and reverse binding before
 opening the original evaluation cursor and pool through one ledger adapter.
@@ -184,25 +174,21 @@ public theorem selected {routes : Array (Endpoint ε)} {pin : LedgerLineage}
       endpoint ∈ routes ∧ endpoint = .bound route ∧
       endpoint.authority = history.failure.failure.val.descriptor.authority ∧ endpoint.claimant = row.call.request.claimant := by
   unfold select at chosen
-  have matched : (row.call == history.successor && row.assignment == intent.assignment.succ) = true := by
-    cases h : (row.call == history.successor && row.assignment == intent.assignment.succ)
-    · simp [h, guard, Alternative.failure] at chosen
-    · rfl
-  simp only [matched] at chosen; dsimp [guard] at chosen
-  split at chosen
-  · rename_i candidate filtered
-    cases candidate with
-    | legacy => cases chosen
-    | bound same =>
-      simp only at chosen; split at chosen
-      · rename_i who; cases chosen
-        have inFilter : (.bound same : Endpoint ε) ∈ routes.filter (·.authority == history.failure.failure.val.descriptor.authority) :=
-          Array.mem_toList_iff.mp (by rw [filtered]; simp)
-        have ⟨member, authority⟩ := Array.mem_filter.mp inFilter
-        exact ⟨eq_of_beq (Bool.and_eq_true_iff.mp matched).1, eq_of_beq (Bool.and_eq_true_iff.mp matched).2,
-          _, same, member, rfl, eq_of_beq authority, eq_of_beq who⟩
-      · contradiction
-  · contradiction
+  simp only [guard, Bool.and_eq_true, beq_iff_eq] at chosen
+  split at chosen; case isFalse => contradiction
+  rename_i same
+  simp only [pure_bind] at chosen
+  split at chosen; case h_2 => contradiction
+  rename_i candidate filtered
+  cases candidate with
+  | legacy => contradiction
+  | bound protectedRoute =>
+    dsimp only at chosen
+    split at chosen; case isFalse => contradiction
+    cases chosen
+    have ⟨member, authority⟩ := Array.mem_filter.mp (Array.mem_toList_iff.mp
+      (List.mem_iff_append.mpr ⟨[], [], filtered⟩))
+    exact ⟨same.1, same.2, _, protectedRoute, member, rfl, eq_of_beq authority, ‹_›⟩
 
 /-- A completed visit passed the exact retained successor and current
 dispatch to the common consumer under the inherited abstention rule. -/
@@ -224,19 +210,8 @@ public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoi
 
 namespace Retirement
 
-private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
-    {v : Except ε PUnit} {p : EIO IO.Error (Except α β)} {q : EIO IO.Error (Except γ (Option δ))}
-    {a : PUnit} {s u1 u2 u3 : World} {reply : β} {report : δ}
-    (h1 : (OptionT.lift (IO.ofExcept v)).run s = .ok (some a) u1)
-    (h2 : (OptionT.mk (m := EIO IO.Error) (Except.toOption <$> p)).run u1 = .ok (some reply) u2)
-    (h3 : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> q)).run u2 =
-      .ok (some report) u3) :
-    v = .ok () ∧ p s = .ok (.ok reply) u2 ∧ q u2 = .ok (.ok (some report)) u3 := by
-  obtain ⟨hval, rfl⟩ := IO.ofExcept_ok (OptionT.lift_some h1)
-  simp only [OptionT.run, OptionT.mk, EIO.map_ok_iff] at h2 h3
-  obtain ⟨r1, h2', h2eq⟩ := h2; rcases r1 with _ | _ <;> simp [Except.toOption] at h2eq; cases h2eq
-  obtain ⟨r2, h3', h3eq⟩ := h3; rcases r2 with _ | (_ | _) <;> simp [Except.toOption] at h3eq; cases h3eq
-  exact ⟨hval, h2', h3'⟩
+private theorem toOption_some {α ε : Type} {x : Except ε α} {a : α} :
+    x.toOption = some a ↔ x = .ok a := by cases x <;> simp [Except.toOption]
 
 /-- Trace a positive retirement observation to the exact prelaunch
 response and attributed terminal. An occupied attempt additionally needs
@@ -251,13 +226,14 @@ public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
       (match evidence with
       | .fenced => (reply.value = .created ∨ reply.value = .replayed) ∧ sealedUnused report = true ∧ v = t
       | .joined => reply.value = .occupied ∧ sealedJoined report = true ∧ quiescent report v = .ok true t) := by
-  apply Triple.of_OptionT_some ok; unfold confirm; vcgen; all_goals try (exfalso; grind)
-  all_goals subst_vars; obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok ‹_› ‹_› ‹_›
-  · obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›; exact ⟨_, _, _, _, hval, h2', h3', .inl ‹_›, hguard, rfl⟩
-  · obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›; exact ⟨_, _, _, _, hval, h2', h3', .inr ‹_›, hguard, rfl⟩
-  · obtain ⟨hguard1, htok1⟩ := OptionT.guard_some (ε := IO.Error) (p := sealedJoined _ = true) ‹_›
-    obtain ⟨hb, htok2⟩ := OptionT.guard_some (ε := IO.Error) (p := _ = true) ‹_›
-    subst htok1 htok2 hb; exact ⟨_, _, _, _, hval, h2', h3', ‹_›, hguard1, ‹_›⟩
+  apply Triple.of_OptionT_some ok; unfold confirm guard; vcgen [Spec.lift_OptionT]
+  all_goals
+    subst_vars
+    simp only [OptionT.run_mk, EIO.map_ok_iff, Option.join_eq_some_iff, toOption_some, exists_eq_right] at *
+    refine ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, ?_⟩
+  · exact ⟨.inl ‹_›, ‹_›, rfl⟩
+  · exact ⟨.inr ‹_›, ‹_›, rfl⟩
+  · exact ⟨‹_›, ‹_›, ‹_›⟩
 
 /-- Every release follows a checked exact successor, an independently
 authorized cancellation, confirmed retirement, and the exact cancellation

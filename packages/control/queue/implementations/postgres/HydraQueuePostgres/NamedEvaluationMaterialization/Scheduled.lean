@@ -372,22 +372,83 @@ public structure RangePin where
 public def RangePin.assignment (pin : RangePin) : Except String Assignment := do
   return ⟨← Allocation.reserve pin.owner pin.ranges, none⟩
 
-/-- Cache just the selected owner and bounds with their typed plan, and only force shared pins. -/
-public def RangePin.check (pin : Option RangePin) :=
-  Thunk.mk fun _ => pin.bind fun p => p.assignment.toOption.map fun x =>
-    (p.ranges, InvocationRange.mk p.owner x.allocation.first x.allocation.last)
+/-- A shared namespace needs one checked plan, not a fresh binding for
+every pair. An unshared namespace imposes no condition on its sole pin. -/
+@[expose] public def RangePin.shared (pins : List (Option RangePin)) : Bool :=
+  match pins with
+  | [] | [_] => true
+  | none :: _ => false
+  | some p :: _ =>
+    let owners := p.ranges.firstByKey (·.authority)
+    p.assignment.isOk && pins.allDistinctBy (·.map RangePin.owner) && pins.all fun x =>
+      x.any fun q => decide (q.ranges = p.ranges) && owners[q.owner]?.isSome
 
-public def RangePin.apart (a b : Thunk (Option (Array InvocationRange × InvocationRange))) : Bool :=
-  match a.get, b.get with
-  | some (p, u), some (q, v) => decide (p = q ∧ u.Apart v)
-  | _, _ => false
+/-- Check one selected pin against the registry's admission procedure. -/
+public def RangePin.assigned (pin : Option RangePin) : Prop :=
+  ∃ p a, pin = some p ∧ p.assignment = .ok a
 
+private theorem RangePin.selected {r : RangePin} {s : Assignment} (h : r.assignment = .ok s) :
+    Allocation.reserve r.owner r.ranges = .ok s.allocation := by
+  unfold assignment at h
+  cases e : Allocation.reserve r.owner r.ranges <;> simp [e] at h
+  subst s; rfl
+
+/-- Shared validation checks every owner, not just the one chosen as
+representative. Singleton namespaces impose no sharing obligation. -/
+public theorem RangePin.shared_iff (pins : List (Option RangePin)) :
+    shared pins ↔ pins.Pairwise fun a b =>
+      (a.map RangePin.ranges = b.map RangePin.ranges ∧ a.map RangePin.owner ≠ b.map RangePin.owner) ∧
+      assigned a ∧ assigned b := by
+  match pins with
+  | [] | [_] => simp [shared]
+  | none :: b :: _ =>
+    refine ⟨by intro h; contradiction, fun h => ?_⟩
+    obtain ⟨_, _, impossible, _⟩ := ((List.pairwise_cons.mp h).1 b List.mem_cons_self).2.1
+    contradiction
+  | some p :: b :: rest =>
+    let pins := some p :: b :: rest
+    have shape : pins.Pairwise (fun a b => assigned a ∧ assigned b) ↔ ∀ x ∈ pins, assigned x := by
+      constructor
+      · intro h
+        have head := (List.pairwise_cons.mp h).1
+        exact List.forall_mem_cons.mpr ⟨(head b List.mem_cons_self).1, fun x hx => (head x hx).2⟩
+      · exact fun h => List.pairwise_of_forall_mem_list fun a ha c hc => ⟨h a ha, h c hc⟩
+    rw [List.pairwise_and_iff, shape, List.pairwise_and_iff, ← List.pairwise_map (f := Option.map RangePin.owner),
+      ← List.nodup_iff_pairwise_ne, ← List.allDistinctBy_eq_true_iff_nodup]
+    simp only [shared, Bool.and_eq_true, List.all_eq_true, Option.any_eq_true, decide_eq_true_eq,
+      Array.getElem?_firstByKey]
+    constructor
+    · rintro ⟨⟨first, distinct⟩, all⟩
+      obtain ⟨a, ha⟩ : ∃ a, p.assignment = .ok a := by
+        cases e : p.assignment <;> rw [e] at first <;> first | contradiction | exact ⟨_, rfl⟩
+      have each (x) (hx : x ∈ pins) : x.map RangePin.ranges = some p.ranges ∧ assigned x := by
+        obtain ⟨q, rfl, same, known⟩ := all x hx
+        obtain ⟨other, granted⟩ := Allocation.also_reserve (selected ha) q.owner known
+        exact ⟨congrArg some same, q, ⟨other, none⟩, rfl, by simp [assignment, same, granted]⟩
+      exact ⟨⟨List.pairwise_of_forall_mem_list (fun x hx y hy =>
+        (each x hx).1.trans (each y hy).1.symm), distinct⟩, fun x hx => (each x hx).2⟩
+    · rintro ⟨⟨same, distinct⟩, all⟩
+      obtain ⟨_, a, e, ha⟩ := all (some p) List.mem_cons_self
+      cases e
+      refine ⟨⟨by rw [ha]; rfl, distinct⟩, ?_⟩
+      intro x hx
+      obtain ⟨q, y, rfl, hy⟩ := all x hx
+      have eq : q.ranges = p.ranges := by
+        rcases List.mem_cons.mp hx with h | h
+        · cases h; rfl
+        · exact (Option.some.inj ((List.pairwise_cons.mp same).1 _ h)).symm
+      obtain ⟨i, key, _⟩ := Allocation.reserve_owner (selected hy)
+      exact ⟨q, rfl, eq, by rw [← eq, Array.find?_isSome]; exact ⟨_, Array.getElem_mem _, beq_iff_eq.mpr key⟩⟩
+
+/-- Allocation, not a comparison of endpoints, gives disjointness. -/
 public theorem RangePin.apart_disjoint {p q : RangePin} {x y : Assignment}
-    (hx : p.assignment = .ok x) (hy : q.assignment = .ok y) (ok : apart (check p) (check q)) :
+    (hx : p.assignment = .ok x) (hy : q.assignment = .ok y)
+    (ok : p.ranges = q.ranges ∧ p.owner ≠ q.owner) :
     p.ranges = q.ranges ∧ p.owner ≠ q.owner ∧
     Disjoint (Set.Icc x.allocation.first x.allocation.last) (Set.Icc y.allocation.first y.allocation.last) := by
-  simp only [apart, check, Thunk.get, Option.bind_some, hx, hy, Except.toOption, Option.map_some, decide_eq_true_eq] at ok
-  exact ⟨ok.1, ok.2.1, ok.2.disjoint⟩
+  have left := selected hx
+  rw [ok.1] at left
+  exact ⟨ok.1, ok.2, Allocation.reserve_disjoint left (selected hy) ok.2⟩
 
 public structure History where
   registry : ServiceTarget

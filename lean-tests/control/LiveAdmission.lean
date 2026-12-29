@@ -370,9 +370,33 @@ private def authorizationFailure (sqlite : System.FilePath) (committed : Bool) :
           (← grants.get) == #[3] && (← store.held) == #[(other.key, 0)] && (← journal.pending).isEmpty)
           "wrong operation or duplicate authorization after replanning"
 
+-- A stale planner can repeat a denied proposal before a changed descriptor
+-- for that generation. Only a later batch may consider the alternative for authorization.
+private def repeatedDenial (sqlite : System.FilePath) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let journal ← SQLiteGrantProposalJournal.openJournal sqlite (dir / "journal") "scheduler"
+    let store ← ReservedSQLite.openStore sqlite (dir / "pool") "work" 1
+    let first : Call := ⟨⟨1, 0⟩, 5, ⟨7, none, "old"⟩⟩
+    let other := { first with request.descriptor := "new" }
+    let next := { first with key.generation := 1 }
+    let seen ← IO.mkRef (#[] : Array Call)
+    let pass : AdmissionLoop.PlanningPass UInt64 UInt64 String := ⟨3, fun batch available => do
+      if batch == 0 then return #[first]
+      expect (!available first && available other && (available next == (batch == 1))) "wrong exact exclusions"
+      return if batch == 1 then #[first, other, next] else #[other]⟩
+    let log ← AdmissionLoop.reconcilePass journal store (pure pass) fun call _ => do
+      seen.modify (·.push call)
+      return none
+    let #[.deferred a .policy, .deferred b .earlierCandidate, .deferred c .earlierCandidate,
+        .deferred d .policy, .deferred e .policy] := log
+      | throw (IO.userError "changed order of denied and competing proposals")
+    expect (decide (#[a,b,c,d,e] = #[first,first,other,next,other] ∧ (← seen.get) = #[first,next,other]) &&
+      (← journal.pending).isEmpty && (← store.held).isEmpty) "policy changed the journal or lost the alternative"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned sqlite executable")
   checkBinding
+  repeatedDenial sqlite
   fixture sqlite (ReservedSQLite.openStore sqlite) .succeeded (.terminal .succeeded)
   let receipt := ByteArray.mk #[0, 255, 42]
   fixture sqlite (ReservedSQLite.openEvidenceStore sqlite) (.succeeded receipt) (.terminal (.succeeded receipt))

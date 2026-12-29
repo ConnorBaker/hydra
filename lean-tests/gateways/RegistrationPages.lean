@@ -970,6 +970,12 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
     ("journalSource", toJson ((profile.binding "eval").data.map UInt8.toNat)),
     ("operation", toJson (token.data.map UInt8.toNat))]
   let rule : Joint.Rule := ⟨id.val, profile.key, ["ci", "pkg"], ["dev", "out"]⟩
+  -- Typed reports can carry duplicate keys that a JSON object would discard.
+  let project := fun rows => (Joint.project rule ⟨"drv", rows⟩).toOption.map (·.entries)
+  expect ((project #[("dev", none), ("dev", none)]).isNone &&
+    (project #[("dev", none), ("out", some "p"), ("out", some "p")]).isNone &&
+    project #[("x", none), ("out", some "p"), ("x", some "other"), ("dev", none)] ==
+      some [("dev", none), ("out", some "p")]) "joint projection lost multiplicity, order or a floating member"
   let database := dir / "joint.sqlite"
   let unit ← ReservedSQLite.openEvidenceStore sqlite database "units" 1
   let some pin := unit.lineage | throw (IO.userError "missing unit history")

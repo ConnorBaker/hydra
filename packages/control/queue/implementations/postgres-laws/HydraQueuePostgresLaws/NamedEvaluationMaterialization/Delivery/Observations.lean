@@ -49,12 +49,9 @@ public theorem firstAcrossPages (rule : Rule) (before page suffix : Array Report
     (skip : before.findIdx? (·.report.1.name == rule.name) = none)
     (found : page.findIdx? (·.report.1.name == rule.name) = some i) :
     (before ++ page ++ suffix).find? (·.report.1.name == rule.name) = page[i]? := by
-  obtain ⟨h, name, prior⟩ := Array.findIdx?_eq_some_iff_getElem.mp found
-  have absent : before.find? (·.report.1.name == rule.name) = none := Array.find?_eq_none.mpr
-    (fun x hx => Bool.eq_false_iff.mp (Array.findIdx?_eq_none_iff.mp skip x hx))
-  have first : page.find? (·.report.1.name == rule.name) = some page[i] := Array.find?_eq_some_iff_getElem.mpr
-    ⟨name, i, h, rfl, fun j hj => by simp [Bool.eq_false_iff.mpr (prior j hj)]⟩
-  rw [Array.find?_append, Array.find?_append, absent, first, Array.getElem?_eq_getElem h]; rfl
+  rw [Array.find?_append, Array.find?_append, Array.find?_eq_bind_findIdx?_getElem?, skip]
+  have hi := (Array.findIdx?_eq_some_iff_getElem.mp found).choose
+  rw [Array.find?_eq_bind_findIdx?_getElem?, found, Option.bind_some, Array.getElem?_eq_getElem hi]; rfl
 
 /-- The exact assignment-zero classifier supplies the origin, ordinal and
 positive report, not merely a decodable citation or a matching job name. -/
@@ -220,9 +217,8 @@ public theorem groupWrite {l render g} {id : JournalAuthority.Id} {route : Prote
   obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (‹@Option.isSome Position _ = true›)
   have hread := (‹readback _ _ _ _ _ = EST.Out.ok _ _›); rw [hp] at hread
   have hconfirm := (‹(confirmGroup _ _ _ *> pure _) _ = EST.Out.ok _ _›)
-  change (confirmGroup l item key >>= fun _ => pure key) _ = EST.Out.ok _ _ at hconfirm
-  obtain ⟨_, u, confirmed, done⟩ := EIO.bind_ok hconfirm
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
+  rw [seqRight_eq_bind, bind_pure_comp, EIO.map_ok_iff] at hconfirm
+  obtain ⟨_, confirmed, _⟩ := hconfirm
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, p, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›,
     Early.confirmed ‹_›, ‹_›, ‹_›, hread, confirmed⟩
 

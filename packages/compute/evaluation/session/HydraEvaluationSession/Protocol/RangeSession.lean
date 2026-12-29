@@ -73,33 +73,11 @@ public theorem Rounds.push (rounds : Rounds authority attempt ordinal limit repl
     rw [← List.cons_append, ← List.append_assoc] at split
     exact rounds _ _ _ (List.append_inj_left' split rfl)
 
-/-- The visible successful page exchange at a single ordinal, with both
-the indexed message and its two projected endpoint communications. -/
-@[expose] public def PageExchange (cursor : Cursor ByteArray ByteArray)
-    (page : Page ByteArray ByteArray ByteArray) : Prop :=
-  let request : Payload ByteArray ByteArray ByteArray := .pull cursor.attempt cursor.ordinal 1
-  (∃ after, ∃ m : Message ByteArray (.awaiting cursor 1) after,
-    m.response = some (.page page) ∧ after.cursor = cursor.advance page) ∧
-  ∃ final, (endpointLts ByteArray ByteArray ByteArray).MTr
-    ⟨endpoints cursor 1 (.page page), fun _ _ => request⟩
-    [.com .consumer .journal request,
-     .com .journal .consumer (.reply (.page page) : Payload ByteArray ByteArray ByteArray)] final ∧
-      final.store .consumer () = .reply (.page page) ∧ ∀ role, final.net role = .nil
-
-/-- The consumer may continue or finish according to the page count. -/
-public theorem page_exchange {cursor : Cursor ByteArray ByteArray}
-    {page : Page ByteArray ByteArray ByteArray} (accepted : Accepts cursor 1 page) :
-    PageExchange cursor page := by
-  refine ⟨?_, exchange_trace cursor 1 (.page page)⟩
-  by_cases done : (cursor.advance page).Drained
-  · exact ⟨_, .finish cursor 1 page accepted done, rfl, rfl⟩
-  · exact ⟨_, .more cursor 1 page accepted done, rfl, rfl⟩
-
-/-- The message index rules out exchanging even a well-shaped page
-that contradicts this consumer's cursor. -/
+/-- At the range reader's one-report limit, exchanging a page requires
+acceptance by the consumer, not just delivery of a well-shaped response. -/
 public theorem page_exchange_iff {cursor : Cursor ByteArray ByteArray}
     {page : Page ByteArray ByteArray ByteArray} :
-    PageExchange cursor page ↔ Accepts cursor 1 page := by
+    PageExchange cursor 1 page ↔ Accepts cursor 1 page := by
   constructor
   · rintro ⟨⟨_, msg, h, _⟩, _⟩
     cases msg <;> simp [Message.response] at h <;> cases h <;> assumption

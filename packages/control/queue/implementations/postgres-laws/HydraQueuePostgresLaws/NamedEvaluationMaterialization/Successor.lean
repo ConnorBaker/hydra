@@ -29,6 +29,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import all HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import all HydraQueuePostgresLaws.GroupEvaluationBudget
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 
@@ -91,23 +92,10 @@ public theorem replacement {l : Transfer grouped} {i : Intent} {id : JournalAuth
   obtain ⟨_, _, _, _, _, _, next, _, _, _, first, proposed, _⟩ := reserved ok
   obtain ⟨_, _, _, _, _, _, _, checked, _⟩ := Reconcile.original_granted first
   have claimant := (Scheduled.proposedAt checked).1.1
-  unfold candidate at proposed
-  cases h : r.original.work with
-  | error => rw [h] at proposed; cases proposed
-  | ok old =>
-    rw [h] at proposed; dsimp only [Bind.bind, Except.bind] at proposed
-    split at proposed; case h_1 => contradiction
-    rename_i actual created
-    split at proposed; case isFalse => contradiction
-    rename_i valid; simp only [Bool.and_eq_true, bne_iff_ne] at valid
-    split at proposed; case h_1 => contradiction
-    rename_i b decoded
-    split at proposed; case h_1 => contradiction
-    rename_i encoded formed
-    have facts := Descriptor.created created
-    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at proposed
-    rw [← proposed.2]
-    exact ⟨old, actual, b, rfl, decoded, valid.1, valid.2, facts.1, facts.2.2.2.2.1, rfl, rfl, claimant, rfl, formed⟩
+  obtain ⟨key, op, old, binding, prior, decoded, distinct, valid, attempt, token, who, expected, encoded⟩ :=
+    GroupEvaluationBudget.Postgres.candidate_fields proposed
+  exact ⟨old, next, binding, prior, decoded, distinct, valid, attempt, token, key, op,
+    who.trans claimant, expected, encoded⟩
 
 /-- For a non-empty retained range, every retained ordinal is from the
 original open range. The range contains neither the selected name nor a gap,
@@ -153,13 +141,17 @@ private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAutho
     {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : World}
     (ok : recover l i route row s = .ok (some (r, work)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
-  apply Triple.of_OptionT_some ok; unfold guard; vcgen
-  all_goals try (first | grind | exfalso; exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd ‹_›)
-  rename_i hpair _; obtain ⟨hr, hw⟩ := Prod.mk.inj hpair; subst hr hw; subst_vars
-  obtain ⟨_, hs1⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (‹OptionT.run (IO.ofExcept (do let a ← candidate i receipt.original id; pure (some a))) _ = .ok (some (decoded, receipt.successor)) _›)
-  obtain ⟨_, hs2⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (‹OptionT.run (IO.ofExcept (do let a ← NamedCapacity.interpret receipt.successor.request.descriptor; pure (some a))) _ = .ok (some decoded) _›)
-  subst hs1 hs2
-  exact ⟨_, _, _, _, ‹_›, ‹_›, by cases h : candidate i receipt.original id <;> simp_all, ‹_›, ‹_›, by cases h : NamedCapacity.interpret receipt.successor.request.descriptor <;> simp_all⟩
+  apply Triple.of_OptionT_some ok; unfold guard; vcgen [Spec.lift_OptionT]
+  all_goals
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (r, work)›
+    simp only [beq_iff_eq, OptionT.run, IO.ofExcept_ok_iff, Except.bind_ok_iff, pure, Except.pure,
+      Except.ok.injEq, Option.some.injEq, exists_eq_right] at *
+    subst_vars
+  · assumption
+  · rfl
+  · obtain ⟨_, rfl⟩ := ‹candidate _ _ _ = .ok _ ∧ _›
+    obtain ⟨_, rfl⟩ := ‹NamedCapacity.interpret _ = .ok _ ∧ _›
+    exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 /-- A match follows one recorded transfer, a successful protected Begin,
 the comparison on that journal and a final exact dispatch observation.
@@ -200,14 +192,18 @@ public def Registered (l : Transfer grouped) (scope : String) (placement : Evalu
     (r : Request) (trigger : Scheduled.Trigger) (s t : World) : Prop :=
   checkedTrigger l scope r.trigger placement s = .ok trigger t
 
+private theorem checked_trigger {l : Transfer grouped} {scope token placement trigger s t}
+    (ok : checkedTrigger l scope token placement s = .ok trigger t) :
+    trigger.scope = scope ∧ trigger.token = token := by
+  apply Triple.of_ok ok; unfold checkedTrigger
+  cases grouped <;> simp only [Reconcile.checkedTrigger, Reconcile.groupTrigger, Reconcile.triggerAt] <;>
+    vcgen <;> grind
+
 /-- The lookup uses the request token and scope, never a neighboring
 invocation from the original roster. -/
 public theorem Registered.exact {l : Transfer grouped} {scope placement r trigger s t}
     (ok : Registered l scope placement r trigger s t) :
-    trigger.scope = scope ∧ trigger.token = r.trigger := by
-  apply Triple.of_ok ok; unfold checkedTrigger
-  cases grouped <;> simp only [Reconcile.checkedTrigger, Reconcile.groupTrigger, Reconcile.triggerAt] <;>
-    vcgen <;> grind
+    trigger.scope = scope ∧ trigger.token = r.trigger := checked_trigger ok
 
 end ScheduledVisit
 
@@ -239,23 +235,14 @@ A hint alone cannot supply a new intent. -/
 private theorem identified {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     Identified l scope placement original target token d s t := by
-  unfold discover at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq, reduceCtorEq] at *
-  obtain ⟨hwork, rfl⟩ := (by assumption : NamedCapacity.interpret _ = .ok _ ∧ _)
-  obtain ⟨hcand, rfl⟩ := (by assumption : candidate _ _ _ = .ok _ ∧ _)
-  subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
-  obtain ⟨hcall, hprod, hdesc⟩ := (by assumption : _ ∧ _ ∧ _)
-  clear ok
-  obtain ⟨scopeEq, tokenEq⟩ := Registered.exact (r := ⟨token, 0, 0, 0, 0, 0, 0, token⟩) (by assumption)
-  refine ⟨_, _, _, _, _, _, _,
-    (by unfold Registered; rw [Discovery.request, tokenEq]; exact by with_reducible assumption),
-    scopeEq, tokenEq, rfl,
-    (by rw [hcall]; exact by with_reducible assumption),
-    (by rw [hcall, hdesc]; exact by with_reducible assumption),
-    (by rw [hdesc, hprod]; exact by with_reducible assumption),
-    by rw [hprod], by rw [hprod],
-    by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
-    by with_reducible assumption, by with_reducible assumption, by with_reducible assumption⟩
+  unfold discover at ok; apply Triple.of_OptionT_some ok
+  vcgen [Spec.lift_OptionT]
+  obtain ⟨rfl, rfl, rfl⟩ := ‹g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor›
+  subst_vars
+  simp only [OptionT.run_mk] at *
+  obtain ⟨scopeEq, tokenEq⟩ := checked_trigger ‹checkedTrigger _ _ _ _ _ = EST.Out.ok _ _›
+  exact ⟨_, _, _, _, _, _, _, by unfold Registered; rw [Discovery.request, tokenEq]; assumption,
+    scopeEq, tokenEq, rfl, ‹_›, ‹_›, ‹_›, rfl, rfl, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 /-- The reconstructed visit request names the original registered key.
 Rebinding that request to the same registration recovers the precise
@@ -325,14 +312,11 @@ public theorem decoded {l : Transfer grouped} {render trigger g bytes result}
     Comparison.propose result.toComparison render l.policyBytes l.rule = .ok result.selection ∧
     result.selection.registered.origin.attempt = trigger.run.attempt ∧
     bytes = Comparison.encode result.toComparison result.intent.trigger l.policyBytes result.selection.registered := by
-  simp only [decode, validate, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
-  obtain ⟨_, prepared, _, checked, rfl⟩ := ok
-  simp only [prepare, restore, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at prepared
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, rfl⟩ := prepared
-  unfold Comparison.check at checked
-  dsimp only [Bind.bind, Except.bind] at checked
-  repeat' first | split at checked | contradiction
-  rename_i valid; cases checked; exact ⟨rfl, rfl, by assumption, valid.2.symm, valid.1⟩
+  simp only [decode, validate, prepare, restore, Comparison.check, Except.unless_throw_ok_iff,
+    Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
+  obtain ⟨_, ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, rfl⟩, _, checked, rfl⟩ := ok
+  obtain ⟨_, proposed, ⟨canonical, parent⟩, rfl⟩ := checked
+  exact ⟨rfl, rfl, proposed, parent.symm, canonical⟩
 
 /-- Ordered recovery of this exact accepted proposal. A completed delivery
 has only an inventory read and the retained enrollment check after readback.
@@ -444,10 +428,10 @@ public def Associated (r : Reader) (trigger : Scheduled.Trigger) (p : Producer)
 private theorem fromTicket_checked {r trigger g winner p item call s t}
     (ok : fromTicket r trigger g winner s = .ok (some (p, some (item, call))) t) :
     Delivered r trigger g winner p item call s t := by
-  unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen
-  simp only [OptionT.lift_some_iff] at *; dsimp only [OptionT.mk, OptionT.run] at *; subst_vars
-  obtain ⟨rfl, h1⟩ := Prod.mk.inj ‹(_, _) = (_, some _)›
-  have hobs := (‹observeDelivered _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _›); rw [h1] at hobs
+  unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen [Spec.lift_OptionT]
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (p, some _)›
+  subst_vars; simp only [OptionT.run_mk] at *
+  have hobs := ‹observeDelivered _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _›
   obtain ⟨d, c, key, e, hdec, _, _, _, _, hdel, hinv, _, hlog, hfin⟩ := observeDelivered_checked hobs
   apply Triple.of_ok hfin; vcgen; subst_vars
   exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog, ‹_›, rfl, ManagedObservation.observed ‹_›⟩
@@ -458,23 +442,21 @@ private theorem initial_checked {r trigger p item call s t}
       ScheduledObservation.Associated r trigger grant item call s t ∧
       grant.work = .ok work ∧
       p = ⟨grant.authority, grant.call.operation, grant.assignment, work.attempt, work.source⟩ := by
-  unfold initial at ok; apply Triple.of_OptionT_some ok; vcgen
-  simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff] at *
-  obtain ⟨hwork, rfl⟩ := (‹_ = Except.ok _ ∧ _›); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
+  unfold initial at ok; apply Triple.of_OptionT_some ok; vcgen [Spec.lift_OptionT]
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (p, some _)›
-  exact ⟨_, _, ScheduledObservation.inspected ‹_›, hwork, rfl⟩
+  subst_vars; simp only [OptionT.run_mk] at *
+  exact ⟨_, _, ScheduledObservation.inspected ‹_›, ‹_›, rfl⟩
 
 /-- A displayed or issued child comes from one of the two checked histories. -/
 public theorem inspected {r trigger p item call s t}
     (ok : inspect r trigger s = .ok (some (p, some (item, call))) t) :
     Associated r trigger p item call s t := by
   simp only [inspect, inspectUsing, Bool.false_eq_true, ↓reduceIte] at ok
-  apply Triple.of_OptionT_some ok; vcgen
-  all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, EIO.throw_eq] at *
-  all_goals try (exfalso; grind)
+  apply Triple.of_OptionT_some ok; vcgen [Spec.lift_OptionT]
   all_goals
-    obtain ⟨hwin, rfl⟩ := (‹_ = some _ ∧ _›); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨hwin, rfl⟩ := OptionT.pure_some ‹_›
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (p, some _)›
+    subst_vars; simp only [OptionT.run_mk] at *
   · obtain ⟨grant, work, hassoc, hwork, hp⟩ := initial_checked ‹_›
     exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, hwin, .inl ⟨‹_›, grant, work, hassoc, hwork, hp⟩⟩
   · refine ⟨_, _, _, _, _, _, ‹_›, ‹_›, hwin, .inr ⟨by grind, by grind, _, ?_, fromTicket_checked ‹_›⟩⟩; grind

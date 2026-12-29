@@ -73,8 +73,7 @@ def RegistryRoute.open (route : RegistryRoute) (sqlite database : System.FilePat
       for jobset in jobsets do
         unless plan.allows (toJson jobset).compress.toUTF8 do
           throw (IO.userError "jobset is outside the configured registry scope ownership")
-      let some scope := plan.scopes[0]? | throw (IO.userError "missing owned probe scope")
-      pure scope
+      pure plan.probe
   let (pool, policy) ← openIndependent sqlite database route.invocationRanges config authorities managedExecution owners
   let assigned ← IO.ofExcept (Assignment.qualified allocation policy)
   let client := Hydra.Controller.JobsetRunRegistry.Grpc.client assigned.binding

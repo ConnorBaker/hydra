@@ -98,6 +98,10 @@ Exact and roster visits recover interrupted pending tickets and missing enrollme
 Native gRPC trigger registries bind authority, `scopeOwners`, and canonical invocation ranges over SQLite or PostgreSQL; `NamedQueue.openSQLite` pins scheduled rosters, pool limits, and ledger identity for gateway reads and recovery.
 :::
 
+:::theorem "registration-owner-index" (parent := "jobset-web-implementation") (uses := "native-trigger-registry") (lean := "Hydra.Controller.JobsetRunRegistry.Allocation.separated_iff, Hydra.Controller.JobsetRunRegistry.Allocation.binding_perm, Hydra.Controller.JobsetRunRegistry.ScopeOwners.allows_eq, Hydra.Controller.JobsetRunRegistry.ScopeOwners.exclusive")
+Sorting and checking successive well-formed ranges with distinct owners tests exactly pairwise separation. Inverted bounds use the full pair test to preserve the first diagnostic. Two successful selections for one owner have identical binding bytes under permutation. This does not relax the {bpref "shared-invocation-owners"}[ordered group check]. On every RPC the index must return the first match for the original bytes, not a parsed or normalized scope. Different listeners selecting different owners under one common plan cannot both authorize a scope.
+:::
+
 :::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-trigger-registry") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.transfer, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.protected_retry, Hydra.Protocol.JobsetRegistration.AllocationHistory.authorized_retry")
 Protected authority transfers recover original registrations, point lookups, and paged scans (`History.Cut.transfer`); exact retries replay original bindings and in-range invocations across candidate changes, exhaustion, and scope-owner delegation (`protected_retry`, `authorized_retry`).
 :::

@@ -95,6 +95,28 @@ Between the reads a single verification command received every address in the
 receipt on stdin and returned exit code zero. Both reads agree with the
 receipt on every address, NAR hash, size and reference set. They do not
 imply a stable store between calls or a common instant of availability. -/
+public theorem captureWith_calls {opts : Array String}
+    (h : captureWithVerifyOptions nix client scope roots expected opts s = .ok receipt t) :
+    receipt.scope = scope ∧ receipt.selector = client.store ∧ receipt.roots = roots ∧
+    (∀ table ∈ expected, receipt.table = table) ∧
+    ∃ u v stdout before after, Query nix client scope roots before s u ∧
+      sameObservation before receipt.table = true ∧
+      Command nix client (#["store", "verify"] ++ opts ++ #["--stdin"])
+        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      Query nix client scope roots after v t ∧ sameObservation receipt.table after = true := by
+  apply Triple.of_ok h
+  unfold captureWithVerifyOptions verifyCapturedWith
+  vcgen
+  all_goals subst_vars
+  all_goals try rfl
+  · rename_i u hfirst hmatch hclosed stdout v hverify _ hlast hsame
+    refine ⟨u, v, stdout, before, after, first_read hfirst, ?_,
+      command_returned hverify, query_returned hlast, hsame⟩
+    cases expected with
+    | none => exact sameObservation_self _
+    | some table => exact hmatch
+
+/-- With default trust, the command has no verification options. -/
 public theorem capture_calls (h : capture nix client scope roots expected s = .ok receipt t) :
     receipt.scope = scope ∧ receipt.selector = client.store ∧ receipt.roots = roots ∧
     (∀ table ∈ expected, receipt.table.toList = table.toList) ∧
@@ -103,17 +125,8 @@ public theorem capture_calls (h : capture nix client scope roots expected s = .o
       Command nix client #["store", "verify", "--stdin"]
         (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
       Query nix client scope roots after v t ∧ sameObservation receipt.table after = true := by
-  apply Triple.of_ok h
-  unfold capture verifyCaptured
-  vcgen
-  all_goals subst_vars
-  all_goals try grind
-  · rename_i u hfirst hmatch hclosed stdout v hverify _ hlast hsame
-    refine ⟨u, v, stdout, before, after, first_read hfirst, ?_,
-      command_returned hverify, query_returned hlast, hsame⟩
-    cases expected with
-    | none => exact sameObservation_self _
-    | some table => exact hmatch
+  obtain ⟨scope, selector, roots, exactTable, trace⟩ := captureWith_calls (opts := #[]) h
+  exact ⟨scope, selector, roots, fun _ mem => congrArg (·.toList) (exactTable _ mem), trace⟩
 
 end
 

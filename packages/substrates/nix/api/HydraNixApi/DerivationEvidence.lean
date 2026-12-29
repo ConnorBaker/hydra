@@ -46,8 +46,10 @@ public theorem Request.agrees_iff {storeDir : System.FilePath} {job : Iets.Job}
   simp
 
 /-- Validate the derivation path and one literal output name before issuing
-a store query or constructing a Nix installable. -/
-public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String) :
+a store query or constructing a Nix installable. A prepared lookup must
+return the exact original declarations, preserving repetitions. -/
+public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String)
+    (reported : { get // get = Outputs.named job.outputs } := ⟨_, rfl⟩) :
     Except String (Request storeDir job name) := do
   let some basename := (System.FilePath.mk job.drvPath).fileName
     | throw s!"expected a derivation path, received {job.drvPath}"
@@ -58,7 +60,7 @@ public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String)
     unless !name.isEmpty && !name.contains ',' && !name.contains '^' && !name.contains '#' &&
         name != "*" do
       throw s!"expected one named output, received {name}"
-    match found : Outputs.named job.outputs name with
+    match found : reported.val name with
     | [] => throw s!"output {name} was absent from the admitted job for {job.drvPath}"
     | [path] =>
       if let some path := path then
@@ -67,7 +69,8 @@ public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String)
         unless outputBase != "." && outputBase != ".." &&
             (storeDir / outputBase).toString == path do
           throw s!"expected a reported output path in {storeDir}, received {path}"
-      return ⟨basename, path, samePath, namedEntry_mem found, found⟩
+      have unique := (congrFun reported.property name).symm.trans found
+      return ⟨basename, path, samePath, namedEntry_mem unique, unique⟩
     | _ => throw s!"duplicate output {name} in the admitted job for {job.drvPath}"
   else
     throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"

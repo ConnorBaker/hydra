@@ -1,7 +1,5 @@
 module
 
-public import Cslib.Languages.Mech.Choreography.Basic
-public import Cslib.Languages.StatefulProcesses.Network
 public import HydraAuthority.DispatchDiscovery
 public import HydraAuthoritySession.Execution.Protocol.CompletionSession
 public import HydraSessions.Transcript
@@ -15,7 +13,7 @@ semantics, and promotion of the authoritative service are environmental obligati
 
 namespace Hydra.Protocol.Reconciliation
 
-open Cslib Cslib.StatefulProcesses Hydra.Completion
+open Hydra.Completion
 open Hydra.Completion.GrantRecovery (Dispatch State)
 
 variable {OperationId Claimant Descriptor : Type}
@@ -259,84 +257,15 @@ public def Cycle.messages [DecidableEq Claimant] (cycle : Cycle OperationId Clai
   hub := .scheduler
   viaHub p := by cases p <;> simp [Payload.roles]
 
-/-- The global language of the CSLib reconciliation example. -/
-public abbrev Choreography (OperationId Claimant Descriptor : Type) :=
-  Languages.Mech.Choreography Role
-    (Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)) Empty Empty
+/-- One permitted finite branch of the reconciliation choreography, including
+an empty dispatch if eligibility changed between enumeration and lookup. -/
+@[expose] public def Cycle.exchange [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :=
+  (spec OperationId Claimant Descriptor).exchange cycle.messages
 
-/-- Interpret a finite message list as literal global communications in CSLib. -/
-@[expose] public def payloadChoreography (messages : List (Payload OperationId Claimant Descriptor)) :
-    Choreography OperationId Claimant Descriptor :=
-  (spec OperationId Claimant Descriptor).exchange messages
-
-/-- A concrete global exchange in CSLib. A `Cycle` selects one permitted finite
-branch and supplies its observations, including an empty dispatch if eligibility changed. -/
-@[expose] public def Cycle.exchange [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :
-    Choreography OperationId Claimant Descriptor := payloadChoreography cycle.messages
-
-/-- The role process for this message fragment. -/
-public abbrev Endpoint (OperationId Claimant Descriptor : Type) :=
-  Process Role (Hydra.Sessions.Transcript.localSig (Payload OperationId Claimant Descriptor)) Empty Empty
-
-/-- Project literal communications between distinct roles in this finite fragment. -/
-public abbrev project (role : Role) :
-    Choreography OperationId Claimant Descriptor → Option (Endpoint OperationId Claimant Descriptor) :=
-  Hydra.Sessions.StraightLine.project role
-
-/-- The local program induced by the communication prefixes of `exchange`. -/
-@[expose] public def Cycle.endpoint [DecidableEq Claimant]
-    (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
-    Endpoint OperationId Claimant Descriptor :=
-  (spec OperationId Claimant Descriptor).endpoint cycle.messages role
-
-/-- Projecting the global syntax gives each role its corresponding local program. -/
-public theorem Cycle.endpoint_projection [DecidableEq Claimant]
-    (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
-    project role cycle.exchange = some (cycle.endpoint role) :=
-  (spec OperationId Claimant Descriptor).endpoint_projection cycle.messages role
-
-/-- A configuration of the synchronous role programs. -/
-public abbrev Configuration (OperationId Claimant Descriptor : Type) :=
-  Cfg Role (Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)) Empty Empty
-
-/-- A concrete observed synchronous transition. -/
-public abbrev Label (_OperationId _Claimant _Descriptor : Type) :=
-  Cfg.TrLabel.{0} Role Empty
-
-/-- CSLib's concrete network semantics for the literal message fragment. -/
-public def endpointLts (OperationId Claimant Descriptor : Type) :
-    LTS (Configuration OperationId Claimant Descriptor) (Label OperationId Claimant Descriptor) :=
-  Cfg.lts
-
-/-- Interpret a payload as its synchronous observation. -/
-@[expose] public def Payload.label (message : Payload OperationId Claimant Descriptor) :
-    Label OperationId Claimant Descriptor :=
-  .com message.roles.1 message.roles.2 message
-
-/-- Project and deliver a supplied list of messages in the synchronous network.
-This lemma is about delivery of the given messages. A typed path or authority
-model is still needed to establish which lists describe permitted behavior. -/
-public theorem payloadsExchangeTrace (messages : List (Payload OperationId Claimant Descriptor)) :
-    ∃ (programs : Role → Endpoint OperationId Claimant Descriptor)
-      (final : Configuration OperationId Claimant Descriptor),
-      (∀ role, project role (payloadChoreography messages) = some (programs role)) ∧
-      (endpointLts OperationId Claimant Descriptor).MTr
-        ⟨programs, fun _ _ => .requestKeys⟩ (messages.map Payload.label) final ∧
-      ∀ role, final.net role = .nil := by
-  obtain ⟨final, trace, _, halted⟩ := (spec OperationId Claimant Descriptor).trace
-    messages (fun _ _ => .requestKeys)
-  exact ⟨(spec OperationId Claimant Descriptor).endpoint messages, final,
-    (spec OperationId Claimant Descriptor).endpoint_projection messages, trace, halted⟩
-
-/-- The endpoint network can deliver the observations of any finite successful cycle in order.
-All its local programs terminate after the last rendezvous. -/
-public theorem Cycle.exchangeTrace [DecidableEq Claimant]
-    (cycle : Cycle OperationId Claimant Descriptor) :
-    ∃ final, (endpointLts OperationId Claimant Descriptor).MTr
-      ⟨cycle.endpoint, fun _ _ => .requestKeys⟩ (cycle.messages.map Payload.label) final ∧
-      ∀ role, final.net role = .nil := by
-  obtain ⟨final, trace, _, halted⟩ := (spec OperationId Claimant Descriptor).trace
-    cycle.messages (fun _ _ => .requestKeys)
-  exact ⟨final, trace, halted⟩
+/-- The cycle projects to all three roles and delivers its observations in
+order, from arbitrary initial cells. -/
+public theorem Cycle.exchangeTrace [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :
+    (spec OperationId Claimant Descriptor).Projects cycle.messages cycle.exchange :=
+  (spec _ _ _).projects cycle.messages
 
 end Hydra.Protocol.Reconciliation

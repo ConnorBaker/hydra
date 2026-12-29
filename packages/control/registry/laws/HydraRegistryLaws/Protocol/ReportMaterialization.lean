@@ -18,7 +18,7 @@ are supplied by the surrounding system.
 -/
 
 namespace Hydra.Protocol.ReportMaterialization
-open Cslib Cslib.StatefulProcesses
+open Cslib
 open Hydra.Completion (Key)
 open Hydra.Evaluator.Journal (Attempt Page)
 open Hydra.Realization.Registration (Intent Origin State)
@@ -199,37 +199,9 @@ open _root_.Hydra.Sessions
   roles := Payload.roles; distinct p := by cases p <;> simp [Payload.roles]
   hub := .consumer; viaHub p := by cases p <;> simp [Payload.roles]
 
-/-- The finite communication language used for one page's exchange. -/
-public abbrev Choreography (PageData Item Position : Type) :=
-  Languages.Mech.Choreography Role (Transcript.sig Role (Payload PageData Item Position)) Empty Empty
-
 /-- Assemble the global exchange from the communications of a finite typed trace. -/
-@[expose] public def exchange (events : List (Option (Payload PageData Item Position))) :
-    Choreography PageData Item Position :=
+@[expose] public def exchange (events : List (Option (Payload PageData Item Position))) :=
   (spec PageData Item Position).exchange (events.filterMap id)
-
-/-- A role process in the straight-line communication fragment. -/
-public abbrev Endpoint (PageData Item Position : Type) :=
-  Process Role (Transcript.localSig (Payload PageData Item Position)) Empty Empty
-
-/-- Project straight-line literal communications between distinct roles. -/
-public abbrev project (role : Role) : Choreography PageData Item Position → Option (Endpoint PageData Item Position) :=
-  StraightLine.project role
-
-/-- Network configurations of the materialization endpoints. -/
-public abbrev Configuration (PageData Item Position : Type) :=
-  Cfg Role (Transcript.sig Role (Payload PageData Item Position)) Empty Empty
-
-/-- Concrete labels of the synchronous endpoint network. -/
-public abbrev Label (_PageData _Item _Position : Type) := Cfg.TrLabel.{0} Role Empty
-
-/-- The native CSLib semantics of the endpoint network. -/
-public def endpointLts (PageData Item Position : Type) :
-    LTS (Configuration PageData Item Position) (Label PageData Item Position) := Cfg.lts
-
-/-- The synchronous label for a communicated payload. -/
-@[expose] public def Payload.label (payload : Payload PageData Item Position) : Label PageData Item Position :=
-  .com payload.roles.1 payload.roles.2 payload
 
 /-- A typed checkpointing trace has full recovery evidence and a synchronous
 endpoint run of its actual communication labels. The run concerns the given
@@ -237,13 +209,10 @@ messages and leaves persistence and transport correspondence to their contracts.
 public theorem Batch.exchange_trace (batch : Batch Source Report Outcome Name Selection Evidence)
     {Recorded : Obligation Name Selection Evidence → Key → Prop} {Retained : Obligation Name Selection Evidence → Prop}
     {events secured} (trace : (batch.session Recorded Retained).MTr .ready events (.checkpointed secured)) :
-    batch.selected ⊆ recoverable Recorded Retained ∧ ∃ programs final,
-      (∀ role, project role (exchange events) = some (programs role)) ∧
-      (endpointLts _ _ _).MTr ⟨programs, fun _ _ => .page batch.page⟩ ((events.filterMap id).map Payload.label) final ∧
-      ∀ role, final.net role = .nil := by
-  obtain ⟨final, delivered, _, halted⟩ := (spec _ _ _).trace (events.filterMap id) (fun _ _ => .page batch.page)
-  exact ⟨(batch.path_of_trace trace).checkpoint_recoverable, (spec _ _ _).endpoint (events.filterMap id), final,
-    (spec _ _ _).endpoint_projection (events.filterMap id), delivered, halted⟩
+    batch.selected ⊆ recoverable Recorded Retained ∧
+    (spec _ _ _).Projects (events.filterMap id) (exchange events) :=
+  ⟨(batch.path_of_trace trace).checkpoint_recoverable, (spec _ _ _).projects _⟩
+
 namespace Ordered
 variable {items rest : List Item} {i : Item} {Guard : Prop}
 local notation "Pair" => (Item × Key)
@@ -384,10 +353,8 @@ public theorem project_trace (batch : BatchPage) {recorded : Intent → Key → 
 the projected communications of this very pass, including exact repeats. -/
 public theorem exchange_trace (batch : BatchPage) {recorded : Intent → Key → Prop} {p : Prefix batch.intents []}
     {events : List (Event Intent)} (trace : (session batch.intents recorded Guard).MTr .ready events (.checkpointed p)) :
-    batch.selected ⊆ recoverable recorded (fun _ => False) ∧ ∃ programs final,
-      (∀ role, project role (exchange (labels batch events)) = some (programs role)) ∧
-      (endpointLts _ _ _).MTr ⟨programs, fun _ _ => .page batch.page⟩ (((labels batch events).filterMap id).map Payload.label) final ∧
-      ∀ role, final.net role = .nil :=
+    batch.selected ⊆ recoverable recorded (fun _ => False) ∧
+    (spec _ _ _).Projects ((labels batch events).filterMap id) (exchange (labels batch events)) :=
   batch.exchange_trace (show (batch.session recorded (fun _ => False)).MTr .ready _ (.checkpointed p.seen) from project_trace batch trace)
 
 /-- One successful call and return in the ordered session. -/

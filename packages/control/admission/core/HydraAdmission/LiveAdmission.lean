@@ -67,8 +67,6 @@ def realizations {Attempt Name Selection Evidence : Type}
   (← registry.observe).mapM fun (intent, key) => do
     return ⟨key, .realization, ← placements intent⟩
 
-private def generation (key : Key) : UInt64 × UInt64 := (key.request, key.generation)
-
 /-- The exact first-grant call of a registered placement. -/
 def Placement.firstCall (offer : Placement OperationId Claimant Descriptor) (key : Key) :
     Call OperationId Claimant Descriptor :=
@@ -127,11 +125,10 @@ def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
     (ready : Call OperationId Claimant Descriptor → Bool := fun _ => true) :
     IO (Planning.Offers OperationId Claimant Descriptor) := do
   let view ← capacity
-  let pending : Std.HashSet (UInt64 × UInt64) :=
-    Std.HashSet.ofList ((← journal.pending).toList.map (generation ·.key))
+  let pending : Std.HashSet Key := (← journal.pending).foldl (fun m call => m.insert call.key) ∅
   let mut requests : Array (Planning.OfferedRequest OperationId Claimant Descriptor) := #[]
   for work in inventory.work do
-    if pending.contains (generation work.key) then continue
+    if pending.contains work.key then continue
     let placements := work.routed available ready
     if placements.isEmpty then continue
     match ← authority.authority work.key with
@@ -178,12 +175,11 @@ def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descr
     let frame ← inventory
     if frame.id.trimAscii.isEmpty then throw (IO.userError "snapshot identifier is blank")
     let offersCount := frame.work.foldl (fun count work => count + work.placements.size) 0
-    return ⟨offersCount + 1, fun batch unavailable declined => do
+    return ⟨offersCount + 1, fun batch available => do
       let id := s!"{frame.id.length}/{frame.id}/{batch}"
       let eligible ← eligible.mapM (fun acquire => acquire)
       let ready ← Routes.observe routes
-      let offers ← observeOffersUsing journal authority capacity { frame with id }
-        (fun call => !unavailable call.key && !declined.contains call) eligible ready
+      let offers ← observeOffersUsing journal authority capacity { frame with id } available eligible ready
       if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
       match ← Planning.candidates offers planner observePlanning refine with
       | .ok calls => return calls

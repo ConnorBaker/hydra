@@ -77,6 +77,15 @@ private def withRegistry (sqlite directory service : System.FilePath) (owner : S
   withListener sqlite directory service none owner manifest fun _ => check
 
 private def checkManifest : IO Unit := do
+  let opened ← IO.ofExcept (Allocation.reserve "west" ranges.reverse)
+  require (opened.binding == (toJson ("west", ranges)).compress.toUTF8)
+    "reordering changed canonical allocation bytes"
+  -- Invalid bounds still participate in the earlier overlap diagnostic.
+  for (last, expected) in [(3, "duplicate registry authorities or overlapping invocation ranges"),
+      (1, "expected a registry authority and positive ordered signed 64-bit invocation bounds")] do
+    let .error message := Allocation.reserve "east" #[⟨"west", 3, 2⟩, ⟨"east", 1, last⟩]
+      | throw (IO.userError "accepted inverted range")
+    require (message == expected) "changed malformed range error precedence"
   for bad in [#[], #[⟨"east", 0, 1⟩], #[⟨"east", 3, 2⟩], #[⟨"east", 1, maximum + 1⟩],
       #[⟨"west", 1, 3⟩], #[⟨"east", 1, 2⟩, ⟨"east", 3, 4⟩],
       #[⟨"east", 1, 2⟩, ⟨"west", 2, 4⟩],
@@ -95,6 +104,11 @@ private def checkScopeOwners (sqlite directory service : System.FilePath) : IO U
   require (!(parse (route.setObjVal! "scopeOwner" .null)).isOk) "silently ignored misspelled scopeOwners"
   let manifest := toJson (#[⟨"tools", "second", "west"⟩, ⟨"app", "first", "east"⟩] : Array ScopeOwner)
   let owners ← IO.ofExcept (ScopeOwners.check "east" plan manifest)
+  let many := toJson (#[⟨"z", "first", "east"⟩, ⟨"tools", "second", "west"⟩,
+    ⟨"app", "last", "east"⟩] : Array ScopeOwner)
+  let configured ← IO.ofExcept (ScopeOwners.check "east" plan many)
+  require (configured.probe == (toJson ("app", "last")).compress.toUTF8 && configured.allows configured.probe &&
+    !configured.allows "[\"app\", \"last\"]".toUTF8) "changed canonical first probe or normalized raw bytes"
   let plain : AdmissionPolicy := ⟨String.ofList (List.replicate 64 'a'), Json.mkObj [("slots", toJson 1)]⟩
   let policy := {plain with quota := ScopeOwners.bind (some owners) plain.quota}
   require ((← IO.ofExcept plain.encode) == (toJson plain).compress.toUTF8) "legacy policy encoding changed"

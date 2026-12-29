@@ -587,7 +587,7 @@ private def withPostgresOwner (seed : Bool) (tool listener directory : System.Fi
   let child ← IO.Process.spawn { cmd := listener.toString, args }
   try
     let client := JobsetRunRegistry.Grpc.client pin.binding (pure ⟨"127.0.0.1", port, 5000⟩)
-    waitFor s!"opening the {owner} registry" ((·.isNone) <$> client.lookup plan.scopes[0]! freshTrigger)
+    waitFor s!"opening the {owner} registry" ((·.isNone) <$> client.lookup plan.probe freshTrigger)
     check client
   finally
     stop child

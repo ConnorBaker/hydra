@@ -93,6 +93,8 @@ public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
         ∃ path expected, b.outputPath = some path ∧
           (job.outputs.filter (·.1 == b.selection.output)).toList.map Prod.snd = [expected] ∧
           ∀ literal ∈ expected, literal = path := by
-  rw [matchesBundle, List.all_eq_true]
-  exact forall_congr' fun b => forall_congr' fun _ => by cases b.outputPath <;> simp [OutputPath.agrees_iff, and_assoc]
+  simp only [matchesBundle, List.all_eq_true]
+  exact forall_congr' fun b => forall_congr' fun _ => by
+    cases b.outputPath <;> simp only [Option.any_some, Option.any_none] <;>
+      simp [Outputs.agrees_iff _ _ _ (job.outputs.lookupGroup Prod.fst _).named, Outputs.named, and_assoc]
 end Hydra.Web.Jobsets.PublicationReads

@@ -37,7 +37,8 @@ public theorem Fence.denotesClose (fence : Fence) (before : AuthorityHandoff.Sta
 /-- A checked installation at the exact closed cut is an allowed journal
 handoff. The successor's journal and protected prefix denote the observed
 applied history and exact fence watermark, respectively. Route publication
-is the point at which the successor can admit ordinary operations. -/
+is the point at which the successor can admit ordinary operations. The
+same step authorizes the applied snapshot and excludes the cached route. -/
 public theorem VerifiedPromotion.denotesPublish (promotion : VerifiedPromotion) (before : AuthorityHandoff.State Entry)
     (journal : Position → List Entry) (closed : before.admission = .fenced)
     (sameEpoch : before.authority.writer.epoch = promotion.ready.request.expected.epoch)
@@ -45,10 +46,14 @@ public theorem VerifiedPromotion.denotesPublish (promotion : VerifiedPromotion) 
     (prefixSound : ∀ {applied required}, applied.Covers required → journal required <+: journal applied) :
     ∃ after, before.Step after ∧ after.route = some promotion.ready.request.candidate.epoch ∧
       after.authority.protectedLog = journal promotion.ready.fence.watermark ∧
-      after.authority.writer.observation = journal promotion.activated.applied :=
+      after.authority.writer.observation = journal promotion.activated.applied ∧
+      after.CanAuthorize promotion.ready.request.candidate.epoch (journal promotion.activated.applied) ∧
+      ¬ after.CanUse promotion.ready.request.expected.epoch :=
   let candidate : Hydra.Semantics.FencedCell.Cell (List Entry) := ⟨promotion.ready.request.candidate.epoch, journal promotion.activated.applied⟩
   have eligible := promotion.denotesCanPromote before.authority journal sameEpoch (finalCut ▸ List.prefix_rfl) prefixSound
-  ⟨before.publish candidate eligible, .publish before closed candidate eligible, rfl, finalCut, rfl⟩
+  have step := AuthorityHandoff.State.Step.publish before closed candidate eligible
+  ⟨_, step, rfl, finalCut, rfl, ⟨⟨(fun h => nomatch h), rfl⟩, rfl, eligible.2, List.prefix_rfl⟩,
+    sameEpoch ▸ AuthorityHandoff.State.cached_route_fenced closed (.single step)⟩
 
 /-- Assigning the same lineage name to two divergent histories makes their
 offset comparison unsound. The later position of a fork cannot protect

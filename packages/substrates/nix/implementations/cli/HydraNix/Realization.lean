@@ -94,7 +94,7 @@ public def observeBuild (client : Nix.Client) (storeDir : System.FilePath)
   observeOutputs client storeDir document derivationPath report
 
 /-- Look up an output supplied by this build report. -/
-public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
+@[expose] public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
   (bundle.outputs.find? fun entry => entry.1 == name).map Prod.snd
 
 /-- Restrict the checked observation to one requested output and return its

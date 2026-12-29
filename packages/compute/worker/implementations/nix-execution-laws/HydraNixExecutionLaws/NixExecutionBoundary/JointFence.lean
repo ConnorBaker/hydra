@@ -10,6 +10,8 @@ public import HydraWorkerLaws.RemoteExecution
 public import HydraWorkerServer.Grpc.Joint
 public import HydraFoundationProof.WP
 import HydraWorkerServerLaws.Grpc
+import all HydraNixExecution.NixExecutionBoundary.NamedDemand
+import HydraFoundationProof.Distinct
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
 import all HydraAuthority.WorkerRecovery
 import all HydraAuthorityLaws.ExecutionAdmission
@@ -22,6 +24,36 @@ open Lean Hydra.Completion Hydra.Store Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 open scoped Hydra.WP
+
+open Hydra.Evaluator in
+/-- The linear terminal check is equivalent to a permutation of all names
+with one matching declaration for each reported path. Neither side requires
+that different outputs have different paths. -/
+public theorem matchesOutputs_iff (outputs : Array (String × Option String)) (actual : Array (String × String)) :
+    matchesOutputs outputs actual = true ↔
+      (actual.toList.map Prod.fst).Perm (outputs.toList.map Prod.fst) ∧
+      ∀ row ∈ actual, Outputs.agrees outputs row.1 row.2 = true := by
+  have same : (outputs.lookupGroup Prod.fst actual.size).named = ⟨Outputs.named outputs, rfl⟩ :=
+    Subtype.ext ((outputs.lookupGroup Prod.fst actual.size).named).property
+  simp only [matchesOutputs, same, Bool.and_eq_true, beq_iff_eq, Array.allDistinctBy_eq_true_iff_nodup,
+    Array.all_eq_true_iff_forall_mem]
+  apply and_congr_left
+  intro agree
+  have count (name : String) (h : name ∈ actual.toList.map Prod.fst) :
+      (outputs.toList.map Prod.fst).count name = 1 := by
+    obtain ⟨row, mem, rfl⟩ := List.mem_map.mp h
+    obtain ⟨_, unique, _⟩ := (Outputs.agrees_iff ..).mp (agree row (Array.mem_toList_iff.mp mem))
+    simpa only [List.count_eq_length_filter, List.filter_map, Function.comp_def, List.length_map,
+      Outputs.named, Array.toList_filter, List.length_singleton] using congrArg List.length unique
+  constructor
+  · rintro ⟨size, distinct⟩
+    exact (distinct.subperm fun name h => List.count_pos_iff.mp (by rw [count name h]; decide)).perm_of_length_le
+      (by simp [size])
+  · intro perm
+    refine ⟨by simpa using perm.length_eq, List.nodup_iff_count_le_one.mpr fun name => ?_⟩
+    by_cases h : name ∈ actual.toList.map Prod.fst
+    · rw [perm.count_eq, count name h]
+    · simp [List.count_eq_zero_of_not_mem h]
 
 section
 set_option experimental.vcgen true

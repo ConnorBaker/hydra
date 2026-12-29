@@ -113,7 +113,6 @@ public structure DeployedExecution (topo : DeployedTopology) where
    supervisor (`topo.sup`) remain permanently fenced across all later transitions. -/
 public theorem end_to_end_conformance
     (topo : DeployedTopology) (exec : DeployedExecution topo) :
-    let fullLog := Transaction.calls topo.transfer.earlier ++ Transaction.calls topo.transfer.later
     topo.cut.request = topo.request ∧
     topo.fence = ⟨topo.request, topo.cut.watermark⟩ ∧
     topo.fence.watermark.Covers topo.request.watermark ∧
@@ -127,55 +126,25 @@ public theorem end_to_end_conformance
     topo.transfer.closed.position = topo.cut.watermark ∧
     topo.transfer.reopened.position = topo.protectedAt ∧
     topo.protectedAt.Covers topo.activated.applied ∧
-    topo.transfer.closed.decode = topo.transfer.activated.decode ∧
-    topo.transfer.reopened.decode = replay fullLog ∧
-    InvocationHistory.Explains step History.empty (exec.calls ++ exec.more) fullLog ∧
-    Retains (exec.calls ++ exec.more) ∧
-    (∃ after : AuthorityHandoff.State Hydra.Persistence.Call,
-      Relation.ReflTransGen AuthorityHandoff.State.Step exec.before after ∧
-      after.route = some topo.freshWriter.route.epoch ∧
-      after.authority.protectedLog = fullLog ∧
-      ∀ future, Relation.ReflTransGen AuthorityHandoff.State.Step after future →
-        ¬ future.CanUse topo.oldWriter.route.epoch ∧
-        ∀ epoch snapshot, future.CanAuthorize epoch snapshot → fullLog <+: snapshot) ∧
-    (∀ {i : Invocation Hydra.Persistence.Call Hydra.Persistence.Reply}
-        (_ : i ∈ exec.calls ++ exec.more) {time : Nat} {answer : Hydra.Persistence.Reply}
-        (_ : i.reply = some (time, answer)) {k : Key} {d : Outcome},
-        Exposes i.call answer k d →
-        topo.transfer.reopened.decode.read k = .terminal d ∧
-          topo.transfer.reopened.decode.read k ≠ .pending ∧
-          ∀ proposed, Sql.basic .postgres topo.transfer.reopened.decode (.resolve k proposed) =
-            (.resolved (if proposed = d then .alreadyCommitted else .conflict),
-              topo.transfer.reopened.decode)) ∧
-    (∀ {k : Key}, topo.transfer.reopened.decode.read k = .pending → ∀ (proposed : Outcome),
-      Sql.basic .postgres topo.transfer.reopened.decode (.resolve k proposed) =
-        (.resolved .committed, Function.update topo.transfer.reopened.decode k (.terminal proposed))) ∧
+    topo.transfer.Recovered exec.before topo.oldWriter topo.freshWriter (exec.calls ++ exec.more) ∧
+    Failover.ResolutionCases topo.transfer.reopened.decode (exec.calls ++ exec.more) ∧
     (∀ ackLater, Relation.ReflTransGen Acknowledgements.Step topo.ackNext ackLater →
       ackLater.watermark = topo.cut.watermark ∧
       ∀ scope writer pos, ackLater.authorize scope writer pos = (false, ackLater)) ∧
     (∀ supLater, Relation.ReflTransGen Supervisor.Step topo.sup supLater →
       supLater.heldBy = some topo.request ∧ supLater.stopped = true) := by
-  intro fullLog
   obtain ⟨cutReq, _, fenceEq, fenceCovers⟩ := Promotion.PartitionFence.check_sound topo.fenceChecked
-  have receipt := Completion.Promotion.receipt_of_verify topo.verified
-  simp only [VerifiedPromotion.receipt, Completion.Promotion.Receipt.mk.injEq] at receipt
-  have reqEq : topo.promotion.ready.request = topo.request := receipt.1
-  have fenEq : topo.promotion.ready.fence = topo.fence := receipt.2.1
-  have actEq : topo.promotion.activated = topo.activated := receipt.2.2.2
+  obtain ⟨reqEq, fenEq, _, actEq⟩ := Promotion.Receipt.mk.inj (Promotion.receipt_of_verify topo.verified)
   obtain ⟨oldScope, freshScope, oldRoute, freshRoute, incNe, _, _, closedPos, _, _, _, _, reopenedPos, protCovers⟩ :=
     Transfer.writers topo.transferChecked
   rw [reqEq] at oldScope freshScope oldRoute freshRoute
   rw [fenEq, fenceEq] at closedPos
   rw [actEq] at protCovers
-  obtain ⟨closedDec, reopenedDec, explained, retains, after, steps, route, logEq, fenced⟩ :=
+  have history :=
     Transfer.history topo.transferChecked exec.firstCut exec.lastCut exec.distinct
       exec.started exec.later exec.draining exec.epochAtClose exec.complete
-  obtain ⟨exposedPreserved, pendingCommits⟩ :=
-    Transfer.resolution_retry_cases topo.transferChecked exec.firstCut exec.lastCut exec.distinct
-      exec.started exec.later exec.draining exec.epochAtClose exec.complete
   refine ⟨cutReq, fenceEq, fenceCovers, reqEq, fenEq, oldScope, freshScope, oldRoute, freshRoute,
-    incNe, closedPos, reopenedPos, protCovers, closedDec, reopenedDec, explained, retains,
-    ⟨after, steps, route, logEq, fenced⟩, exposedPreserved, pendingCommits,
+    incNe, closedPos, reopenedPos, protCovers, history, history.resolutions,
     fun ackLater hsteps =>
       let ⟨_, wm, auth, _⟩ := Acknowledgements.closed_fences_replies topo.ackClosed hsteps
       ⟨wm, auth⟩,
@@ -361,6 +330,18 @@ public def EffectCoverage {Entry Site : Type*} [Nonempty Site]
       ∀ (pin : Retained) a b f, GuardedBy registry pin.handle.key pin f a b → tick cut ≤ tick a →
         GuardedBy registry pin.handle.key pin (fun start finish => tick installed ≤ tick start ∧ f start finish) a b
 
+-- A serving witness fixes the same incarnation whether the event is an
+-- SQL effect or a rename. Only candidate-epoch effects must use the target.
+private theorem ServingHistory.issuer {Entry : Type*} {inventory closed authority owner issuers}
+    (path : ServingHistory (Entry := Entry) inventory closed authority owner issuers)
+    {q n epoch pin} (mem : q ∈ inventory.plan.routes) (live : (authority n q).CanUse epoch)
+    (bound : owner q.scope epoch = some pin) :
+    owner q.scope (authority n q).authority.writer.epoch = some pin ∧
+    (epoch = q.candidate.epoch → pin = inventory.targetPin) := by
+  refine ⟨live.2 ▸ bound, fun eq => ?_⟩
+  rw [eq] at bound
+  exact Option.some.inj (bound.symm.trans (path.1 _ mem).2.1)
+
 /-- A copied epoch cannot authorize another incarnation. The independent
 registry must name the issuer at this exact serving cut; at the candidate
 epoch this fixes the target pin of the physical switch. -/
@@ -374,9 +355,7 @@ public theorem issuer_at_cut {Entry Site : Type*} [Nonempty Site]
     (epoch = q.candidate.epoch → pin = inventory.targetPin) := by
   rw [← covered.1.2.1 t after] at effect
   obtain ⟨mem, live, bound⟩ := covered.2.1.2 _ _ _ _ effect
-  refine ⟨live.2, live.2 ▸ bound, fun eq => ?_⟩
-  rw [eq] at bound
-  exact Option.some.inj (bound.symm.trans (covered.2.1.1 _ mem).2.1)
+  exact ⟨live.2, covered.2.1.issuer mem live bound⟩
 
 /-- No old admission or commit in the independently audited issuer stream.
 The resource must enforce the guard also for transactions admitted earlier. -/
@@ -398,9 +377,7 @@ public theorem old_issuer_excluded {Entry : Type*} {s : Switch} {ticket : Ticket
   have reach := first.trans (path.cuts mem (Nat.zero_le n)).1
   obtain ⟨_, _, _, _, _, _, _, bound, _, ⟨r, _, _, valid⟩, _⟩ := safe
   rw [← bound] at mem
-  obtain ⟨e, he, rfl⟩ := List.mem_map.mp (decision.prepared.permutation.mem_iff.mpr
-    ((authorized decision.accepted).1.2.2.2.mem_iff.mpr mem))
-  rw [(authorized decision.accepted).2.1] at he
+  obtain ⟨e, he, rfl⟩ := decision.readyFor mem
   have excluded := AuthorityHandoff.State.cached_route_fenced (valid e he).1
     reach
   rw [(valid e he).2.1, ← owned _ boundPin] at excluded
@@ -509,9 +486,7 @@ public theorem rename_issuer_at_cut {Entry Site : Type*} [Nonempty Site]
       owner q.scope (authority (tick b - tick cut) q).authority.writer.epoch = some actor ∧
       (update.epoch = q.candidate.epoch → actor = inventory.targetPin) := by
   obtain ⟨q, member, site, live, bound⟩ := covered.2.2.1 _ _ _ _ _ _ _ after effect
-  refine ⟨q, site, live.2 ▸ bound, fun eq => ?_⟩
-  rw [eq] at bound
-  exact Option.some.inj (bound.symm.trans (covered.2.1.1 _ member).2.1)
+  exact ⟨q, site, covered.2.1.issuer member live bound⟩
 
 /-- Issuer and destination observations are checked against the independent
 physical audit, not inferred from successful replies. `writes` spans the

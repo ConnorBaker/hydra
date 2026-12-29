@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.Setup
 public import HydraFoundationProof.WP
+import HydraFoundationProof.WP.Guard
 import all HydraQueuePostgres.Setup
 import all HydraSqlApi.Batch
 
@@ -30,9 +31,8 @@ private theorem pins {p : PlannedPins} {s l m : DbIdentity × Nat} {u v : World}
   have one (role : String) (id : Option DbIdentity) (oid : Option Nat) (db : DbIdentity × Nat) (a b : World) :
       checkOne role id oid db a = .ok () b ↔
         a = b ∧ (∀ i ∈ id, i = db.1) ∧ (∀ n ∈ oid, n = db.2) := by
-    cases id <;> cases oid <;> simp [checkOne, EIO.pure_eq]
-    all_goals split_ifs <;> simp_all only [EIO.throw_eq, EIO.bind_throw_eq, EIO.pure_eq,
-      EST.Out.ok.injEq, reduceCtorEq, and_true, true_and, and_false]
+    cases id <;> cases oid <;>
+      simp [checkOne, EIO.ite_ok_iff, EIO.throw_eq, EIO.bind_throw_eq, EIO.pure_eq, and_assoc, and_comm, and_left_comm]
   simp [unitBind, one, and_assoc]; tauto
 
 /-- The common inspection and continuation check. A local row must reproduce the entire
@@ -48,14 +48,15 @@ public def PlannedMatch (k : InstallKind) : Prop :=
 
 public theorem plannedMatch (k : InstallKind) : PlannedMatch k := by
   intro p s l m src led msg u v
-  simp only [checkPlannedMatch, unitBind, pins]
-  simp [requireLegacyPrecommitted]
+  simp only [checkPlannedMatch, unitBind, pins, requireLegacyPrecommitted, EIO.ite_ok_iff,
+    EIO.bind_throw_eq, EIO.throw_eq, EIO.pure_ok_iff, reduceCtorEq, and_false, false_or, or_false,
+    Bool.and_eq_true, Option.isNone_iff_eq_none]
   have prec (o : Option Nat) (x : Option (Bool × Option PlannedPins)) :
       precommittedMatches p x = true ∧ ¬(o = none ∧ x = none) ↔
       match x with | none => o.isSome = true | some (_, q) => q = some p := by
     rcases x with _ | ⟨_, _ | _⟩ <;> cases o <;> simp [precommittedMatches]
   rw [← prec, ← prec]
-  split_ifs <;> simp [EIO.bind_throw_eq, EIO.pure_eq, EIO.throw_eq] <;> grind
+  grind
 
 variable {ε Issue Term : Type}
 
@@ -69,12 +70,9 @@ public def AttachmentGate (hooks : SetupHooks ε Issue Term) (c : Config Issue) 
 public theorem attachmentGate (hooks : SetupHooks ε Issue Term) (c : Config Issue) (election : Bool) :
     AttachmentGate hooks c election := by
   intro ro u v barrier
-  cases h : hooks.hasActivationBarrierRo ro.managed u with
-  | error e t => simp [checkAttachBarrierRo, EIO.bind_eq, h]
-  | ok b t =>
-    unfold checkAttachBarrierRo; rw [EIO.bind_of_ok _ h]
-    rcases c.workerActivationBarrier with _ | (_ | _) <;> cases b <;> cases election <;>
-      simp [EIO.bind_throw_eq, EIO.pure_eq, -bind_pure_comp] <;> grind
+  simp only [checkAttachBarrierRo, EIO.bind_ok_iff, EIO.ite_ok_iff, EIO.throw_eq,
+    EIO.pure_ok_iff, reduceCtorEq, false_and, exists_false, and_false, false_or]
+  rcases c.workerActivationBarrier with _ | (_ | _) <;> simp <;> grind
 
 /-- The index hit alone does not suffice. Both comparisons must have succeeded in the reply. -/
 public def ReceiptChecks (tx : Hydra.Sql.ReadOnlyTx) (k : InstallKind) (raw : Json) : Prop :=
@@ -265,11 +263,8 @@ public theorem precommitted (hooks : SetupHooks ε Issue Term) (psql : System.Fi
   intro w pf u v receipt fresh absent done
   obtain ⟨_, _, action, plan⟩ := freshApply hooks psql w pf fresh absent
   rw [action] at done
-  obtain ⟨p, x, generated, rest⟩ := EIO.bind_ok done
-  obtain ⟨y, managed, rest⟩ := unitBind.mp rest
-  obtain ⟨z, source, rest⟩ := unitBind.mp rest
-  obtain ⟨t, ledger, _⟩ := unitBind.mp rest
-  have made := (plan u p x).mp generated
+  simp only [EIO.bind_ok_iff, plan] at done
+  obtain ⟨p, x, made, _, y, managed, _, z, source, _, t, ledger, _⟩ := done
   refine ⟨p, x, y, z, t, made, managed, source, ledger, ?_⟩
   obtain ⟨_, _, _, fields⟩ := made
   cases kind
@@ -313,11 +308,9 @@ public def PooledPreflight (hooks : SetupHooks ε Issue Term) (psql : System.Fil
 public theorem pooledPreflight (hooks : SetupHooks ε Issue Term) (psql : System.FilePath) (c : Config Issue) :
     PooledPreflight hooks psql c := by
   intro ro raw other policy replacement project jobset range alloc next verify limits offer capacity routes existing election run
-  have bindIf {α β : Type} (p : Prop) [Decidable p] (a b : IO α) (f : α → IO β) :
-      ((if p then a else b) >>= f) = if p then a >>= f else b >>= f := by split <;> rfl
-  simp only [run, preflightDb, Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind, bindIf]
+  simp only [run, preflightDb, Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind, ite_bind]
   repeat' first | (apply bind_congr; intro) | apply if_congr Iff.rfl
-  all_goals rename_i hasPool; cases hasPool <;> simp only [bind_assoc, pure_bind, bindIf] <;> rfl
+  all_goals rename_i hasPool; cases hasPool <;> simp only [bind_assoc, pure_bind, ite_bind] <;> rfl
 
 /-- With the same cluster and name, replacing an empty source by a different OID is
 observable. In contrast, a legacy plan with two matching local copies accepts even

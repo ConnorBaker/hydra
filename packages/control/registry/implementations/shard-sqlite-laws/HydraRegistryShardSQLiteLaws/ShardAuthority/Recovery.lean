@@ -362,7 +362,9 @@ private theorem children_exact {rows : Array Ledger.Obligation}
     exact (by simpa using List.find?_some hit : id = i) ▸ List.mem_of_find?_eq_some hit
   · intro p; cases hit : rows.toList.find? (·.id == i) with
     | none => simpa using List.find?_eq_none.mp hit _ p
-    | some row => exact (Ledger.eq_of_obligation_key distinct row _ (List.mem_of_find?_eq_some hit) p (by simpa using List.find?_some hit)) ▸ rfl
+    | some row =>
+      have eq := List.inj_on_of_nodup_map distinct (List.mem_of_find?_eq_some hit) p (by simpa using List.find?_some hit)
+      exact eq ▸ rfl
 
 /-- A fixed partition starts with just its waiting peers. The manifest
 root describes the request and contributes no additional obligation. -/

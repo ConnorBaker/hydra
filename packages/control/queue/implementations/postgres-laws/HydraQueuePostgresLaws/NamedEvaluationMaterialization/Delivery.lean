@@ -1,6 +1,7 @@
 module
 
 import Init.Internal.Order.While
+import HydraFoundationProof.WP.Guard
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Delivery.Observations
 import all HydraQueuePostgresLaws.NamedEvaluationMaterialization.Delivery.Observations
 import all HydraQueuePostgresLaws.NamedEvaluationMaterialization
@@ -184,14 +185,10 @@ public theorem noMatch {c render token id g log child s t}
     (ok : Delivered c render token id g log child s t) :
     child = none ↔ log.reports.findIdx? (·.report.1.name == c.link.rule.name) = none := by
   obtain ⟨_, _, _, _, _, _, choice, _⟩ := ok
-  rw [Array.findIdx?_eq_none_iff]
   rcases choice with ⟨rfl, miss⟩ | ⟨row, _, _, _, _, hit, _, _, _, _, _, rfl⟩
-  · exact ⟨fun _ x hx => beq_false_of_ne (miss x hx), fun _ => rfl⟩
-  · simp only [reduceCtorEq, false_iff]
-    intro absent
-    have no : log.reports.find? (·.report.1.name == c.link.rule.name) = none :=
-      Array.find?_eq_none.mpr (fun x hx => Bool.eq_false_iff.mp (absent x hx))
-    rw [hit] at no; contradiction
+  · exact iff_of_true rfl (Array.findIdx?_eq_none_iff.mpr fun x hx => beq_false_of_ne (miss x hx))
+  · rw [Array.find?_eq_bind_findIdx?_getElem?] at hit
+    exact iff_of_false (by simp) (fun absent => by rw [absent] at hit; cases hit)
 
 /-- OPEN. Fairly repeated actual visits from a registered trigger, including
 pre-Start observations and old holds. Under available capacity and a stable
@@ -504,15 +501,12 @@ public theorem dispositionRequired {l render scope placement} {original target :
   obtain ⟨_ | d, b, discovered, ok⟩ := EIO.bind_ok ok
   · exact (EIO.throw_ok_absurd ok).elim
   obtain ⟨state, c, checked, ok⟩ := EIO.bind_ok ok
-  split at ok
+  split at ok <;> try exact (EIO.throw_bind_ok_absurd ok).elim
   · obtain ⟨_, u, completed, _⟩ := EIO.bind_ok ok
-    obtain ⟨pair, repaired⟩ := EIO.discard_ok completed
-    exact ⟨_, _, _, _, u, verified, discovered, c, .inl ⟨checked, pair, repaired⟩⟩
+    exact ⟨_, _, _, _, u, verified, discovered, c, .inl ⟨checked, EIO.discard_ok completed⟩⟩
   · obtain ⟨allow, u, allowed, ok⟩ := EIO.bind_ok ok
-    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    subst allow; exact ⟨_, _, _, _, u, verified, discovered, c, .inr ⟨checked, allowed⟩⟩
-  · exact (EIO.throw_bind_ok_absurd ok).elim
-  · exact (EIO.throw_bind_ok_absurd ok).elim
+    obtain ⟨rfl, _⟩ := EIO.unless_throw_ok ok
+    exact ⟨_, _, _, _, u, verified, discovered, c, .inr ⟨checked, allowed⟩⟩
 
 /-- Positive result of the actual no-ticket gate. It is not evidence
 of full prefix agreement. -/

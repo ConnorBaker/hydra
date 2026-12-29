@@ -50,16 +50,10 @@ public theorem grouped_page
       page = {raw with terminal := p.terminal.or raw.terminal} ∧
       Pull c limit (some (.page raw))
         (if next.exhausted then .ended (next.cursor w) else .ready (next.cursor w)) ∧
-      (∀ role, project role (exchange c limit (.page raw)) = some (endpoints c limit (.page raw) role)) ∧
-      let q : Payload ByteArray Row Outcome := .pull w.attempt p.next limit
-      ∃ final, (endpointLts ByteArray Row Outcome).MTr
-        ⟨endpoints c limit (.page raw), fun _ _ => q⟩
-        [.com .consumer .journal q, .com .journal .consumer (.reply (.page raw) : Payload ByteArray Row Outcome)] final ∧
-        final.store .consumer () = .reply (.page raw) ∧ ∀ role, final.net role = .nil := by
+      Delivered c limit (.page raw) := by
   obtain ⟨pos, raw, read, good, rfl⟩ := Remote.Poll.fresh (before := p.cursor w) ok
   intro c next
   refine ⟨raw, read, rfl, ⟨⟨.pull _ _ pos⟩, ?_⟩,
-    (spec ByteArray Row Outcome).endpoint_projection [.pull w.attempt p.next limit, .reply (.page raw)],
     exchange_trace c limit (.page raw)⟩
   by_cases done : next.exhausted
   · rw [ite_eq_left done]; exact ⟨.finish _ _ _ good ((next.drained_iff w).mpr done), rfl⟩
