@@ -229,13 +229,15 @@ def step [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [DecidableEq
     (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
       fun _ _ => pure ()) :
     IO (Except Error (Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence)) := do
+  -- Project before polling: retaining the cursor here can copy its whole prefix.
+  let attempt := state.cursor.attempt
   let progress ← match ← Remote.poll reader state.cursor limit with
     | .ok progress => pure progress
     | .error cause => return .error (.remote cause)
   let register := match mode with
     | .sequential => registerRows (onReceipt := onReceipt)
     | .batch => registerRowsBatch (onReceipt := onReceipt)
-  let (accepted, registrations) ← match ← register interpret observe registry state.cursor.attempt
+  let (accepted, registrations) ← match ← register interpret observe registry attempt
       state.table progress.reports select evidence with
     | .ok result => pure result
     | .error cause => return .error cause

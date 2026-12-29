@@ -174,7 +174,12 @@ private def accountFrom (initialState : Checkpoint Event Job Diagnostic)
   let mut matched := 0
   repeat
     if ← IO.checkCanceled then return .pending (some "Report accounting was interrupted") true
-    let result ← (advance checkpoint).toBaseIO
+    -- Accounting keeps no retry checkpoint. Drop the loop’s old reference
+    -- before advancing so the poll and table update can reuse their arrays.
+    let previous := checkpoint.cursor.next
+    let current := checkpoint
+    checkpoint := initialState
+    let result ← (advance current).toBaseIO
     let page ← match result with
       | .error cause => return .pending (some s!"Cannot account for the evaluator reports: {cause}") true
       | .ok (.error (.materialization (.conflictingReport ordinal name))) =>
@@ -189,7 +194,7 @@ private def accountFrom (initialState : Checkpoint Event Job Diagnostic)
       if page.state.cursor.next == marker.reportCount && outcome == marker.outcome && matched == registered then
         return .accounted
       return .pending (some "The retained report seal or work registrations changed during observation") true
-    if page.state.cursor.next <= checkpoint.cursor.next || marker.reportCount < page.state.cursor.next then
+    if page.state.cursor.next <= previous || marker.reportCount < page.state.cursor.next then
       return .pending (some "The evaluator journal has not supplied its complete sealed prefix") true
     checkpoint := page.state
 
