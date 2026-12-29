@@ -79,16 +79,8 @@ successful guarded commit, not just the status of its generation. -/
 public theorem pending_to_winner {h : Control.DispatchHandle} (r : NativeResult.Receipt h .named)
     {prior : Ledger} (pending : prior.pendingDispatch h.key = some h.dispatch) :
     let result := prior.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded r.encode)
-    result.1 = .committed ∧ Winner result.2 h r := by
-  obtain ⟨active, latest, expected, stored⟩ := GrantRecovery.State.pending_iff_record.mp pending
-  have commit : (prior.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded r.encode)).1 =
-      .committed := by
-    simp [GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, active, latest, stored,
-      Authorized.State.resolve]
-  have fixed : Winner (prior.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded r.encode)).2 h r := by
-    refine ⟨GrantRecovery.State.positive_terminal (.inl commit), ?_, expected, ?_⟩
-    all_goals simp [GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, active, latest, stored]
-  exact ⟨commit, fixed⟩
+    result.1 = .committed ∧ Winner result.2 h r :=
+  GrantRecovery.State.resolve_pending pending (.succeeded r.encode)
 
 open PublicationEvidence DurablePublication
 open Hydra.Web.Jobsets.DurableService

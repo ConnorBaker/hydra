@@ -12,7 +12,7 @@ public section
 namespace Hydra.Agent.NamedAuthority.Managed
 
 open Hydra.Agent.Control (DispatchHandle)
-open Hydra.Agent.Recovery (ManagedCursor ManagedBinding)
+open Hydra.Agent.Recovery (Claim ManagedPermission ManagedCursor ManagedBinding Quiescence ExecutionIdentity)
 open Hydra.Agent.Grpc (decodeRepeatedBytes encodeHandle encodeRepeatedBytes maxIdentityBytes nonEmptyBounded validDescriptor)
 open Hydra.Transport.Proto.Strict (canonicalNat canonicalUInt64)
 open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
@@ -39,18 +39,13 @@ inductive Query where
   | approved (grant : Grant) (authority token build receiver directory : String)
   deriving DecidableEq
 
-/-- Answers returned by a managed winner query. -/
-inductive Answer where
-  /-- No matching winner or registration record was found. -/
-  | absent
-  /-- Active winning dispatch coordinates. -/
-  | dispatch (operation : UInt64) (assignment : Nat) (descriptor : String)
-  /-- Retired grant coordinates with boundary, occurrence, and quiescence evidence. -/
-  | retired (descriptor : String) (assignment : Nat) (boundary occurrence evidence : String)
-  /-- Approved grant registration with held status and candidate offers. -/
-  | approved (assignment : Nat) (held : Bool) (offers : Array (UInt64 × UInt64 × String))
-      (registration : String)
-  deriving DecidableEq
+/-- Only a dispatch query admits absence. A retirement identifies its
+winning descriptor, assignment and quiescence; approval returns the
+assignment, hold, eligible offers and registration. -/
+@[expose, reducible] def Answer : Query → Type
+  | .dispatch .. => Option (UInt64 × Nat × String)
+  | .retired _ => String × Nat × Quiescence
+  | .approved .. => Nat × Bool × Array (UInt64 × UInt64 × String) × String
 
 /-- Operations accepted by the managed authority service. -/
 inductive Command where
@@ -68,25 +63,14 @@ inductive Command where
   | winner (request : Query)
   deriving DecidableEq
 
-/-- Typed responses emitted by the managed authority service. -/
-inductive Result where
-  /-- Result of reading an optional `(boundary, occurrence, quiescence)` claim. -/
-  | read (claim : Option (String × String × Option String))
-  /-- Claim acquired exclusively. -/
-  | acquired
-  /-- Dispatch was already claimed under this route. -/
-  | alreadyClaimed
-  /-- Claim refused because of a conflict or invalid grant state. -/
-  | refused
-  /-- Whether the quiescence record was accepted. -/
-  | quiet (recorded : Bool)
-  /-- Whether the unsettled claim was retired. -/
-  | retire (retired : Bool)
-  /-- Page of `(dispatch, occurrence)` pairs returned by `scan`. -/
-  | scan (held : Array (ManagedBinding UInt64 UInt64 String))
-  /-- Typed answer to a `winner` query. -/
-  | winner (result : Answer)
-  deriving DecidableEq
+/-- Return the journal's own observations, or the selected winner answer.
+Assignment, claimant and cursor checks still concern the returned values. -/
+@[expose, reducible] def Response : Command → Type
+  | .read _ => Option ManagedPermission
+  | .claim .. => Claim
+  | .quiet .. | .retire .. => Bool
+  | .scan .. => Array (ManagedBinding UInt64 UInt64 String)
+  | .winner query => Answer query
 
 def maxRequest := 131072
 
@@ -172,63 +156,79 @@ def decodeRequest (route : Route) (bytes : ByteArray) : Except String Command :=
     else .error "noncanonical managed request or wrong route"
   | .error e => .error e
 
-def encodeReply (request : ByteArray) (result : Result) : ByteArray :=
+def encodeReply (request : ByteArray) (command : Command) (result : Response command) : ByteArray :=
   let w : ManagedReply := { echo := request }
-  ManagedReply.encode <| match result with
-  | .read none => { w with outcome := 1 }
-  | .read (some (b, o, none)) => { w with outcome := 2, boundary := b, occurrence := o }
-  | .read (some (b, o, some e)) =>
+  ManagedReply.encode <| match command, result with
+  | .read _, none => { w with outcome := 1 }
+  | .read _, some ⟨⟨b, o⟩, none⟩ => { w with outcome := 2, boundary := b, occurrence := o }
+  | .read _, some ⟨⟨b, o⟩, some e⟩ =>
     { w with outcome := 3, boundary := b, occurrence := o, evidence := e }
-  | .acquired => { w with outcome := 4 }
-  | .alreadyClaimed => { w with outcome := 5 }
-  | .refused => { w with outcome := 6 }
-  | .quiet ok => { w with outcome := 7, accepted := ok }
-  | .retire ok => { w with outcome := 8, accepted := ok }
-  | .scan entries =>
+  | .claim .., .acquired => { w with outcome := 4 }
+  | .claim .., .alreadyClaimed => { w with outcome := 5 }
+  | .claim .., .refused => { w with outcome := 6 }
+  | .quiet .., ok => { w with outcome := 7, accepted := ok }
+  | .retire .., ok => { w with outcome := 8, accepted := ok }
+  | .scan .., entries =>
     { w with outcome := 9, rows := encodeRepeatedBytes entries fun row =>
         ManagedRow.encode ⟨encodeHandle row.handle, row.occurrence⟩ }
-  | .winner .absent => { w with outcome := 10 }
-  | .winner (.dispatch op a d) =>
+  | .winner (.dispatch ..), none => { w with outcome := 10 }
+  | .winner (.dispatch ..), some (op, a, d) =>
     { w with outcome := 11, operation := toString op, assignment := toString a, descriptor := d }
-  | .winner (.retired d a b o e) =>
+  | .winner (.retired _), (d, a, ⟨⟨b, o⟩, e⟩) =>
     { w with
       outcome := 12, descriptor := d, assignment := toString a
       boundary := b, occurrence := o, evidence := e }
-  | .winner (.approved a held offers registration) =>
+  | .winner (.approved ..), (a, held, offers, registration) =>
     { w with
       outcome := 13, assignment := toString a, held, registration
       offers := encodeRepeatedBytes offers fun (op, c, d) => ManagedOffer.encode ⟨toString op, toString c, d⟩ }
 
-private def parseReply (route : Route) (bytes : ByteArray) : Except String Result := do
+-- Parse the supplied tag's payload before testing its operation. Malformed
+-- data is an invalid exchange even under a crossed command; `none` means
+-- well-formed data of the wrong kind, not a negative observation.
+private def parseReply (route : Route) (command : Command) (bytes : ByteArray) :
+    Except String (Option (Response command)) := do
   unless bytes.size ≤ maxReply do throw "oversized managed reply"
   let w ← ManagedReply.decode bytes
   match w.outcome with
-  | 1 => return .read none
-  | 2 => return .read (some (← identityPart w.boundary, ← identityPart w.occurrence, none))
-  | 3 => return .read (some (← identityPart w.boundary, ← identityPart w.occurrence, some (← identityPart w.evidence)))
-  | 4 => return .acquired
-  | 5 => return .alreadyClaimed
-  | 6 => return .refused
-  | 7 => return .quiet w.accepted
-  | 8 => return .retire w.accepted
+  | 1 => return match command with | .read _ => some none | _ => none
+  | 2 | 3 =>
+    let identity : ExecutionIdentity := ⟨← identityPart w.boundary, ← identityPart w.occurrence⟩
+    let evidence ← if w.outcome == 2 then pure none else some <$> identityPart w.evidence
+    return match command with
+      | .read _ => some (some ⟨identity, evidence⟩)
+      | _ => none
+  | 4 | 5 | 6 =>
+    let claim : Claim := if w.outcome == 4 then .acquired else if w.outcome == 5 then .alreadyClaimed else .refused
+    return match command with | .claim .. => some claim | _ => none
+  | 7 => return match command with | .quiet .. => some w.accepted | _ => none
+  | 8 => return match command with | .retire .. => some w.accepted | _ => none
   | 9 =>
     let encoded ← decodeRepeatedBytes w.rows
     unless encoded.size ≤ 32 do throw "oversized managed page"
-    return .scan (← encoded.mapM fun row => do
+    let rows : Array (ManagedBinding UInt64 UInt64 String) ← encoded.mapM fun row => do
       let entry ← ManagedRow.decode row
       return ⟨← Grpc.decodeDispatch entry.dispatch route.claimant "unexpected managed claimant",
-        ← identityPart entry.occurrence⟩)
-  | 10 => return .winner .absent
-  | 11 => return .winner (.dispatch (← number w.operation) (← assignment w.assignment)
-      (← descriptor w.descriptor))
-  | 12 => return .winner (.retired (← descriptor w.descriptor) (← assignment w.assignment)
-      (← identityPart w.boundary) (← identityPart w.occurrence) (← identityPart w.evidence))
+        ← identityPart entry.occurrence⟩
+    return match command with | .scan .. => some rows | _ => none
+  | 10 => return match command with | .winner (.dispatch ..) => some none | _ => none
+  | 11 =>
+    let dispatch := (← number w.operation, ← assignment w.assignment, ← descriptor w.descriptor)
+    return match command with | .winner (.dispatch ..) => some (some dispatch) | _ => none
+  | 12 =>
+    let d ← descriptor w.descriptor
+    let a ← assignment w.assignment
+    let quiet : Quiescence := ⟨⟨← identityPart w.boundary, ← identityPart w.occurrence⟩, ← identityPart w.evidence⟩
+    return match command with | .winner (.retired _) => some (d, a, quiet) | _ => none
   | 13 =>
     if w.registration.isEmpty then throw "missing managed registration"
     let offers ← (← decodeRepeatedBytes w.offers).mapM fun row => do
       let entry ← ManagedOffer.decode row
       return (← number entry.operation, ← number entry.claimant, ← descriptor entry.descriptor)
-    return .winner (.approved (← assignment w.assignment) w.held offers w.registration)
+    let a ← assignment w.assignment
+    return match command with
+      | .winner (.approved ..) => some (a, w.held, offers, w.registration)
+      | _ => none
   | _ => throw "unknown managed result"
 
 -- The named SQLite authority orders each column numerically (UInt64 request/generation, Nat assignment).
@@ -245,19 +245,16 @@ private def advances (route : Route) (cursor : Option ManagedCursor)
     previous := some row.cursor
   return true
 
-def Command.accepts (command : Command) (route : Route) (result : Result) : Bool :=
+def Command.accepts (command : Command) (route : Route) (result : Response command) : Bool :=
   match command, result with
-  | .read _, .read _ | .claim .., .acquired | .claim .., .alreadyClaimed | .claim .., .refused
-  | .quiet .., .quiet _ | .retire .., .retire _
-  | .winner (.dispatch ..), .winner .absent | .winner (.dispatch ..), .winner (.dispatch ..) => true
-  | .winner (.retired g), .winner (.retired _ a ..) => g.assignment == toString a
-  | .winner (.approved g ..), .winner (.approved a _ offers _) =>
+  | .winner (.retired g), (_, a, _) => g.assignment == toString a
+  | .winner (.approved g ..), (a, _, offers, _) =>
     -- Registration assigns each operation to exactly one eligible offer.
     g.assignment == toString a && match offers.filter (·.1 == g.operation) with
       | #[(_, claimant, _)] => claimant == route.claimant
       | _ => false
-  | .scan _ cursor limit, .scan page => page.size ≤ limit && advances route cursor page
-  | _, _ => false
+  | .scan _ cursor limit, page => page.size ≤ limit && advances route cursor page
+  | .read _, _ | .claim .., _ | .quiet .., _ | .retire .., _ | .winner (.dispatch ..), _ => true
 
 private def validDispatch (route : Route) (d : DispatchHandle) : Bool :=
   d.claimant == route.claimant && Hydra.Agent.Grpc.validHandle d
@@ -284,16 +281,18 @@ def validRequest (route : Route) (command : Command) : Bool :=
 /-- Validate a reply against the caller's already-validated command and exact
 encoded request bytes without re-decoding the request. -/
 def decodeReplyFor (route : Route) (command : Command) (request bytes : ByteArray) :
-    Except String Result :=
-  match parseReply route bytes with
-  | .ok result =>
-    if command.accepts route result = true ∧ bytes = encodeReply request result then .ok result
-    else .error "managed receipt did not match invocation or operation"
+    Except String (Response command) :=
+  match parseReply route command bytes with
   | .error _ => .error "invalid managed exchange"
+  | .ok result => do
+    let mismatch := "managed receipt did not match invocation or operation"
+    let some reply := result | throw mismatch
+    unless command.accepts route reply = true ∧ bytes = encodeReply request command reply do throw mismatch
+    return reply
 
-def decodeReply (route : Route) (request bytes : ByteArray) : Except String Result :=
+def decodeReply (route : Route) (request bytes : ByteArray) : Except String (Σ c, Response c) :=
   match decodeRequest route request with
-  | .ok command => decodeReplyFor route command request bytes
+  | .ok command => (decodeReplyFor route command request bytes).map (⟨command, ·⟩)
   | .error _ => .error "invalid managed exchange"
 
 end Hydra.Agent.NamedAuthority.Managed

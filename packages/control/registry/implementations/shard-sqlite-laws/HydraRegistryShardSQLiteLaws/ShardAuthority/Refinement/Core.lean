@@ -58,16 +58,6 @@ private theorem withFirst_eq {α Key β : Type} [BEq Key] [Hashable Key] [Lawful
   · rfl
   · exact congrArg use (funext (Array.getElem?_firstByKey xs key))
 
-private theorem groupByKey_eq_filter {α Key : Type} [BEq Key] [Hashable Key] [LawfulBEq Key]
-    (xs : Array α) (key : α → Key) (k : Key) :
-    (xs.groupByKey key)[k]?.getD #[] = xs.filter (key · == k) := by
-  simp only [Array.groupByKey, Array.forIn_pure_yield_eq_foldl, pure_bind, Id.run_pure]
-  cases xs with | mk xs =>
-    simp only [List.foldl_toArray, List.filter_toArray]
-    induction xs using List.reverseRecOn with
-    | nil => simp
-    | append_singleton xs x ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
-
 private theorem settlementBinding {entry : Entry} {shard : String} {assignment : Assignment}
     (found : settledUnder entry = some (shard, assignment)) :
     shard = entry.obligation.id ∧ assignment.epoch = entry.epoch ∧
@@ -96,7 +86,7 @@ private theorem checked_entry {observation : Observation} {coverage : Coverage} 
   obtain ⟨shard, assignment, settled, child, first, ⟨parent, scope⟩, rows⟩ := accepted.2.1 entry retained
   have key := Array.find?_some first
   rw [beq_iff_eq] at key
-  simp only [Thunk.get, groupByKey_eq_filter, ite_self] at rows
+  simp only [Thunk.get, Array.getElem?_groupByKey, ite_self] at rows
   exact ⟨child, key.symm ▸ settled, key.symm ▸ first, parent, scope, key.symm ▸ rows.symm⟩
 
 /-- Each retained obligation has an exact replay candidate with precisely the

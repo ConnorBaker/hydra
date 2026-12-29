@@ -151,15 +151,12 @@ private theorem checkLaunches_eq {Decision : Type} {x y : World}
 variable {worker : WorkerB} {route : Route} {call : Call}
 
 private theorem current (uses : worker.UsesExecutionAt h (route.execution call h))
-    (probe : worker.Probed h s a b) : Delivered call a b (route, .current h) (.current true) := by
+    (probe : worker.Probed h s a b) : Delivered call a b (route, .current h) true := by
   obtain ⟨_, _, _, dispatch⟩ := probe; rw [uses] at dispatch; simp only [Route.execution, ↓reduceIte] at dispatch
   obtain ⟨reply, _, called, done⟩ := EIO.bind_ok dispatch
-  cases reply with
-  | current value =>
-    cases value <;> simp only [Bool.false_eq_true, ↓reduceIte] at done
-    · cases (EIO.pure_ok done).1
-    · obtain ⟨_, rfl⟩ := EIO.pure_ok done; exact exchange_iff.mpr ⟨called, rfl⟩
-  | _ => exact (EIO.throw_ok_absurd done).elim
+  cases reply
+  · cases (EIO.pure_ok done).1
+  · obtain ⟨_, rfl⟩ := EIO.pure_ok done; exact exchange_iff.mpr called
 
 /-- On a named worker configured for a direct cache, a fresh Start observed
 the dispatch as current, staged its exact work and passed the launch check
@@ -171,9 +168,9 @@ public theorem staged_start {opened installed x y z : World} {i : WorkerInstance
     (checked : checkLaunches worker nix scopes (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) x = .ok configured y)
     (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) = .ok descriptor)
     (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩) (started : configured.start h z = .ok .started t) :
-    ∃ a b c u v, worker.Probed h z a b ∧ Delivered call a b (route, .current h) (.current true) ∧
+    ∃ a b c u v, worker.Probed h z a b ∧ Delivered call a b (route, .current h) true ∧
       Staged nix scope cache descriptor h b c ∧ worker.Rechecked h c u ∧
-      Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧ configured.Handoff h z u v t := by
+      Delivered call u v (route, .claim h (.bound i)) .acquired ∧ configured.Handoff h z u v t := by
   have used := NamedAuthority.openNix_uses_journal created; have guard := NamedAuthority.openNix_uses_execution created h
   have hcfg := checkLaunches_eq checked dynamic; subst hcfg
   obtain ⟨u, v, delivered, handoff⟩ := start_claim (used.withLaunchCheck _) started

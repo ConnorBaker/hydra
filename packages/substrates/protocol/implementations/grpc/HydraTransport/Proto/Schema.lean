@@ -186,14 +186,32 @@ contains valid UTF-8. -/
     Except String Unit :=
   validateSchemaFieldsGo s [] fields.toList
 
-/-- Derive a protobuf decoder from a `MessageIso`. Omitted scalar fields decode to
-their proto3 implicit zero/default values. Rejects duplicate singular fields and
-invalid UTF-8 text payloads for fields declared in `s`. -/
-@[expose] public def MessageIso.decode {s : ProtoSchema} {α : Type}
-    (iso : MessageIso s α) (b : ByteArray) : Except String α := do
-  let fields ← decodeFields (Bytes.Slice.ofByteArray b)
+/-- Project singular fields after their validation, substituting proto3 defaults. -/
+@[expose] public def MessageIso.project {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (fields : Array Field) : α :=
+  iso.ofValues (projectSchema fields s)
+
+/-- Interpret an already parsed message. Keep schema validation in wire order,
+including its UTF-8 diagnostics, before projecting implicit defaults. -/
+@[expose] public def MessageIso.interpret {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (fields : Array Field) : Except String α := do
   validateSchemaFields fields s
-  return iso.ofValues (projectSchema fields s)
+  return iso.project fields
+
+/-- Decode with the standard protobuf parser, ignoring unknown fields. -/
+@[expose] public def MessageIso.decode {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (b : ByteArray) : Except String α :=
+  decodeFields (Bytes.Slice.ofByteArray b) >>= iso.interpret
+
+/-- Strict singular decoding uses the generated schema for both the positional
+wire check and the interpretation. Extensions, when allowed, are skipped by
+`decodeStrict`. This does not require equality to the re-encoded bytes. -/
+@[expose, inline] public def MessageIso.decodeDense {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (bytes : ByteArray) (label : String := "protobuf")
+    (required : Nat → Bool := fun _ => false) (maxBytes : Option Nat := none)
+    (allowUnknown := false) (maxLen64 := false) (dense : s.map (·.num) = List.range' 1 s.length := by decide) :
+    Except String α :=
+  iso.project <$> Strict.decodeStrict bytes (denseKinds s dense) required maxBytes label allowUnknown maxLen64
 
 /-- Typeclass associating a Lean message structure with its canonical `ProtoSchema`,
 `MessageIso`, and left-inverse proof (synthesized by `deriving ProtoMessage`). -/

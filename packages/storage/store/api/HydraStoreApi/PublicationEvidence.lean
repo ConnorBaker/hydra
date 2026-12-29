@@ -63,8 +63,19 @@ The table can be a closed superset of the requisite closure. -/
 @[expose] public def checkClosure (table : Table) (roots : Array Artifact) : Bool :=
   !roots.isEmpty &&
     (roots.all fun root => decide (resolve table root.path = some root)) &&
-    (table.toList.all fun (_, metadata) =>
-      metadata.references.all fun address => (resolve table address).isSome)
+    (table.toList.all fun (_, metadata) => metadata.references.all table.contains)
+
+/-- The ordered selection is nonempty, resolves to the claimed identities,
+and every direct reference has a target, including edges outside the selection. -/
+public theorem checkClosure_iff (table : Table) (roots : Array Artifact) :
+    checkClosure table roots = true ↔ (!roots.isEmpty) = true ∧
+      (∀ root ∈ roots, resolve table root.path = some root) ∧
+      ∀ (path : String) (row : Metadata), table[path]? = some row → ∀ ref ∈ row.references,
+        ∃ target, resolve table ref = some target := by
+  simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem,
+    List.all_eq_true, Prod.forall, Std.TreeMap.mem_toList_iff_getElem?_eq_some,
+    and_assoc, ← Option.isSome_iff_exists, decide_eq_true_eq]
+  simp only [Std.TreeMap.contains_eq_isSome_getElem?, resolve, Option.isSome_map]
 
 /-- Compare exact receipt representations, including reference order. -/
 @[expose] public def sameMetadata (first second : Table) : Bool :=
@@ -131,24 +142,17 @@ public theorem checkClosure_sound {table : Table} {roots : Array Artifact}
     {accepted : Set Artifact} (checked : checkClosure table roots = true)
     (coherent : Coherent table declared resolution accepted) :
     AddressedClosure.usable declared resolution accepted {root | root ∈ roots} := by
-  simp only [checkClosure, Bool.and_eq_true] at checked
-  obtain ⟨⟨_, rootsChecked⟩, referencesChecked⟩ := checked
-  rw [Array.all_eq_true_iff_forall_mem] at rootsChecked
-  rw [List.all_eq_true] at referencesChecked
+  obtain ⟨_, rootsChecked, referencesChecked⟩ := (checkClosure_iff ..).mp checked
   apply (AddressedClosure.usable_iff_exists_closed_subset _ _ _ _).mpr
   refine ⟨{artifact | resolve table artifact.path = some artifact}, ?_, ?_, ?_⟩
-  · intro root requested
-    exact of_decide_eq_true (rootsChecked root requested)
+  · exact fun _ requested => rootsChecked _ requested
   · intro artifact certified
     obtain ⟨_, selected, equal⟩ := Option.map_eq_some_iff.mp certified
     exact equal ▸ (coherent selected).2.1
   · intro artifact certified address reference
     obtain ⟨metadata, selected, equal⟩ := Option.map_eq_some_iff.mp certified
     rw [← equal, (coherent selected).2.2] at reference
-    have resolved := referencesChecked (artifact.path, metadata)
-      (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr selected)
-    have existsAt := (Array.all_eq_true_iff_forall_mem.mp resolved) address reference
-    obtain ⟨_, found⟩ := Option.isSome_iff_exists.mp existsAt
+    obtain ⟨_, found⟩ := referencesChecked _ _ selected _ reference
     obtain ⟨_, row, rfl⟩ := Option.map_eq_some_iff.mp found
     exact ⟨_, found, (coherent row).1⟩
 

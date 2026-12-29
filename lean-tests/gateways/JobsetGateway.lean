@@ -716,6 +716,14 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       status := .running, evaluation := .succeeded, timing := some (.started 100),
       builds := #[{ output := "out", status := .succeeded, timing }]
     }⟩] }
+  let names := (Array.range 20).map fun i => s!"out{i}"
+  let accepts := fun (selected built : Array String) =>
+    let builds := built.map fun output => (⟨output, .running, none⟩ : Hydra.Jobset.JobBuild)
+    let row : Hydra.Jobset.JobRun := ⟨bound, selected, some ⟨.running,.succeeded,builds,none,none⟩⟩
+    ({page with rows := #[row]}).valid none 1
+  unless accepts names names.reverse && accepts names #[] && !accepts names (names.push "out0") &&
+      !accepts (names.push "out0") #[] && !accepts names (names.pop.push "absent") do
+    throw (IO.userError "wrong displayed job membership or duplicate check")
   let key : Hydra.Jobset.LogKey := ⟨"fixture", "publication", "71", 9, ⟨["a.b"], "out"⟩, none⟩
   let step := { key with step := some ⟨0, "/step.drv"⟩ }
   let log : Hydra.Jobset.BuildLog := ⟨step, "/step.drv", "", false, "fixture"⟩
@@ -999,17 +1007,17 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     if pin (some (← resolve changed)) == original then
       throw (IO.userError "routed headless policy ignored a changed authority")
   reject "independent of the data writer" (discard <| resolve { authority with dataSystemId := 11 })
-  let .headless splitEval splitRet splitEvalAdm splitRes fixed splitPlanned := split.mode
+  let (true, some fixed) := (split.headlessReconciliation, split.realizationWorker)
     | throw (IO.userError "lost the split headless mode")
-  let .headless activeEval activeRet activeEvalAdm activeRes _ activePlanned := active.mode
-    | throw (IO.userError "lost the active headless mode")
+  unless active.headlessReconciliation do throw (IO.userError "lost the active headless mode")
   let dynamic : NativeWorker.Config := { fixed with scope := .dynamic ⟨"key", "local", "local", #["linux"]⟩ none }
   let retained : NativeWorker.Config :=
     { fixed with scope := .dynamic ⟨"key", "local", "local", #["linux"]⟩ (some ⟨"local", "receiver", "local", "/roots", 81⟩) }
-  let routedWorker := fun worker => { split with mode := .headless splitEval splitRet splitEvalAdm splitRes worker splitPlanned }
-  let published := routedWorker retained
+  let replaceWorker := fun (c : RemoteConfig) worker =>
+    IO.ofExcept <| RemoteConfig.check { c.toRemoteOptions with realizationWorker := some worker }
+  let published ← replaceWorker split retained
   IO.ofExcept published.checkHeadless
-  IO.ofExcept ({ active with mode := .headless activeEval activeRet activeEvalAdm activeRes dynamic activePlanned } : RemoteConfig).checkHeadless
+  IO.ofExcept (← replaceWorker active dynamic).checkHeadless
   -- Invalid NativeWorker.Config combinations are now rejected at JSON decode time (unrepresentable in Lean types).
   let fixedJson := toJson fixed
   let retJson := toJson retained
@@ -1021,21 +1029,22 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
       retJson.setObjVal! "previousEndpoint" (Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson 4)])] do
     if (fromJson? (α := NativeWorker.Config) badWorker).isOk then
       throw (IO.userError "accepted an invalid NativeWorker.Config JSON combination")
+  let useRegistry := fun (c : RemoteConfig) registry => IO.ofExcept (RemoteConfig.check { c.toRemoteOptions with registry })
   for invalid in [
-      { published with mode := .headless splitEval splitRet splitEvalAdm splitRes retained true },
-      { published with mode := .ordinary (.single (some splitEval)) (.nativeWorker splitRes retained) },
-      { published with registry := .postgres none (.routed { route with postgres := none, database := some "/route" }) },
-      { split with mode := .headless splitEval splitRet splitEvalAdm splitRes fixed true },
-      { split with mode := .headless splitEval splitRet splitEvalAdm splitRes dynamic splitPlanned },
-      { split with registry := .postgres none (.routed { route with database := some "/route" }) },
-      { split with registry := .postgres none (.routed { route with postgres := none, database := some "/route" }) }] do
+      ← IO.ofExcept (RemoteConfig.check { published.toRemoteOptions with plannedRealization := true }),
+      ← IO.ofExcept (RemoteConfig.check { published.toRemoteOptions with
+        headlessReconciliation := false, evaluationAdmission := none }),
+      ← useRegistry published (.postgres none (.routed { route with postgres := none, database := some "/route" })),
+      ← IO.ofExcept (RemoteConfig.check { split.toRemoteOptions with plannedRealization := true }),
+      ← replaceWorker split dynamic,
+      ← useRegistry split (.postgres none (.routed { route with database := some "/route" })),
+      ← useRegistry split (.postgres none (.routed { route with postgres := none, database := some "/route" }))] do
     if invalid.checkHeadless.isOk then throw (IO.userError "accepted an unsupported split route")
   let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
     { database := some "/route", scope := "scope", writers := #[] }
-  IO.ofExcept ({ planned with registry := .sqlite "/local" none } : RemoteConfig).checkHeadless
-  for config in [legacy,
-      { active with registry := .postgres none .unspecified },
-      { active with registry := .postgres none (.routed routed) }] do
+  IO.ofExcept (← useRegistry planned (.sqlite "/local" none)).checkHeadless
+  for config in [legacy, ← useRegistry active (.postgres none .unspecified),
+      ← useRegistry active (.postgres none (.routed routed))] do
     if config.checkHeadless.isOk then
       throw (IO.userError "accepted an incomplete split controller")
 
@@ -1744,11 +1753,8 @@ private def checkRoutedPublication (phase file : String) : IO Unit := do
   unless phase == "register" || phase == "replay" do
     throw (IO.userError "expected controller, register or replay")
   let reject := fun (reason : String) (changed : NativeWorker.Config) => do
-    let updatedMode := match remote.mode with
-      | .headless e r a res _ p => .headless e r a res changed p
-      | .ordinary ev (.nativeWorker res _) => .ordinary ev (.nativeWorker res changed)
-      | other => other
-    let .error cause ← (withReconciliation config { remote with mode := updatedMode }
+    let updated ← IO.ofExcept (RemoteConfig.check { remote.toRemoteOptions with realizationWorker := some changed })
+    let .error cause ← (withReconciliation config updated
       (pure ())).toBaseIO | throw (IO.userError "accepted a different routed controller")
     unless cause.toString.contains reason do throw cause
   let withScope := fun (fn : NativeWorker.WorkerScope → NativeWorker.WorkerScope) =>

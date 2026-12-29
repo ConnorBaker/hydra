@@ -2,7 +2,6 @@ module
 
 public import HydraNixApi.DerivationEvidence
 public import HydraWorker.Protocol.WorkerControl.Joint
-import HydraFoundation.Distinct
 import HydraStoreApi.Retention.Handle
 import HydraNixApi.Nix.Path
 
@@ -32,12 +31,12 @@ public def encode (work : Work) : Except String String := do
       (Nix.pathName? "/nix/store" work.derivation).isSome do
     throw "expected one local derivation and a sorted nonempty selection"
   let job := work.job
-  let outputs := job.outputs.lookupGroup Prod.fst job.outputs.size
+  let outputs := Outputs.prepare job.outputs job.outputs.size
   for (name, literal) in work.outputs do
     unless name.toList.all Nix.isNameChar &&
         literal.all (fun path => (Nix.pathName? "/nix/store" path).isSome) do
       throw "invalid local output name or path"
-    discard <| DerivationEvidence.request "/nix/store" job name outputs.named
+    discard <| DerivationEvidence.request "/nix/store" job name (outputs.named name)
   return text
 
 /-- Reject legacy, malformed and noncanonical launch descriptions. -/

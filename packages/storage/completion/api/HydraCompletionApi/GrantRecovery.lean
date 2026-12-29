@@ -123,25 +123,42 @@ public theorem map_reserve {Outcome' : Type*} (f : Outcome → Outcome')
     (state.reserve key).map f = (state.map f).reserve key := by
   simp [map, reserve, Authorized.State.map_reserve]
 
-@[expose] public def currentRecord (state : State OperationId Claimant Descriptor Outcome)
+/-- Keep the operation and full request together until projecting a dispatch
+or checking a guard. The join alone does not establish current authority. -/
+@[expose, inline] public def currentRecord (state : State OperationId Claimant Descriptor Outcome)
     (key : Key) : Option (OperationId × Record Claimant Descriptor) :=
   match state.latest key with
   | none => none
   | some operation => (state.records (key, operation)).map (operation, ·)
 
+/-- Match the receipt against the assignment from the selected authority
+phase. A stale row cannot authorize that phase, even off reachable paths. -/
+@[expose, inline, simp] public def dispatchAt (assignment : Assignment) :
+    Option (OperationId × Record Claimant Descriptor) → Option (Dispatch OperationId Claimant Descriptor)
+  | some (op, ⟨req, .granted stamp⟩) =>
+    if stamp = assignment then some ⟨op, req.claimant, assignment, req.descriptor⟩ else none
+  | none | some (_, ⟨_, .rejected⟩) => none
+
 /-- The original descriptor of a successful grant that still has pending authority. -/
 @[expose] public def pendingDispatch (state : State OperationId Claimant Descriptor Outcome)
     (key : Key) : Option (Dispatch OperationId Claimant Descriptor) :=
-  match state.authority key, state.currentRecord key with
-  | .pending (some assignment), some (operation, record) =>
-    if record.receipt = .granted assignment then
-      some ⟨operation, record.request.claimant, assignment, record.request.descriptor⟩
-    else none
-  | _, _ => none
+  match state.authority key with
+  | .pending (some a) => dispatchAt a (state.currentRecord key)
+  | _ => none
 
 section Pending
 
 variable {Op Claimant Work Decision : Type*} {s : State Op Claimant Work Decision} {k : Key} {d : Dispatch Op Claimant Work}
+
+public theorem currentRecord_eq_some {op : Op} {row : Record Claimant Work} :
+    s.currentRecord k = some (op, row) ↔ s.latest k = some op ∧ s.records (k, op) = some row := by
+  constructor
+  · unfold currentRecord; split
+    · nofun
+    · rename_i id latest
+      cases stored : s.records (k, id) <;> simp
+      rintro rfl rfl; exact ⟨latest, stored⟩
+  · rintro ⟨latest, stored⟩; simp [currentRecord, latest, stored]
 
 /-- Dispatch eligibility identifies the current operation and its exact original terms. -/
 public theorem pending_iff_record :
@@ -149,12 +166,13 @@ public theorem pending_iff_record :
       s.latest k = some d.operation ∧ ∃ expected, s.records (k, d.operation) =
         some ⟨⟨d.claimant, expected, d.descriptor⟩, .granted d.assignment⟩ := by
   constructor
-  · intro current; unfold pendingDispatch at current
+  · intro current; unfold pendingDispatch dispatchAt at current
     split at current; swap; contradiction
-    rename_i _ _ record auth latest; split at current; swap; contradiction
-    rename_i win; cases current; refine ⟨auth, ?_⟩; unfold currentRecord at latest
-    split at latest; contradiction
-    rename_i h; simp at latest; obtain ⟨found, rfl⟩ := latest; exact ⟨h, record.request.expected, by simp [found, ← win]⟩
+    rename_i auth; split at current <;> try contradiction
+    rename_i _ req stamp found; split at current; swap; contradiction
+    subst stamp; cases current
+    obtain ⟨latest, stored⟩ := currentRecord_eq_some.mp found
+    exact ⟨auth, latest, req.expected, stored⟩
   · rintro ⟨pending, latest, _, stored⟩; simp [pendingDispatch, currentRecord, pending, latest, stored]
 
 end Pending
@@ -163,8 +181,8 @@ end Pending
 public theorem pending_dispatch_authority (state : State OperationId Claimant Descriptor Outcome)
     (key : Key) {dispatch : Dispatch OperationId Claimant Descriptor}
     (found : state.pendingDispatch key = some dispatch) :
-    state.authority key = .pending (some dispatch.assignment) := by
-  exact (pending_iff_record.mp found).1
+    state.authority key = .pending (some dispatch.assignment) :=
+  (pending_iff_record.mp found).1
 
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
 
@@ -203,18 +221,8 @@ public theorem map_grant {Outcome' : Type*} (f : Outcome → Outcome')
     (operation : OperationId) (request : Request Claimant Descriptor) :
     (state.grant key operation request).map id (map f) =
       (state.map f).grant key operation request := by
-  cases stored : state.records (key, operation) with
-  | some record => simp [grant, map, stored]
-  | none =>
-    have assignEq := Authorized.State.map_assign f state.authority key request.expected
-    have fstEq : (state.authority.assign key request.expected).1 =
-        ((state.map f).authority.assign key request.expected).1 :=
-      congrArg Prod.fst assignEq
-    have sndEq : (state.authority.assign key request.expected).2.map f =
-        ((state.map f).authority.assign key request.expected).2 :=
-      congrArg Prod.snd assignEq
-    simp only [grant, remember, map, stored, fstEq, sndEq, Prod.map, id_eq]
-    congr 1
+  cases stored : state.records (key, operation) <;>
+    simp only [grant, map, stored, remember, ← Authorized.State.map_assign, Prod.map, id_eq]
 
 omit [DecidableEq OperationId] in
 /-- An absent lookup observes the absence of a record for this operation. -/
@@ -222,8 +230,8 @@ public theorem lookupGrantReceipt_eq_none_iff
     (state : State OperationId Claimant Descriptor Outcome)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) :
     state.lookupGrantReceipt key operation request = none ↔
-      state.records (key, operation) = none := by
-  cases observed : state.records (key, operation) <;> simp [lookupGrantReceipt, observed]
+      state.records (key, operation) = none :=
+  Option.map_eq_none_iff
 
 omit [DecidableEq OperationId] in
 /-- An exact request observes the receipt stored for it. -/
@@ -255,11 +263,8 @@ public theorem lookupGrantReceipt_agrees_with_replay
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) {result : Result}
     (observed : state.lookupGrantReceipt key operation request = some result) :
     state.grant key operation request = (result, state) := by
-  cases stored : state.records (key, operation) with
-  | none => simp [lookupGrantReceipt, stored] at observed
-  | some record =>
-    simp only [lookupGrantReceipt, stored, Option.map_some, Option.some.injEq] at observed
-    simp [grant, stored, observed]
+  cases stored : state.records (key, operation) <;> simp [lookupGrantReceipt, stored] at observed
+  simp [grant, stored, observed]
 
 /-- On first use the receipt and authority state agree with compare-and-assign. -/
 public theorem fresh_grant_refines (state : State OperationId Claimant Descriptor Outcome)
@@ -329,15 +334,10 @@ public theorem authority_assign_entry (authority : Authorized.State Outcome) (ke
     decision.2 other = if other = key then
       decision.1.elim (authority other) (fun assignment => .pending (some assignment))
       else authority other := by
-  cases atKey : authority key with
-  | unknown | terminal => simp [Authorized.State.assign, atKey]
-  | pending current =>
-    by_cases agrees : expected = current
-    · by_cases same : other = key
-      · subst other
-        simp [Authorized.State.assign, atKey, agrees]
-      · simp [Authorized.State.assign, atKey, agrees, same]
-    · simp [Authorized.State.assign, atKey, agrees]
+  unfold Authorized.State.assign
+  split
+  · split <;> simp [Function.update_apply]
+  · simp
 
 /-- The successful fresh grant leaves the operation and its original descriptor
 available together with the very assignment returned to the claimant. -/
@@ -414,15 +414,9 @@ public theorem positive_grant {s : State OperationId Claimant Descriptor Outcome
       some (claimant, .granted assignment) := by
     by_contra refused
     cases known : s.authority key <;> simp [resolve, known, refused] at positive
-  unfold currentRecord at eligible
-  split at eligible
-  · contradiction
-  · rename_i op latest
-    cases record : s.records (key, op) with
-    | none => simp [record] at eligible
-    | some row =>
-      simp [record] at eligible
-      exact ⟨op, row.request, latest, by rw [record, ← eligible.2], eligible.1⟩
+  rcases found : s.currentRecord key with _ | ⟨op, row⟩ <;> simp [found] at eligible
+  obtain ⟨latest, stored⟩ := currentRecord_eq_some.mp found
+  exact ⟨op, row.request, latest, by rw [stored, ← eligible.2], eligible.1⟩
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- Commit and exact replay both expose the entire decision at that assignment. -/
@@ -432,16 +426,16 @@ public theorem positive_terminal {s : State OperationId Claimant Descriptor Outc
       (s.resolve key claimant assignment d).1 = .alreadyCommitted) :
     (s.resolve key claimant assignment d).2.authority key = .terminal assignment d := by
   unfold resolve at positive ⊢
-  split at positive
-  · simp at positive
-  · split at positive
-    · rename_i eligible
-      simp only [eligible, ↓reduceIte, Prod.map, id_eq, Authorized.State.resolve] at positive ⊢
-      split at positive <;> simp_all
-      · split at positive <;> simp_all
-      · split at positive <;> simp_all
-        split at positive <;> simp_all
-    · simp at positive
+  split at positive; · simp at positive
+  split at positive; swap; simp at positive
+  rename_i eligible
+  simp only [eligible, ↓reduceIte, Prod.map, id_eq, Authorized.State.resolve] at positive ⊢
+  split at positive; · simp at positive
+  · split at positive; swap; simp at positive
+    rename_i current; simp [current]
+  · split at positive; swap; simp at positive
+    split at positive; swap; simp at positive
+    rename_i entry same equal; simp [entry, same, equal]
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 public theorem positive_read {s : State OperationId Claimant Descriptor Outcome}
@@ -496,17 +490,16 @@ public theorem map_steps {Outcome' : Type*} [DecidableEq Outcome'] (f : Outcome 
     {before after : State OperationId Claimant Descriptor Outcome}
     (steps : Relation.ReflTransGen Step before after) :
     Relation.ReflTransGen Step (before.map f) (after.map f) := by
-  induction steps with
-  | refl => exact .refl
-  | @tail s _ _ step ih =>
-    apply ih.tail
-    cases step with
-    | reserve key => rw [map_reserve]; exact .reserve _ key
-    | grant key op req =>
-      rw [show (s.grant key op req).2.map f = ((s.map f).grant key op req).2 from
-        congrArg Prod.snd (s.map_grant f key op req)]
-      exact .grant _ key op req
-    | resolve key who a d => rw [map_resolve_snd]; exact .resolve _ key who a (f d)
+  refine Relation.ReflTransGen.lift (r := Step) (p := Step) (map f) ?_ before after steps
+  intro s _ step
+  unfold Function.onFun
+  cases step with
+  | reserve key => rw [map_reserve]; exact .reserve _ key
+  | grant key op req =>
+    rw [show (s.grant key op req).2.map f = ((s.map f).grant key op req).2 from
+      congrArg Prod.snd (s.map_grant f key op req)]
+    exact .grant _ key op req
+  | resolve key who a d => rw [map_resolve_snd]; exact .resolve _ key who a (f d)
 
 /-- Terminal reads are immutable across every later step, including hidden commits. -/
 public theorem retained {s t : State OperationId Claimant Descriptor Outcome}

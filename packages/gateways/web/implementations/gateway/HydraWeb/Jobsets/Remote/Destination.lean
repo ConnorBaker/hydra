@@ -110,41 +110,38 @@ def openDriver (role : Reconciliation)
     NativeAdmission.openWith journal pool.pool pool.slots native plan
   return worker.map fun pool => ⟨advance pool, admission⟩
 
-private def openSQLiteStores (database : System.FilePath) (executable : Option System.FilePath)
-    (direct : Option Config) (reservations : Option RemoteReservations)
-    (publication : Option Publication.Config)
+private def openSQLiteStores (remote : RemoteConfig) (database : System.FilePath)
+    (executable : Option System.FilePath) (direct : Option Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
-    (policy : NativeWorker.Policy) (role : Reconciliation)
-    (independent : Option EvaluationAdmission.RegistryRoute) : IO Stores := do
+    (managedEvaluation : Bool) (policy : NativeWorker.Policy) (role : Reconciliation) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
   let localRegistry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
-  let (triggers, evaluation) ← match independent with
+  let (triggers, evaluation) ← match remote.independentRegistry with
     | none => pure (localRegistry, ← EvaluationAdmission.openSQLite sqlite database evaluation managedEvaluation)
     | some route => do
       let (config, authorities) ← requireSome evaluation "independent registration requires evaluator admission"
       let scopes := direct.toArray.flatMap fun gateway => gateway.jobsets.map fun j => (j.project, j.name)
       let (registry, pool) ← route.open sqlite database config authorities managedEvaluation scopes
       pure (registry, some pool)
-  let first := if scheduled then DurableQueue.firstRealization else 0
+  let first := if remote.namedQueue.isSome then DurableQueue.firstRealization else 0
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
   let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
-  if scheduled then
+  if remote.namedQueue.isSome then
     return ⟨triggers, intents, completion, .ordinary, none, none, none⟩
   let gateway ← requireSome direct "missing direct execution tools"
   let tools := gateway.tools
-  if let some worker := worker then
-    let declared ← requireSome reservations "native worker dispatch requires a reservation pool"
+  if let some worker := remote.realizationWorker then
+    let declared ← requireSome remote.reservations "native worker dispatch requires a reservation pool"
     match worker.scope with
     | .staticProfiles _ .fixed =>
       SQLiteMode.bind sqlite database (.nativeWorker (policy.binding (worker.binding tools)))
     | .staticProfiles _ (.movable _) | .dynamic .. => pure ()
     let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools policy
-    let driver ← openDriver role reservations (some native)
+    let driver ← openDriver role remote.reservations (some native)
       (SQLiteGrantProposalJournal.openJournal sqlite database)
     return ⟨triggers, intents, completion, .native native.observer driver, evaluation, none, none⟩
-  match reservations, publication with
+  match remote.reservations, remote.publication with
   | some declared, some configuration =>
     let destination ← Publication.openDestination tools configuration
     let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
@@ -163,14 +160,12 @@ private def openSQLiteStores (database : System.FilePath) (executable : Option S
     SQLiteMode.bind sqlite database .ordinary
     return ⟨triggers, intents, completion, .ordinary, evaluation, none, none⟩
 
-private def openPostgresStores (executable : Option System.FilePath)
-    (source : PostgresRegistrySource)
-    (direct : Option Config) (reservations : Option RemoteReservations)
-    (publication : Option Publication.Config)
+private def openPostgresStores (remote : RemoteConfig) (executable : Option System.FilePath)
+    (source : PostgresRegistrySource) (direct : Option Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation : Bool)
-    (policy : NativeWorker.Policy) (readGrants : Bool)
-    (role : Reconciliation) (notifications : Option BuildNotifications.Config) : IO Stores := do
+    (managedEvaluation : Bool) (policy : NativeWorker.Policy) (role : Reconciliation) : IO Stores := do
+  let worker := remote.realizationWorker
+  let reservations := remote.reservations
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   let gateway ← requireSome direct "missing direct execution tools"
   let tools := gateway.tools
@@ -184,7 +179,7 @@ private def openPostgresStores (executable : Option System.FilePath)
     "remote.registry.postgresRoute requires native worker realization"
   require (!(reservations.isSome && worker.isNone))
     "direct shared gateway realization requires a SQLite registry"
-  require publication.isNone "retained gateway publication requires a SQLite registry"
+  require remote.publication.isNone "retained gateway publication requires a SQLite registry"
   require (!(evaluation.isSome && target.isNone && routed.isNone))
     "shared PostgreSQL evaluation requires an explicit registry service or route"
   let psql ← pinnedTool executable "HYDRA_WEB_PSQL"
@@ -195,7 +190,7 @@ private def openPostgresStores (executable : Option System.FilePath)
   let managed ← (worker.filter (·.dynamicScope.isSome)).mapM fun config => do
     let declared ← requireSome reservations "dynamicScope requires a reservation pool"
     NativeWorker.prepareEvidencePostgres service route declared.pool declared.slots.toUInt64 config tools policy
-  let access ← notifications.mapM fun config => do
+  let access ← remote.notifications.mapM fun config => do
     let fixed ← requireSome service "expected a fixed PostgreSQL notification source"
     config.postgres fixed
   let execute ← match managed, route, service with
@@ -213,7 +208,7 @@ private def openPostgresStores (executable : Option System.FilePath)
   if let some prepared := managed then
     let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres prepared evaluationPolicy
     let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
-      evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
+      evidence.pool evidence.slots.toNat (readGrants := remote.readGrants) (evidence := some evidence)
     let driver ← openDriver role reservations (some native) (PostgresGrantProposalJournal.openWith execute)
     return ⟨triggers, intents, completion, .native native.observer driver, evaluation, some catalog, none⟩
   let native ← worker.mapM fun worker => do
@@ -232,27 +227,24 @@ private def openPostgresStores (executable : Option System.FilePath)
     let declared ← reservations
     let policy ← binding
     return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
-      declared.pool declared.slots (readGrants := readGrants)
+      declared.pool declared.slots (readGrants := remote.readGrants)
   let realization : RealizationBackend := match native with
     | some pool => .native pool.observer driver
     | none => .ordinary
   return ⟨triggers, intents, completion, realization, evaluation, catalog,
     access.map (·, evaluationPolicy)⟩
 
-def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Config)
-    (reservations : Option RemoteReservations) (publication : Option Publication.Config)
-    (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
-    (policy : NativeWorker.Policy) (readGrants : Bool)
-    (role : Reconciliation) (notifications : Option BuildNotifications.Config)
-    (independent : Option EvaluationAdmission.RegistryRoute) : IO Stores :=
-  match config with
+/-- Open only the combination of stores selected by one checked configuration. -/
+def RemoteConfig.openStores (remote : RemoteConfig) (direct : Option Config)
+    (authorities : Array String) (managedEvaluation : Bool) (role : Reconciliation) : IO Stores :=
+  let evaluation := remote.evaluationAdmission.map (·, authorities)
+  let policy : NativeWorker.Policy := if remote.plannedRealization then .planned
+    else if remote.headlessReconciliation then .headless else .direct
+  match remote.registry with
   | .sqlite database executable =>
-    openSQLiteStores database executable direct reservations publication evaluation worker
-      managedEvaluation scheduled policy role independent
+    openSQLiteStores remote database executable direct evaluation managedEvaluation policy role
   | .postgres executable source =>
-    openPostgresStores executable source direct reservations publication evaluation worker
-      managedEvaluation policy readGrants role notifications
+    openPostgresStores remote executable source direct evaluation managedEvaluation policy role
 
 end Hydra.Web.Jobsets
 

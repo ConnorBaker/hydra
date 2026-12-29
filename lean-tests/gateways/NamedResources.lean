@@ -26,9 +26,10 @@ def main (args : List String) : IO Unit := do
   check (!(parse (config.setObjVal! "readRouteHolds" .null)).isOk) "null permitted as hold switch"
   let service := fun json => do
     let queue ← IO.ofExcept (parse json)
-    openScheduledService #[] {
+    let remote ← IO.ofExcept <| RemoteConfig.check {
       registry := .sqlite (ledger.addExtension "registry") (some sqlite)
-      mode := .scheduled (some ⟨"origin", "127.0.0.1", 50060, none⟩) #[] queue none } (some tool)
+      evaluator := some ⟨"origin", "127.0.0.1", 50060, none⟩, namedQueue := some queue }
+    openScheduledService #[] remote (some tool)
   -- Result lookups do not advertise the scheduler's execution roster.
   let route := fun (id : String) => Json.mkObj [
     ("claimant", toJson id), ("host", toJson "127.0.0.1"), ("port", toJson 50061)]

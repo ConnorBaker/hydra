@@ -33,12 +33,12 @@ def main : IO Unit := do
   let good ← send frame
   let reply ← Hydra.Transport.Grpc.unaryBody method 256 ⟨good.headers, good.trailers, good.body, none⟩
   unless accepts request reply && !accepts next reply && !accepts ByteArray.empty ByteArray.empty &&
-      !accepts request (NamedAuthority.Grpc.encodeReply request .verified) &&
+      !accepts request (NamedAuthority.Grpc.encodeReply request .verify ()) &&
       !accepts request (ByteArray.mk #[8, 1]) && !accepts request (reply ++ reply) do
     throw (IO.userError "worker receipt did not distinguish the invocation and service")
   let dispatch : Control.DispatchHandle := ⟨⟨1, 0⟩, ⟨29, route.claimant, 0, "builder"⟩⟩
-  let claim := NamedAuthority.Grpc.encodeRequest (token 3) route (.claim dispatch)
-  let .ok (_, .claim _) := NamedAuthority.Grpc.decodeRequest claim
+  let claim := NamedAuthority.Grpc.encodeRequest (token 3) route (.claim dispatch .direct)
+  let .ok (_, .claim _ .direct) := NamedAuthority.Grpc.decodeRequest claim
     | throw (IO.userError "invalid claim control")
   if accepts claim (receipt claim) then throw (IO.userError "accepted a claim as a route check")
   for bad in [frame ++ frame, Grpc.Message.encodeId claim, Grpc.Message.encodeId (request ++ request),

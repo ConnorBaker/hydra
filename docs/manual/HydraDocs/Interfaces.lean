@@ -136,8 +136,8 @@ Placement snapshots pair ordered requests, eligible offers, capacities, and coun
 Worker dispatch interfaces
 :::
 
-:::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Call")
-Controller-to-worker dispatch submits commands for an exact held dispatch and checks echoed scope; direct worker-to-authority calls verify ledger history, scope, and claimant for claim, retirement, completion, and release.
+:::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Response, Hydra.Agent.NamedAuthority.Call")
+Controller-to-worker dispatch submits commands for an exact held dispatch and checks echoed scope; the worker’s command determines the type of the authority’s reply. A verification return cannot be a resolution receipt. Shared payload types still require checking the command, history, scope and invocation.
 :::
 
 # Completion history and authority

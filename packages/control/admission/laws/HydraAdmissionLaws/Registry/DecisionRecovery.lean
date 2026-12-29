@@ -48,12 +48,6 @@ variable {Op Worker Work : Type} {s s' : State Op Worker Work} {k : Key}
 
 variable [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
 
-private theorem evolve_steps {s t : State Op Worker Work}
-    (steps : Relation.ReflTransGen State.Step s t) (win : Winner s k op req n d) :
-    Winner t k op req n d := by
-  obtain ⟨kept, latest⟩ := State.terminal_and_latest win.1 steps
-  exact ⟨kept, latest.trans win.2.1, State.records_survive_steps steps win.2.2⟩
-
 private theorem origin_step (cmd : Journal.Command Op Worker Work)
     (win : Winner (cmd.run s).2 k op req n d) :
     Winner s k op req n d ∨
@@ -140,15 +134,13 @@ public theorem survives (win : Winner (Journal.recover before.protectedLog) k op
     (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
     (available : after.CanServe epoch served) : Winner served.recover k op req n d := by
   obtain ⟨tail, rfl⟩ := AuthorityPromotion.State.served_prefix_of_steps steps available
-  exact evolve_steps (Journal.steps_of_append before.protectedLog tail) win
+  exact State.terminal_grant (Journal.steps_of_append before.protectedLog tail) win.1 win.2.1 win.2.2
 
 omit [DecidableEq Op] [DecidableEq Work] in
 /-- An exact retry on the winning assignment recovers its receipt; changing the outcome reports conflict. -/
 public theorem replay (win : Winner s k op req n d) (attempt : Outcome) :
     s.resolve k req.claimant n attempt = (if attempt = d then .alreadyCommitted else .conflict, s) := by
-  obtain ⟨terminal, latest, record⟩ := win
-  simp [GrantRecovery.State.resolve, terminal, GrantRecovery.State.currentRecord, latest, record,
-    Authorized.State.resolve_recorded _ _ _ _ _ terminal]
+  simp [State.resolve_terminal win.1 win.2.1 win.2.2]
 
 variable {a : RecoverableStore Op Worker Work} {t u : World}
 
@@ -332,16 +324,11 @@ private theorem same_dispatch {op : Op} {req : GrantRecovery.Request Worker Work
     (winner : Winner log.recover k op req n d) (number : w.assignment = n) :
     w = ⟨op, req.claimant, n, req.descriptor⟩ := by
   obtain ⟨pre, ⟨post, rfl⟩, pending⟩ := issued
-  have path := Journal.steps_of_append pre post
-  have curr := State.pending_dispatch_authority _ _ pending
-  have latest := GrantRecovery.State.same_latest path (k := k) (by simp only [Authorized.State.assignmentCount, curr, winner.1, number, Authorized.Entry.assignment])
-  unfold GrantRecovery.State.pendingDispatch GrantRecovery.State.currentRecord at pending
-  rw [latest.symm.trans winner.2.1, curr, number] at pending
-  cases stored : (Journal.recover pre).records (k, op) with
-  | none => simp [stored] at pending
-  | some row =>
-    have same := Option.some.inj ((State.records_survive_steps path stored).symm.trans winner.2.2)
-    subst row; simp [stored] at pending; exact pending.symm
+  obtain ⟨latest, _, record⟩ := State.issued_at pending (Journal.steps_of_append pre post)
+    (by rw [winner.1, number]; rfl)
+  obtain rfl := Option.some.inj (latest.symm.trans winner.2.1)
+  obtain rfl := (Semantics.WithReceipts.Record.mk.inj (Option.some.inj (record.symm.trans winner.2.2))).1
+  rw [← number]
 
 variable {calls order : List (Invocation (Journal.Command Op Worker Work) Journal.Reply)} {outcome : Outcome}
 
@@ -404,12 +391,8 @@ public theorem retry {before after : AuthorityPromotion.State (Journal.Command O
         if other = outcome then .alreadyCommitted else .conflict
        else .stale, log.recover) := by
   have kept := survives winner path auth
-  refine ⟨kept, by simp [Authorized.State.read, Authorized.State.history, History.read,
-      Authorized.Entry.observe, kept.1], by simp [GrantRecovery.State.pendingDispatch, kept.1], ?_⟩
-  by_cases same : who = req.claimant ∧ number = n
-  · rw [ite_eq_left same, same.1, same.2]; exact replay kept other
-  · have different : ¬(req.claimant = who ∧ n = number) := fun ⟨h1, h2⟩ => same ⟨h1.symm, h2.symm⟩
-    simp [GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, kept.1, kept.2.1, kept.2.2, same, different]
+  exact ⟨kept, congrArg Authorized.Entry.observe kept.1, by simp [GrantRecovery.State.pendingDispatch, kept.1],
+    State.resolve_terminal kept.1 kept.2.1 kept.2.2 who number other⟩
 
 /-- Exercise a replacement while the first resolution is still outstanding to the runner. -/
 public def interruptAfterCommit (store peer : RecoverableStore Op Worker Work)
@@ -454,16 +437,15 @@ public theorem evidenced [DecidableEq Reference] {store : RecoverableStore Op Wo
   have won := (before.resolve_committed_map_iff Evidenced.Decision.status original.key w.claimant w.assignment decision).mpr (congrArg Prod.fst committed)
   have read := (before.resolve_committed _ _ _ _ won).2; rw [committed] at read
   refine ⟨trusted, approved, by simp only [Hydra.RequestResolution.Request.resolve, proposal, approved.1, claimant, number, committed]; rfl, read, ?_, receipt⟩
-  let cmd : Journal.Command Op Worker Work := .resolve original.key w.claimant w.assignment decision.status
-  have next := before.map_resolve_snd Evidenced.Decision.status original.key w.claimant w.assignment decision; rw [committed] at next
-  have terminal := GrantRecovery.State.positive_terminal (.inl won); rw [← next] at terminal
-  have link : (log ++ [cmd]).recover = after.map Evidenced.Decision.status := by rw [next, cut]; exact congrArg Prod.snd (Journal.commit_refines log cmd)
-  obtain ⟨op, req, latest, row⟩ := GrantRecovery.State.recoverable_of_steps (Journal.steps_of_replay .empty (log ++ [cmd])) original.key w.assignment
-    (by change ((log ++ [cmd]).recover.authority original.key).assignment = _; rw [link, terminal]; rfl)
-  have win : Winner (log ++ [cmd]).recover original.key op req w.assignment decision.status := ⟨by rw [link]; exact terminal, latest, row⟩
-  obtain ⟨pre, sub, pending⟩ := poll a dispatched
-  have eq := same_dispatch ⟨pre, sub.trans (List.prefix_append ..), pending⟩ win rfl
-  rw [link] at win; cases w; cases eq; exact ⟨req, win, rfl⟩
+  obtain ⟨pre, ⟨post, rfl⟩, pending⟩ := poll a dispatched
+  have path := Journal.steps_of_append pre post
+  rw [← cut] at path
+  have next := before.map_resolve_snd Evidenced.Decision.status original.key w.claimant w.assignment decision
+  rw [committed] at next
+  have terminal := State.positive_terminal (.inl won)
+  obtain ⟨latest, _, record⟩ := State.issued_at pending (path.tail (.resolve _ _ _ _ _)) (by rw [terminal]; rfl)
+  rw [next]
+  exact ⟨_, ⟨terminal, latest, record⟩, rfl⟩
 
 end
 

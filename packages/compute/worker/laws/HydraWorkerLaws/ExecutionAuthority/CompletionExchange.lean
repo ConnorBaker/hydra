@@ -53,8 +53,8 @@ public theorem paired {policy : Except IO.Error Output → IO (Option Outcome)}
     (reachable : Steps .empty lookup) (later : Steps lookup before)
     (uses : worker.UsesExecutionAt g.handle (route.execution call g.handle))
     (completed : worker.complete g.handle policy c = .ok (.proposed decision (.ok receipt)) d)
-    (transport : ∀ u, call route (.resolve g.handle decision) u = .ok (.resolve receipt) d →
-      Delivered (serve route observe server direct) x y (route, .resolve g.handle decision) (.resolve receipt))
+    (transport : ∀ u, call route (.resolve g.handle decision) u = .ok receipt d →
+      Delivered (serve route observe server direct) x y (route, .resolve g.handle decision) receipt)
     (effect : ∀ u v p, observe x = .ok (route.history, some route.scope) u →
       direct.journal.read g.handle u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
       server.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment decision v = .ok receipt y →
@@ -99,19 +99,16 @@ public theorem committed
     (effect : before.resolve h.key h.dispatch.claimant h.dispatch.assignment decision = (.committed, after)) :
     before.authority h.key = .pending (some h.dispatch.assignment) ∧
       after.authority h.key = .terminal h.dispatch.assignment decision := by
-  unfold GrantRecovery.State.resolve at effect
-  split at effect; · cases effect
-  split at effect; case isFalse => cases effect
-  have active := (Authorized.State.resolve_commits_iff before.authority h.key
-    h.dispatch.assignment decision).mp (congrArg Prod.fst effect)
-  have eq := congrArg (·.2.authority h.key) effect; simp [Authorized.State.resolve, active] at eq
-  exact ⟨active, eq.symm⟩
+  have first := congrArg Prod.fst effect
+  have terminal := GrantRecovery.State.positive_terminal (.inl first)
+  rw [effect] at terminal
+  exact ⟨GrantRecovery.State.commit_pending first, terminal⟩
 
 /-- Interpret a server-side return even if transport drops its receipt.
 A claimed journal entry and the guard effect must belong to this route's
 history at the transaction. The caller need never receive the answer. -/
 public theorem hidden_commit
-    (served : serve route observe server direct route (.resolve h decision) x = .ok (.resolve .committed) y)
+    (served : serve route observe server direct route (.resolve h decision) x = .ok .committed y)
     (effect : ∀ u v p, observe x = .ok (route.history, some route.scope) u →
       direct.journal.read h u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
       server.resolve h.key h.dispatch.claimant h.dispatch.assignment decision v = .ok .committed y →
@@ -125,20 +122,19 @@ public theorem hidden_commit
     cut.authority h.key = .terminal h.dispatch.assignment decision ∧ cut.pendingDispatch h.key = none ∧
     ∀ other, cut.resolve h.key h.dispatch.claimant h.dispatch.assignment other =
       (if other = decision then .alreadyCommitted else .conflict, cut) := by
-  obtain ⟨_, scope, who, i, v, p, pinned, read, held, applied⟩ := served_resolve (exchange_iff.mpr ⟨served, rfl⟩)
+  obtain ⟨_, scope, who, i, v, p, pinned, read, held, applied⟩ := served_resolve (exchange_iff.mpr served)
   have installed := effect i v p pinned read held applied
   have facts := committed (h := h) installed
   obtain ⟨s, _, _, original, path⟩ := GrantRecovery.State.issued_of_record reachable stored
   have exactHandle : s.pendingDispatch h.key = some h.dispatch := identity ▸ original
   have update : Steps before after := Eq.mp (congrArg (Steps before) (congrArg Prod.snd installed)) (.single (.resolve ..))
   have final := (GrantRecovery.State.terminal_and_latest facts.2 later).1
-  have winner := Worker.Report.original exactHandle (path.trans (update.trans later)) (by simp [final, Authorized.Entry.assignment])
-  obtain ⟨pending, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp exactHandle
-  have same := GrantRecovery.State.same_latest path (k := h.key) (by simp [Authorized.State.assignmentCount, pending, facts.1])
-  refine ⟨who, scope, GrantRecovery.State.pending_iff_record.mpr ⟨facts.1, same.trans latest, expected,
-    GrantRecovery.State.records_survive_steps path record⟩, cut.lookupGrantReceipt_recorded _ _ _ _
+  have pending := GrantRecovery.State.pending_iff_record.mpr ⟨facts.1,
+    GrantRecovery.State.issued_at exactHandle path (by rw [facts.1]; rfl)⟩
+  obtain ⟨latest, _, saved⟩ := GrantRecovery.State.issued_at pending (update.trans later) (by rw [final]; rfl)
+  exact ⟨who, scope, pending, cut.lookupGrantReceipt_recorded _ _ _ _
     (GrantRecovery.State.records_survive_steps (update.trans later) stored), final,
-    by simp [GrantRecovery.State.pendingDispatch, final], fun other => ?_⟩
-  unfold Worker.Report.winner at winner; simp [GrantRecovery.State.resolve, final, winner, Authorized.State.resolve]
+    by simp [GrantRecovery.State.pendingDispatch, final],
+    fun other => by simp [GrantRecovery.State.resolve_terminal final latest saved]⟩
 
 end Hydra.Agent.ExecutionAuthority.CompletionExchange

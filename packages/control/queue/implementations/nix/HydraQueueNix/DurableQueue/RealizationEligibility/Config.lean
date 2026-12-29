@@ -4,6 +4,7 @@ public import HydraNixExecution.LaunchScope
 public import HydraQueue.NamedRealizationConsumer.Route
 public import Std.Data.HashMap
 import Std.Data.HashSet.Basic
+import HydraFoundation.Distinct
 public import Lean.Data.Json
 
 /-! Read the worker routes and launch scopes without importing the admission loop. -/
@@ -71,13 +72,14 @@ private def configure (config : Config) (routes : Array NamedRealizationConsumer
   let mut matched := #[]
   let mut claimants : Std.HashSet UInt64 := {}
   let mut endpoints : Std.HashSet (String × Nat) := {}
+  let endpointsByWorker := (routes.filter (fun r => 0 < r.timeoutMs.getD 5000)).lookupByKey
+    (fun r => (r.claimant, r.host, r.port)) config.workers.size
   for worker in config.workers do
     unless !worker.host.trimAscii.isEmpty && 0 < worker.port && worker.port < UInt16.size &&
         !worker.launchScopes.isEmpty && !claimants.contains worker.claimant &&
         !endpoints.contains (worker.host, worker.port) do
       throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
-    let some route := routes.find? (fun route => route.claimant == worker.claimant && route.host == worker.host &&
-        route.port == worker.port && 0 < route.timeoutMs.getD 5000)
+    let some route := endpointsByWorker.get (worker.claimant, worker.host, worker.port)
       | throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
     matched := matched.push (route, worker.footprintScope)
     claimants := claimants.insert worker.claimant

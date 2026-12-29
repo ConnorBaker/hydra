@@ -30,12 +30,14 @@ private def grant (ledger : ReservedStore) (id : UInt64) : IO DispatchHandle := 
 
 private def claimRequest (route : NamedAuthority.Route) (h : DispatchHandle)
     (worker : WorkerInstance) (challenge : UInt8) : ByteArray :=
-  NamedAuthority.Grpc.encodeRequest (ByteArray.mk (Array.replicate 32 challenge)) route (.claimAt h worker)
+  NamedAuthority.Grpc.encodeRequest (ByteArray.mk (Array.replicate 32 challenge)) route (.claim h (.bound worker))
 
-private def deliver (service : NamedAuthority.Call) (request : ByteArray) : IO NamedAuthority.Reply := do
+private def deliver (service : NamedAuthority.Call) (request : ByteArray) : IO Recovery.Claim := do
   let (response, status) ← NamedAuthority.Grpc.handle service request
   require (status.code == .ok) "unconfirmed claim"
-  IO.ofExcept (NamedAuthority.Grpc.decodeReply request response)
+  let ⟨.claim _ (.bound _), result⟩ ← IO.ofExcept (NamedAuthority.Grpc.decodeReply request response)
+    | throw (IO.userError "expected instance-bound claim")
+  return result
 
 private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     (zeroFirst := false) : IO Unit := do
@@ -63,7 +65,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   let call := NamedAuthority.serve route inspect ledger direct route
   let demand := pool.observe 19
   require ((← demand) == ⟨true, none, 1⟩) "demand while closed"
-  let .claim .refused ← call (.claim initial) | throw (IO.userError "launched while closed")
+  let .refused ← call (.claim initial .direct) | throw (IO.userError "launched while closed")
   let view ← IO.mkRef (⟨"a", false, none⟩ : View)
   let writes ← IO.mkRef (#[] : Array Bool)
   let provider : Provider := {
@@ -81,20 +83,20 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   require (!(← demand).openForLaunch && (← view.get).desired) "desired mistaken for ready"
   view.modify fun v => { v with serving := some original, version := v.version ++ "+" }
   let (none, .activated) ← step 1 none | throw (IO.userError "activation")
-  let .claim .acquired ← call (.claimAt initial original) | throw (IO.userError "first launch")
-  let .claim .alreadyClaimed ← call (.claimAt initial original) | throw (IO.userError "duplicate launch")
-  let .resolve .committed ← call (.resolve initial .succeeded) | throw (IO.userError "outcome")
+  let .acquired ← call (.claim initial (.bound original)) | throw (IO.userError "first launch")
+  let .alreadyClaimed ← call (.claim initial (.bound original)) | throw (IO.userError "duplicate launch")
+  let .committed ← call (.resolve initial .succeeded) | throw (IO.userError "outcome")
   let (none, .running) ← step 100 none | throw (IO.userError "resolved hold")
   require (!(← pool.closeIdle 19 1)) "closed despite resolved charge"
-  let .release true ← call (.release initial) | throw (IO.userError "release")
+  let .true ← call (.release initial) | throw (IO.userError "release")
 
   -- A whole grant can come and go between the idle read and the close.
   let (some idle, .waiting) ← step 101 none | throw (IO.userError "first sample")
   let (some almost, .waiting) ← step 110 (some idle) | throw (IO.userError "early close")
   let transient : Ledger := { pool with closeIdle := fun c generation => do
     let h ← grant ledger 2
-    let .retire .unused ← call (.retire h) | throw (IO.userError "retire")
-    let .release true ← call (.release h) | throw (IO.userError "drain")
+    let .unused ← call (.retire h) | throw (IO.userError "retire")
+    let .true ← call (.release h) | throw (IO.userError "drain")
     pool.closeIdle c generation }
   let (none, .raced) ← reconcile transient provider 10 (pure 111) worker (some almost)
     | throw (IO.userError "unobserved demand failed to invalidate contraction")
@@ -127,13 +129,13 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   rejected (reconcile retiring delayed 0 (pure 132) worker none)
   let some late ← pending.get | throw (IO.userError "no scale request")
   let queued ← grant ledger 3
-  let .claim .refused ← call (.claim queued) | throw (IO.userError "unguarded restart")
+  let .refused ← call (.claim queued .direct) | throw (IO.userError "unguarded restart")
   -- The old listener has this exact grant while closed. Delay its
   -- serialized request past the next scaler's activation.
   let service := NamedAuthority.serve route inspect ledger direct
   let request := claimRequest route queued
   let delayedClaim := request first 1
-  let .claim .refused ← deliver service (request first 2)
+  let .refused ← deliver service (request first 2)
     | throw (IO.userError "closed launch")
   let restarted ← openGate scope #[19]
   let current := restarted.observe 19
@@ -141,7 +143,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   rejected (retiring.observe 19)
   rejected (retiring.reopen 19 first)
   require ((← current) == ⟨true, none, 3⟩) "stale activation or lost demand"
-  let .claim .refused ← call (.claim queued) | throw (IO.userError "stale activation enabled claim")
+  let .refused ← call (.claim queued .direct) | throw (IO.userError "stale activation enabled claim")
 
   -- Replacing one claimant leaves its former peer under the same scaler.
   retiring.reopen 21 first
@@ -155,12 +157,12 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     require (!(← view.get).desired && (← current) == ⟨true, none, 3⟩ &&
       (← store.winnerWhileHeld queued) == some queued.dispatch)
       "late zero lost the charge or reopened the gate"
-    let .claim .refused ← deliver service delayedClaim | throw (IO.userError "closed gate issued permission")
-    let .permission .unrecorded ← call (.permission queued) | throw (IO.userError "closed claim took effect")
+    let .refused ← deliver service delayedClaim | throw (IO.userError "closed gate issued permission")
+    let .unrecorded ← call (.permission queued) | throw (IO.userError "closed claim took effect")
     -- Deliberately bypass activation. Epoch validation alone accepts an
     -- old executor without a fresh provider read, even at desired zero.
     restarted.reopen 19 first
-    let .claim .acquired ← deliver service delayedClaim | throw (IO.userError "expected stale gate counterexample")
+    let .acquired ← deliver service delayedClaim | throw (IO.userError "expected stale gate counterexample")
     require (!(← view.get).desired && (← current) == ⟨true, some first, 3⟩)
       "unexpected provider or charge change after direct reopen"
     return
@@ -174,16 +176,16 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   require ((← store.winnerWhileHeld queued) == some queued.dispatch)
     "restart changed the charged assignment"
   let legacy ← Recovery.openDirectNamedSQLite sqlite db lineage scope
-  let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim queued)
+  let .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim queued .direct)
     | throw (IO.userError "legacy route bypassed enrollment")
 
-  let .claim .refused ← deliver service delayedClaim | throw (IO.userError "stale launch after restart")
-  let .claim .refused ← call (.claim queued) | throw (IO.userError "bare warm claim")
+  let .refused ← deliver service delayedClaim | throw (IO.userError "stale launch after restart")
+  let .refused ← call (.claim queued .direct) | throw (IO.userError "bare warm claim")
   let .refused ← localJournal.claim queued | throw (IO.userError "local bypass")
   let some managed := localJournal.managed | throw (IO.userError "missing managed journal")
   let .refused ← managed.claim queued ⟨"unit", "attempt"⟩
     | throw (IO.userError "managed bypass")
-  let .permission .unrecorded ← call (.permission queued)
+  let .unrecorded ← call (.permission queued)
     | throw (IO.userError "refusal changed launch state")
 
   -- Replace a ready replica without changing the requested count.
@@ -194,26 +196,26 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   let (none, .warming) ← reconcile restarted stuck 10 (pure 134) worker none
     | throw (IO.userError "accepted unchanged version")
   require ((← current).admitted == some second) "unchanged version rebound"
-  let .claim .refused ← deliver service (request third 4)
+  let .refused ← deliver service (request third 4)
     | throw (IO.userError "unconfirmed hot replacement")
   let (none, .activated) ← reconcile restarted provider 10 (pure 135) worker none
     | throw (IO.userError "hot replacement failed")
-  let .claim .refused ← deliver service beforeChange | throw (IO.userError "prior replica acquired")
+  let .refused ← deliver service beforeChange | throw (IO.userError "prior replica acquired")
   require ((← current) == ⟨true, some third, 3⟩) "hot replacement changed grant count"
   -- Drop the successful response before decoding. Rebind and retry with
   -- both identities. Only the current instance can see alreadyClaimed.
   let (_, status) ← NamedAuthority.Grpc.handle service (request third 5)
   require (status.code == .ok) "current replica request failed"
-  let .permission .claimed ← call (.permission queued) | throw (IO.userError "claim did not commit")
+  let .claimed ← call (.permission queued) | throw (IO.userError "claim did not commit")
   view.modify fun v => { v with serving := some fourth }
   let (none, .activated) ← reconcile restarted provider 10 (pure 136) worker none
     | throw (IO.userError "rebind after claim")
   let replacement ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 19)
   let recovered := NamedAuthority.serve route inspect ledger replacement
-  let .claim .refused ← deliver recovered (request third 6) | throw (IO.userError "old claim replay")
-  let .claim .alreadyClaimed ← deliver recovered (request fourth 7)
+  let .refused ← deliver recovered (request third 6) | throw (IO.userError "old claim replay")
+  let .alreadyClaimed ← deliver recovered (request fourth 7)
     | throw (IO.userError "replacement reused launch")
-  let .permission .claimed ← call (.permission queued) | throw (IO.userError "lost permission")
+  let .claimed ← call (.permission queued) | throw (IO.userError "lost permission")
 
   -- Another claimant takes over. The original uncertain launch still
   -- holds a slot on worker 19, even though it no longer owns the request.
@@ -227,11 +229,11 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
   let some successor ← ledger.dispatch queued.key | throw (IO.userError "missing replacement")
   let other := { route with claimant := 20 }
   let peer := NamedAuthority.serve other inspect ledger legacy other
-  let .claim .acquired ← peer (.claim ⟨queued.key, successor⟩) | throw (IO.userError "unenrolled worker blocked")
+  let .acquired ← peer (.claim ⟨queued.key, successor⟩ .direct) | throw (IO.userError "unenrolled worker blocked")
   require ((← ledger.held).size == 2) "changed durable charges"
-  let .resolve .committed ← peer (.resolve ⟨queued.key, successor⟩ .succeeded)
+  let .committed ← peer (.resolve ⟨queued.key, successor⟩ .succeeded)
     | throw (IO.userError "peer decision")
-  let .release true ← peer (.release ⟨queued.key, successor⟩) | throw (IO.userError "peer release")
+  let .true ← peer (.release ⟨queued.key, successor⟩) | throw (IO.userError "peer release")
   require ((← ledger.held).size == 1 && (← current).charged && !(← restarted.closeIdle 19 3))
     "lone superseded charge ignored"
   rejected (openGate (if history == scope then scope ++ "0" else history) #[19])
@@ -247,9 +249,9 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     discard <| sql s!"DELETE FROM hydra_resource_worker_scaler WHERE claimant='{key}'"
     rejected current
     rejected (openGate scope #[19])
-    let .claim .refused ← call (.claimAt fresh fourth)
+    let .refused ← call (.claim fresh (.bound fourth))
       | throw (IO.userError "orphaned gate allowed launch")
-    let .claim .refused ← NamedAuthority.serve route inspect ledger (← listener) route (.claimAt fresh fourth)
+    let .refused ← NamedAuthority.serve route inspect ledger (← listener) route (.claim fresh (.bound fourth))
       | throw (IO.userError "reopened journal trusted an orphaned gate")
     discard <| sql s!"INSERT INTO hydra_resource_worker_scaler SELECT * FROM prior WHERE claimant='{key}'"
   require ((← current).admitted == some fourth) "lost healthy binding"
@@ -260,16 +262,16 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     rejected current
     rejected listener
     rejected (openGate scope #[19])
-    let .claim .refused ← call (.claimAt fresh fourth)
+    let .refused ← call (.claim fresh (.bound fourth))
       | throw (IO.userError "invalid gate allowed launch")
   discard <| sql "DELETE FROM hydra_resource_worker_gate WHERE claimant='19'"
   rejected current
   rejected (restarted.reopen 19 first)
   rejected (openGate scope #[19])
-  let .claim .refused ← call (.claimAt fresh fourth)
+  let .refused ← call (.claim fresh (.bound fourth))
     | throw (IO.userError "missing gate allowed launch")
 
-  let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim fresh)
+  let .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim fresh .direct)
     | throw (IO.userError "missing gate enabled plain claim")
   let .refused ← localJournal.claim fresh
     | throw (IO.userError "missing gate enabled local claim")
@@ -287,7 +289,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     INSERT INTO hydra_resource_worker_gate VALUES ('19', X'{scope}', 1);"
   rejected listener
   rejected (openGate scope #[21])
-  let .permission .unrecorded ← call (.permission fresh) | throw (IO.userError "damaged permission")
+  let .unrecorded ← call (.permission fresh) | throw (IO.userError "damaged permission")
   require ((← ledger.held).size == 2) "damaged holds"
 
 -- Exercise the read-only Kubernetes path against WarmPool.py's client.
@@ -365,27 +367,27 @@ private def standby (file : System.FilePath) (phase : String) : IO Unit := do
   require ((← ledger.dispatch key) == some h.dispatch &&
     (← store.winnerWhileHeld h) == some h.dispatch) "standby lost charged winner"
   let #[⟨"cpu", 2, 2⟩] ← store.capacity | throw (IO.userError "standby changed capacity")
-  let .claim .refused ← deliver service (claimRequest route h old 32)
+  let .refused ← deliver service (claimRequest route h old 32)
     | throw (IO.userError "old Pod consumed permission")
   if phase == "replay" then
-    let .permission .claimed ← service route (.permission h)
+    let .claimed ← service route (.permission h)
       | throw (IO.userError "lost permission after stale comparison")
-    let .claim .alreadyClaimed ← deliver service (claimRequest route h next 36)
+    let .alreadyClaimed ← deliver service (claimRequest route h next 36)
       | throw (IO.userError "reopened consumed permission")
     return
-  let .permission .unrecorded ← service route (.permission h)
+  let .unrecorded ← service route (.permission h)
     | throw (IO.userError "premature standby claim")
   if phase == "active" || phase == "rebound" then
     let bytes ← IO.FS.readBinFile delayed
     require (bytes == claimRequest route h old 31) "delayed handle or route changed"
-    let .claim .refused ← deliver service bytes | throw (IO.userError "delayed claim acquired")
-    let .claim .acquired ← deliver service (claimRequest route h next 33)
+    let .refused ← deliver service bytes | throw (IO.userError "delayed claim acquired")
+    let .acquired ← deliver service (claimRequest route h next 33)
       | throw (IO.userError "activated Pod could not claim")
-    let .claim .alreadyClaimed ← deliver service (claimRequest route h next 34)
+    let .alreadyClaimed ← deliver service (claimRequest route h next 34)
       | throw (IO.userError "activated Pod acquired twice")
   else
     require (phase == "queue" || phase == "closed") "unexpected standby phase"
-    let .claim .refused ← deliver service (claimRequest route h next 35)
+    let .refused ← deliver service (claimRequest route h next 35)
       | throw (IO.userError "future Pod consumed permission before activation")
 
 def main (args : List String) : IO Unit := do

@@ -203,14 +203,9 @@ public theorem nix_observe {registry : Registry} {observation : IO String}
 
 private theorem unchanged {binding : Binding} {roots : Array Store.PublicationEvidence.Artifact}
     (ok : binding.roots s = .ok roots t) : s = t := by
-  unfold Binding.roots at ok; rw [Array.mapM_eq_foldlM, ← Array.foldlM_toList] at ok
-  generalize binding.rootPaths.toList = paths at ok; generalize (#[] : Array Store.PublicationEvidence.Artifact) = init at ok
-  induction paths generalizing init with
-  | nil => exact (EIO.pure_ok ok).2
-  | cons _ _ ih =>
-    rw [List.foldlM_cons] at ok; obtain ⟨_, w, step, more⟩ := EIO.bind_ok ok
-    have : s = w := by apply Triple.of_ok step; set_option experimental.vcgen true in vcgen; subst_vars; rfl
-    subst this; exact ih _ more
+  apply Triple.of_ok ok
+  unfold Binding.roots
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> rfl
 
 private theorem single {registry : Registry} {binding : Binding} {root : Store.PublicationEvidence.Artifact}
     {a : World} (roots : binding.roots a = .ok #[root] s) (ok : rootsRegistered registry binding s = .ok true t) :

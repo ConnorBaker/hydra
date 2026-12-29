@@ -24,6 +24,8 @@ public structure Request (storeDir : System.FilePath) (job : Iets.Job) (name : S
   reportedPath : Option String
   /-- The basename designates the derivation in the positive report. -/
   pathMatches : (storeDir / basename).toString = job.drvPath
+  /-- Joining an absolute name can ignore the directory. Record the actual file name. -/
+  canonical : (System.FilePath.mk job.drvPath).fileName = some basename
   /-- The job reported this selected output and optional path. -/
   reported : (name, reportedPath) ∈ job.outputs
   /-- No second declaration can be hidden behind the selected one. -/
@@ -49,31 +51,32 @@ public theorem Request.agrees_iff {storeDir : System.FilePath} {job : Iets.Job}
 a store query or constructing a Nix installable. A prepared lookup must
 return the exact original declarations, preserving repetitions. -/
 public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String)
-    (reported : { get // get = Outputs.named job.outputs } := ⟨_, rfl⟩) :
+    (reported : Thunk { paths // paths = Outputs.named job.outputs name } := Thunk.mk fun _ => ⟨_, rfl⟩) :
     Except String (Request storeDir job name) := do
-  let some basename := (System.FilePath.mk job.drvPath).fileName
-    | throw s!"expected a derivation path, received {job.drvPath}"
-  unless storeDir.isAbsolute && basename.endsWith ".drv" &&
-      !job.drvPath.contains '^' && !job.drvPath.contains '#' do
-    throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"
-  if samePath : (storeDir / basename).toString = job.drvPath then
-    unless !name.isEmpty && !name.contains ',' && !name.contains '^' && !name.contains '#' &&
-        name != "*" do
-      throw s!"expected one named output, received {name}"
-    match found : reported.val name with
-    | [] => throw s!"output {name} was absent from the admitted job for {job.drvPath}"
-    | [path] =>
-      if let some path := path then
-        let some outputBase := (System.FilePath.mk path).fileName
-          | throw s!"expected a reported output path in {storeDir}, received {path}"
-        unless outputBase != "." && outputBase != ".." &&
-            (storeDir / outputBase).toString == path do
-          throw s!"expected a reported output path in {storeDir}, received {path}"
-      have unique := (congrFun reported.property name).symm.trans found
-      return ⟨basename, path, samePath, namedEntry_mem unique, unique⟩
-    | _ => throw s!"duplicate output {name} in the admitted job for {job.drvPath}"
-  else
-    throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"
+  match h : (System.FilePath.mk job.drvPath).fileName with
+  | none => throw s!"expected a derivation path, received {job.drvPath}"
+  | some basename =>
+    unless storeDir.isAbsolute && basename.endsWith ".drv" &&
+        !job.drvPath.contains '^' && !job.drvPath.contains '#' do
+      throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"
+    if samePath : (storeDir / basename).toString = job.drvPath then
+      unless !name.isEmpty && !name.contains ',' && !name.contains '^' && !name.contains '#' &&
+          name != "*" do
+        throw s!"expected one named output, received {name}"
+      match reported.get with
+      | ⟨[], _⟩ => throw s!"output {name} was absent from the admitted job for {job.drvPath}"
+      | ⟨[path], found⟩ =>
+        if let some path := path then
+          let some outputBase := (System.FilePath.mk path).fileName
+            | throw s!"expected a reported output path in {storeDir}, received {path}"
+          unless outputBase != "." && outputBase != ".." &&
+              (storeDir / outputBase).toString == path do
+            throw s!"expected a reported output path in {storeDir}, received {path}"
+        have unique := found.symm
+        return ⟨basename, path, samePath, h, namedEntry_mem unique, unique⟩
+      | _ => throw s!"duplicate output {name} in the admitted job for {job.drvPath}"
+    else
+      throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"
 
 /-- Known evaluator and document paths must identify the same object address. -/
 public def agrees (storeDir : System.FilePath) (reported : Option String) (declared : Output) : Prop :=
@@ -107,25 +110,63 @@ public structure Observation {storeDir : System.FilePath} {job : Iets.Job} {name
   /-- This entry has only one declaration of the selected output. -/
   uniqueOutput : Outputs.named derivation.outputs name = [declaration]
 
+/-- Only this path's entry is shared. No condition on the other entries or
+on unrequested output names is needed. -/
+public structure Prepared (document : Document) (path : String) where
+  entries : List Derivation
+  exact : entries = Outputs.named document.derivations ((System.FilePath.mk path).fileName.getD "")
+  outputs : Thunk (Outputs.Table ((entries.head?.map Derivation.outputs).getD #[]))
+
+public def prepare (document : Document) (path : String) (queries : Option Nat) : Prepared document path :=
+  let entries := Outputs.named document.derivations ((System.FilePath.mk path).fileName.getD "")
+  ⟨entries, rfl, Thunk.mk fun _ => Outputs.prepare ((entries.head?.map Derivation.outputs).getD #[]) queries⟩
+
+/-- Link the first-match store view and cache-presence test to the same
+ordered rows used for uniqueness. -/
+public theorem Prepared.first {document path} (prepared : Prepared document path)
+    {name : String} (basename : (System.FilePath.mk path).fileName = some name) :
+    prepared.entries.head? = document.find? name := by
+  simp only [prepared.exact, basename, Option.getD_some, Outputs.named, Array.toList_filter,
+    List.head?_map, List.head?_filter, Array.find?_toList, Document.find?]
+
 /-- Check the graph returned by a trusted origin or realizing-store query. -/
 public def observe {storeDir : System.FilePath} {job : Iets.Job} {name : String}
-    (selected : Request storeDir job name) (document : Document) :
+    (selected : Request storeDir job name) (document : Document)
+    (prepared : Prepared document job.drvPath := prepare document job.drvPath (some 1)) :
     Except String (Observation selected document) := do
-  match entry : Outputs.named document.derivations selected.basename with
-  | [] => throw s!"{job.drvPath} was absent from the selected store's derivation document"
-  | [derivation] =>
-    have documents : document.find? selected.basename = some derivation := by
-      have h := congrArg List.head? entry
-      simpa [Outputs.named, Document.find?, List.head?_filter] using h
-    match declares : Outputs.named derivation.outputs name with
-    | [] => throw s!"output {name} was absent from the derivation document for {job.drvPath}"
-    | [declaration] =>
+  match prepared with
+  | ⟨[], _, _⟩ => throw s!"{job.drvPath} was absent from the selected store's derivation document"
+  | ⟨[derivation], found, table⟩ =>
+    have entry : Outputs.named document.derivations selected.basename = [derivation] := by
+      simpa only [selected.canonical, Option.getD_some] using found.symm
+    have documents := (Prepared.first ⟨[derivation], found, table⟩ selected.canonical).symm
+    let outputs : Outputs.Table derivation.outputs := table.get
+    match outputs.named name with
+    | ⟨[], _⟩ => throw s!"output {name} was absent from the derivation document for {job.drvPath}"
+    | ⟨[declaration], declared⟩ =>
       if pathsAgree : agrees storeDir selected.reportedPath declaration then
-        return ⟨derivation, declaration, documents, namedEntry_mem declares, pathsAgree, entry, declares⟩
+        return ⟨derivation, declaration, documents, namedEntry_mem declared.symm, pathsAgree, entry, declared.symm⟩
       else
         throw s!"output {name} in the admitted job disagrees with the derivation document"
     | _ => throw s!"duplicate output {name} in the derivation document for {job.drvPath}"
   | _ => throw s!"duplicate derivation entry for {job.drvPath}"
+
+/-- Preparing once instead of scanning for each request changes neither
+an accepted observation nor any missing, duplicate or disagreement error. -/
+public theorem observe_eq {dir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : Request dir job name) (document : DerivationJson.Document)
+    (p q : Prepared document job.drvPath) :
+    observe selected document p = observe selected document q := by
+  rcases p with ⟨xs, hp, t⟩
+  rcases q with ⟨ys, hq, u⟩
+  cases hp.trans hq.symm
+  rcases xs with _ | ⟨d, _ | ⟨_, _⟩⟩
+  · rfl
+  · have same : t.get.named name = u.get.named name :=
+      Subtype.ext ((t.get.named name).property.trans (u.get.named name).property.symm)
+    simp only [observe]
+    erw [same]; rfl
+  · rfl
 
 /-- When both observations supply literal paths, the selected evaluator path
 is exactly the path denoted by the declared basename in this store. -/

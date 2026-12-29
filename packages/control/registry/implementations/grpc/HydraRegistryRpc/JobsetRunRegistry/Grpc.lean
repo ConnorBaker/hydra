@@ -205,9 +205,7 @@ private def encodeEntry (entry : Entry) : ByteArray :=
   WireEntry.encode ⟨trigger, run.request, run.binding, run.attempt.invocation, run.attempt.number⟩
 
 private def decodeEntry (bytes : ByteArray) : Except String Entry := do
-  discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes
-    #[.bytes, .bytes, .bytes, .uint64, .uint64] (fun _ => false) (label := "trigger receipt")
-  let e ← WireEntry.decode bytes
+  let e ← WireEntry.iso.decodeDense bytes "trigger receipt"
   if e.invocation == 0 then throw "trigger receipt has no allocated invocation"
   return ⟨e.trigger, ⟨e.request, e.binding, ⟨e.invocation, e.number⟩⟩⟩
 

@@ -5,6 +5,7 @@ public import HydraQueue.ReportMaterialization
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 public import HydraQueue.NamedPlacement.Codec
 import HydraFoundation.Hex
+import HydraFoundation.Distinct
 
 public section
 
@@ -21,7 +22,7 @@ structure Selection where
   name : List String
   /-- Selected output name. -/
   output : String
-  deriving FromJson, BEq
+  deriving FromJson, BEq, ReflBEq, LawfulBEq, Hashable
 
 /-- Read the original materialization selection intent. Preserve omission
 separately from an explicitly empty selection. -/
@@ -40,7 +41,8 @@ def verifySelections (binding : ByteArray) (rules : Array Rule) : Except String 
     if fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" then
       throw "scheduled evaluator enrollment omitted its selections"
     return
-  unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
+  unless requested.size == rules.size && requested.withMembership rules.size (fun hit =>
+      rules.all (fun rule => hit ⟨rule.name, rule.output⟩)) do
     throw "report policy does not match the retained evaluation selections"
 
 /-- Validate the exact placements and output of a retained rule. -/

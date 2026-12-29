@@ -94,27 +94,6 @@ public theorem recovered_issue {Decision Read : Type}
 
 variable {Output : Type} {worker : Worker UInt64 UInt64 String Output} {outcome : Outcome} {r : Authorized.ResolveResult}
 
-/-- With a dispatch issued in this history, the first guard receipt
-identifies the complete operation and descriptor, even though the guard
-takes only the generation, claimant and assignment. -/
-private theorem committed_iff {h : Hydra.Agent.Control.DispatchHandle}
-    (issued : s.pendingDispatch h.key = some h.dispatch) (steps : ReflTransGen State.Step s t) (report : worker.Report h outcome r t) :
-    r = .committed ↔ t.pendingDispatch h.key = some h.dispatch := by
-  constructor
-  · rintro rfl; obtain ⟨dispatch, found, same⟩ := report.pending_dispatch
-    have equal : dispatch.assignment = h.dispatch.assignment := congrArg (·.2.2) same
-    have latest := GrantRecovery.State.same_latest steps (k := h.key) (by
-      simp [Authorized.State.assignmentCount, State.pending_dispatch_authority _ _ issued,
-        State.pending_dispatch_authority _ _ found, Authorized.Entry.assignment, equal])
-    obtain ⟨_, op, expected, stored⟩ := State.pending_iff_record.mp issued
-    exact State.pending_iff_record.mpr ⟨equal ▸ t.pending_dispatch_authority _ found, latest.trans op, expected,
-      State.records_survive_steps steps stored⟩
-  · intro found; have pending := t.pending_dispatch_authority _ found
-    rcases Worker.Report.after_dispatch issued steps report with ⟨_, _, newer, older⟩ | ⟨committed, _⟩ | ⟨_, terminal, _⟩
-    · simp [pending, Authorized.Entry.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
-    · exact committed
-    · rw [pending] at terminal; contradiction
-
 /-- A report on a recovered grant can commit exactly while this same
 dispatch is pending at the guard. Staleness instead means that assignment
 has advanced, even if the new assignment has already resolved. The grant
@@ -131,6 +110,7 @@ public theorem recovered_report {Decision Read : Type}
     (r = .committed ↔ t.pendingDispatch g.handle.key = some g.handle.dispatch) ∧
     (r = .stale ↔ ∃ a, (t.authority g.handle.key).assignment = some a ∧ g.handle.dispatch.assignment < a) := by
   obtain ⟨⟨_, _, _, issued, rest⟩, replay⟩ := recovered_issue recovered reflects reachable
-  exact ⟨replay t later, committed_iff issued (rest.trans later) report, Worker.Report.stale_iff_replaced issued (rest.trans later) report⟩
+  exact ⟨replay t later, report.committed_iff issued (rest.trans later),
+    report.stale_iff_replaced issued (rest.trans later)⟩
 
 end Hydra.Controller.WorkerDispatch

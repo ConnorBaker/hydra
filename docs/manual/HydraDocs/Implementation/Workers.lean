@@ -1,5 +1,6 @@
 import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraWorkerRpcLaws.Grpc.Routes
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Core
@@ -112,6 +113,14 @@ Static joint commitments succeed iff claimant, expected selection, and command v
 
 :::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-port, worker-control-session, nix-exact-publication-selection") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.Grpc.registerControl, Hydra.Controller.WorkerDispatch.Client.advance")
 Checks pinned lineage, active scope, claimant, and launch descriptor/scope before maintaining a per-worker cache over Bind/Observe/Start/Complete/Revoke/ConfirmQuiescence/Settle and pairing controller sends with canonical gRPC echoes.
+:::
+
+:::theorem "worker-authority-replies" (parent := "worker-control-implementation") (uses := "grpc-worker-control, named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.decodeReplyFor_encodeReply, Hydra.Agent.NamedAuthority.Managed.decodeReplyFor_exact, Hydra.Agent.NamedAuthority.Grpc.Paired.resolve")
+Direct replies that fit the 32,784-byte limit round-trip against the submitted bytes and command. An accepted managed reply passes the command’s value checks and is the canonical encoding with that echo. A different cursor, claimant or grant can matter even for a well-typed result. Given a paired successful resolution call and callback, both roles observe the delivered receipt. These checks do not establish pairing or exclude replay of an entire invocation.
+:::
+
+:::theorem "managed-placement-observation" (parent := "worker-control-implementation") (uses := "postgres-named-capacity-ledger, current-grant-record") (lean := "Hydra.Completion.ResourceReservedPostgres.Decision.parse_shared, Hydra.Completion.ResourceReservedPostgres.Decision.original_hold, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Observation.unique")
+With the original fleet, successful grouped observation checks the registration and classifies one reply for all comparisons. The winner, if any, belongs to exactly one registered operation. For a granted comparison its reported hold bit is decoded from that comparison’s original grant field, even if a different operation won. Given a checked generation header, the same key and the same four projected fields, decoding a comparison has the point decoder’s result. This does not prove that PostgreSQL supplied one faithful snapshot. The earlier registration lookup and any later receipt read are separate observations.
 :::
 
 :::theorem "worker-cache-binding" (parent := "worker-control-implementation") (uses := "grpc-worker-control, named-authority-exchange") (lean := "Hydra.Agent.ExecutionAuthority.Worker.bind_attachment")

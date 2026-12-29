@@ -20,34 +20,50 @@ public def Work.request (work : Work) : Capabilities.Request String String :=
 public def Work.installable (work : Work) : String :=
   work.derivation ++ "^" ++ String.intercalate "," work.names
 
-/-- Validate all names in the same queried document before starting the child. -/
-public def Work.mode (work : Work) (doc : DerivationJson.Document) : Except String BuildMode := do
-  let mut mode := BuildMode.standard
-  let job := work.job
-  let outputs := job.outputs.lookupGroup Prod.fst job.outputs.size
-  for name in work.names do
-    let request ← DerivationEvidence.request "/nix/store" job name outputs.named
-    let observed ← DerivationEvidence.observe request doc
-    if BuildMode.ofDeclaration observed.declaration = .floating then mode := .floating
-  return mode
-
 /-- With distinct terminal names and one matching declaration each, equal
 sizes witness a permutation; no sorting or repeated multiset erasure. -/
-public def matchesOutputs (outputs : Array (String × Option String)) (actual : Array (String × String)) : Bool :=
-  let reported := outputs.lookupGroup Prod.fst actual.size
+public def matchesOutputs (outputs : Array (String × Option String)) (actual : Array (String × String))
+    (reported : Outputs.Table outputs := Outputs.prepare outputs actual.size) : Bool :=
   actual.size == outputs.size && actual.allDistinctBy Prod.fst &&
-    actual.all (fun (name, path) => Outputs.agrees outputs name path reported.named)
+    actual.all (fun (name, path) => Outputs.agrees outputs name path (reported.named name))
 
-/-- Require one complete terminal report. No extra selected output may enter
-through a sibling declaration or through the captured reference closure. -/
+/-- The checked command mode and the remaining check of its stdout against
+that very job and document. Retain neither table in the terminal record. -/
+public structure Ready where
+  private mk ::
+  mode : BuildMode
+  finish : Nix.Client → String → Except String Realization.ChainObservation
+
+/-- Validate each name against the same queried document before starting
+the child. Keep request and observation interleaved: the first error wins. -/
+public def Work.prepare (work : Work) (doc : DerivationJson.Document) : Except String Ready := do
+  let mut mode := BuildMode.standard
+  let job := work.job
+  let reported := Outputs.prepare job.outputs job.outputs.size
+  let prepared := Thunk.mk fun _ => DerivationEvidence.prepare doc job.drvPath job.outputs.size
+  for name in work.names do
+    let request ← DerivationEvidence.request "/nix/store" job name (reported.named name)
+    let observed ← DerivationEvidence.observe request doc prepared.get
+    if BuildMode.ofDeclaration observed.declaration = .floating then mode := .floating
+  return ⟨mode, fun client report => do
+    let bundle ← Realization.observeBuild client "/nix/store" doc job.drvPath report (some prepared.get)
+    unless client.store == "local" && matchesOutputs job.outputs bundle.outputs reported do
+      throw "joint report differs from admitted names or paths"
+    Realization.observeGeneratedChain bundle []⟩
+
+/-- Reconstruct the same command and terminal checks for historical replay. -/
 public def Work.interpret (work : Work) (client : Nix.Client) (derivation report : String) :
     Except String Realization.ChainObservation := do
   let doc ← (DerivationJson.parse derivation).mapError reprStr
-  discard <| work.mode doc
-  let bundle ← Realization.observeBuild client "/nix/store" doc work.derivation report
-  unless client.store == "local" && matchesOutputs work.job.outputs bundle.outputs do
-    throw "joint report differs from admitted names or paths"
-  Realization.observeGeneratedChain bundle []
+  (← work.prepare doc).finish client report
+
+/-- At launch the read already attests to the exact parse. Applying its
+continuation is replay, including the exact first error, without reparsing. -/
+public theorem Work.interpret_eq_finish {work : Work} {doc : DerivationJson.Document} {ready : Ready}
+    {derivation : String} (parsed : DerivationJson.parse derivation = .ok doc)
+    (checked : work.prepare doc = .ok ready) (client : Nix.Client) (report : String) :
+    work.interpret client derivation report = ready.finish client report := by
+  simp only [interpret, parsed, Except.mapError, Bind.bind, Except.bind, checked]
 
 public def Row.artifact (row : Row) : PublicationEvidence.Artifact :=
   ⟨row.path, row.narHash, row.narSize⟩

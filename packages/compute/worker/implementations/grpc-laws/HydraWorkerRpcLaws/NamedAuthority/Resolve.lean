@@ -31,55 +31,57 @@ import all HydraWorker.NamedAuthority
 
 /-! Direct, managed, and managed-admission named-authority codec laws and Resolve projection. -/
 
-namespace Hydra.Agent.NamedAuthority.Grpc
-private theorem decodeReplyFor_exact {command : Command} {request bytes : ByteArray} {reply : Reply}
-    (h : decodeReplyFor command request bytes = .ok reply) :
-    command.accepts reply = true ∧ bytes = encodeReply request reply := by
-  unfold decodeReplyFor at h; repeat' (split at h <;> try contradiction)
-  cases h; exact ‹_ ∧ _›
+namespace Hydra.Agent.NamedAuthority.Managed
 
-/-- Every accepted reply has the exact encoding for this physical request. -/
-private theorem decodeReply_exact {request bytes : ByteArray} {reply : Reply}
+/-- Managed acceptance checks the *values* against the submitted query or
+inventory cursor and requires this invocation's canonical bytes. -/
+public theorem decodeReplyFor_exact
+    {c : Command} {q b : ByteArray} {a : Response c} {r : Route}
+    (ok : decodeReplyFor r c q b = .ok a) : c.accepts r a = true ∧ b = encodeReply q c a := by
+  simp only [decodeReplyFor, pure, Except.pure, throw] at ok
+  repeat' (split at ok <;> try contradiction)
+  cases ok; assumption
+
+end Hydra.Agent.NamedAuthority.Managed
+
+namespace Hydra.Agent.NamedAuthority.Grpc
+/-- Every accepted reply has the exact encoding for this physical request
+and the operation selected by the client. -/
+private theorem decodeReplyFor_exact {command : Command} {request bytes : ByteArray} {reply : Response command}
+    (h : decodeReplyFor command request bytes = .ok reply) : bytes = encodeReply request command reply := by
+  simp only [decodeReplyFor, pure, Except.pure, throw] at h
+  repeat' (split at h <;> try contradiction)
+  cases h; assumption
+
+private theorem decodeReply_exact {request bytes : ByteArray} {reply : Σ c, Response c}
     (h : decodeReply request bytes = .ok reply) :
-    ∃ route command, decodeRequest request = .ok (route, command) ∧
-      command.accepts reply = true ∧ bytes = encodeReply request reply := by
-  unfold decodeReply at h
-  cases hd : decodeRequest request with
-  | error _ => rw [hd] at h; cases h
-  | ok pair =>
-    rw [hd] at h
-    exact ⟨pair.1, pair.2, rfl, decodeReplyFor_exact h⟩
-end Hydra.Agent.NamedAuthority.Grpc
+    ∃ route, decodeRequest request = .ok (route, reply.1) ∧ bytes = encodeReply request reply.1 reply.2 := by
+  unfold decodeReply at h; split at h <;> try contradiction
+  rename_i route command decoded
+  unfold Except.map at h; split at h <;> try contradiction
+  cases h; exact ⟨route, decoded, decodeReplyFor_exact ‹_›⟩
 
-namespace Hydra.Agent.NamedAuthority.Grpc
 open Hydra.Completion Hydra.Protocol.NamedAuthority
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 private def resolveTag : Authorized.ResolveResult → UInt8
   | .committed => 15 | .alreadyCommitted => 16 | .conflict => 17 | .unknown => 18 | .stale => 19
 
-private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
-    (encodeReply q (.resolve r)).data.back? = some (resolveTag r) := by
-  have tag : (results.findIdx (· == Reply.resolve r) + 1).toUInt32 = (resolveTag r).toUInt32 := by cases r <;> decide +kernel
-  have small : (resolveTag r).toUInt32.toUInt64 < 128 := by cases r <;> decide
-  have nz : ((resolveTag r).toUInt32 == 0) = false := by cases r <;> decide
-  have same : (resolveTag r).toUInt32.toUInt64.toUInt8 = resolveTag r := by cases r <;> rfl
-  simp only [encodeReply, tag, hydra_authority_v1.AuthorityReply.encode,
-    hydra_authority_v1.AuthorityReply.iso, hydra_authority_v1.AuthorityReply.schema,
-    Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
-    Hydra.Transport.Proto.ProtoSchema.encodeSchema,
-    Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
-    Hydra.Transport.Proto.ProtoSchema.encodeField,
-    Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-    Hydra.Transport.Proto.Strict.FieldKind.isDefault,
-    Hydra.Transport.Proto.Strict.FieldKind.encodeOne,
-    Bool.false_or, nz, Bool.not_false, ↓reduceIte]
-  rw [Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ small, same]
+private theorem last_tag (q : ByteArray) (h : DispatchHandle) (d : Outcome) (r : Authorized.ResolveResult) :
+    (encodeReply q (.resolve h d) r).data.back? = some (resolveTag r) := by
+  have tag : encodeReply q (.resolve h d) r =
+      hydra_authority_v1.AuthorityReply.encode ⟨q, (resolveTag r).toUInt32⟩ := by
+    simp only [encodeReply, results]
+    congr 2
+    change (15 + #[.committed, .alreadyCommitted, .conflict, .unknown, .stale].findIdx (· = r)).toUInt32 = _
+    cases r <;> decide +kernel
+  rw [tag]
+  cases r <;> apply Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ <;> dsimp only <;> decide
 
 /-- Last-byte discrimination is enough even for conflict, stale and unknown.
 The authority may have emitted any of the five resolution receipts. -/
-private theorem resolve_injective {q : ByteArray} {a b : Authorized.ResolveResult}
-    (same : encodeReply q (.resolve a) = encodeReply q (.resolve b)) : a = b := by
+private theorem resolve_injective {q : ByteArray} {h : DispatchHandle} {d : Outcome} {a b : Authorized.ResolveResult}
+    (same : encodeReply q (.resolve h d) a = encodeReply q (.resolve h d) b) : a = b := by
   have tags := congrArg (fun bytes : ByteArray => bytes.data.back?) same
   rw [last_tag, last_tag] at tags; cases a <;> cases b <;> first | rfl | contradiction
 
@@ -118,20 +120,18 @@ public def Received (endpoint : Transport.Grpc.Endpoint) (route : Route) (cmd : 
 
 /-- The configured client checks the precise command before sending it,
 then decodes the body against the request made with this challenge. -/
-private theorem client_received {cmd : Command} {reply : Reply}
+private theorem client_received {cmd : Command} {reply : Response cmd}
     (ok : client endpoint route cmd s = .ok reply t) :
-    ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
+    ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok ⟨cmd, reply⟩ := by
   unfold client at ok
   obtain ⟨token, d, bytes, u, v, w, hrand, htok, hsz, hval, hdl, hcall, hdec', hw⟩ :=
     Transport.Grpc.ChallengeEchoSpec.call_ok _ ok
   subst hw
   have hdec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok hval hsz
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
-  have hrep : decodeReply (encodeRequest token route cmd) bytes = .ok reply := by
-    unfold decodeReply; rw [hdec]; exact hdec'
   exact ⟨encodeRequest token route cmd, bytes,
     ⟨token, u, d, v, hrand, rfl, hdec, by rw [EIO.lift_BaseIO_eq, hdl], hcall⟩,
-    hrep⟩
+    by unfold decodeReply; rw [hdec]; exact congrArg (Except.map (Sigma.mk (β := Response) cmd)) hdec'⟩
 
 /-- A transport binds the body to this invocation of the installed handler.
 It need not know the semantic resolution result. -/
@@ -140,16 +140,14 @@ public def Paired (endpoint : Transport.Grpc.Endpoint) (route : Route) (cmd : Co
   ∀ q bytes, Received endpoint route cmd s t q bytes →
     ∃ status, invoke callback q x = .ok (bytes, status) y ∧ status.code = .ok
 
-section
-set_option experimental.vcgen true
-
 /-- Invert the installed callback and discriminate the actual tag in the
 returned bytes. Both session roles observe the same resolution receipt. -/
 public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decision) s t callback x y)
-    (returned : client endpoint route (.resolve h decision) s = .ok (.resolve result) t) :
-    Delivered callback x y (route, .resolve h decision) (.resolve result) := by
+    (returned : client endpoint route (.resolve h decision) s = .ok result t) :
+    Delivered callback x y (route, .resolve h decision) result := by
   obtain ⟨request, body, seen, accepted⟩ := client_received returned; obtain ⟨status, called, ok⟩ := paired request body seen
-  obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen; obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
+  obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen
+  obtain ⟨_, _, canonical⟩ := decodeReply_exact accepted
   rw [invoke_eq_oneRequest] at called
   obtain ⟨_, ⟨reqBytes, r, cmd⟩, resp, hmsg, hdec, hact, hbytes, _⟩ :=
     Transport.Grpc.UnaryHandlerSpec.handler_ok (spec := handlerSpec callback) called ok
@@ -163,15 +161,10 @@ public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decisi
   | error _ => cases (EIO.pure_ok rest).1
   | ok reply =>
     have hcall := EIO.toBaseIO_eq_ok.mp hraw'
-    dsimp only at rest
-    split at rest
-    · obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
-      subst hbytes
-      cases reply <;> try contradiction
-      cases resolve_injective canonical; subst_vars; exact exchange_iff.mpr ⟨hcall, rfl⟩
-    · cases (EIO.pure_ok rest).1
-
-end
+    obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
+    subst hbytes
+    cases resolve_injective canonical
+    exact exchange_iff.mpr hcall
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output}
     {classify : Except IO.Error Output → IO (Option Outcome)}
@@ -186,16 +179,16 @@ even if the authority answered stale or conflict. -/
 public theorem proposal
     (uses : worker.UsesExecutionAt h (route.execution (client endpoint) h))
     (completed : worker.complete h classify s = .ok (.proposed decision (.ok result)) t)
-    (paired : ∀ u, client endpoint route (.resolve h decision) u = .ok (.resolve result) t →
+    (paired : ∀ u, client endpoint route (.resolve h decision) u = .ok result t →
       Paired endpoint route (.resolve h decision) u t Authority x y) :
-    Delivered Authority x y (route, .resolve h decision) (.resolve result) ∧
-    (∃ u, Delivered (client endpoint) u t (route, .resolve h decision) (.resolve result)) ∧
+    Delivered Authority x y (route, .resolve h decision) result ∧
+    (∃ u, Delivered (client endpoint) u t (route, .resolve h decision) result) ∧
     direct.scope = route.scope ∧ h.dispatch.claimant = route.claimant ∧
     ∃ u v p, observe x = .ok (route.history, some route.scope) u ∧
       direct.journal.read h u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision v = .ok result y := by
   obtain ⟨u, guard⟩ := complete_resolve uses completed; have delivered := (paired u guard).resolve guard
-  exact ⟨delivered, ⟨u, exchange_iff.mpr ⟨guard, rfl⟩⟩, (served_resolve delivered).2⟩
+  exact ⟨delivered, ⟨u, exchange_iff.mpr guard⟩, (served_resolve delivered).2⟩
 
 local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
 
@@ -206,7 +199,7 @@ public theorem retained {before after cut : GrantRecovery.State UInt64 UInt64 St
     {issued : GrantProposal.Call UInt64 UInt64 String}
     (uses : worker.UsesExecutionAt h (route.execution (client endpoint) h))
     (completed : worker.complete h classify s = .ok (.proposed decision (.ok .committed)) t)
-    (paired : ∀ u, client endpoint route (.resolve h decision) u = .ok (.resolve .committed) t →
+    (paired : ∀ u, client endpoint route (.resolve h decision) u = .ok .committed t →
       Paired endpoint route (.resolve h decision) u t Authority x y)
     (effect : ∀ u v p, observe x = .ok (route.history, some route.scope) u →
       direct.journal.read h u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
@@ -222,6 +215,6 @@ public theorem retained {before after cut : GrantRecovery.State UInt64 UInt64 St
     ∀ other, cut.resolve h.key h.dispatch.claimant h.dispatch.assignment other =
       (if other = decision then .alreadyCommitted else .conflict, cut) := by
   have delivered := (proposal uses completed paired).1
-  exact ExecutionAuthority.CompletionExchange.hidden_commit (exchange_iff.mp delivered).1 effect reachable record identity later
+  exact ExecutionAuthority.CompletionExchange.hidden_commit (exchange_iff.mp delivered) effect reachable record identity later
 
 end Hydra.Agent.NamedAuthority.Grpc

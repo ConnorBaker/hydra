@@ -239,6 +239,10 @@ An exact replay or lookup returns the recorded grant receipt without mutation. R
 Fresh grants refine guarded assignment. At the observed state, an exact discovery lists precisely the generations in the configured scope with a pending dispatch.
 :::
 
+:::theorem "current-grant-record" (parent := "requests-and-reports") (uses := "grant-dispatch-eligibility") (lean := "Hydra.Completion.GrantRecovery.State.currentRecord_eq_some, Hydra.Completion.GrantRecovery.State.pending_iff_record")
+The current record joins the latest operation pointer to its original terms and receipt at the same generation. A rejected grant does not advance the pointer. Dispatch additionally requires pending authority and a grant at that assignment for the same claimant and descriptor. Neither a matching claimant alone nor a terminal success establishes pending work.
+:::
+
 :::theorem "grant-operation-retention" (parent := "requests-and-reports") (uses := "grant-dispatch-eligibility") (lean := "Hydra.Completion.GrantRecovery.State.same_latest, Hydra.Completion.GrantRecovery.State.terminal_and_latest, Hydra.Completion.GrantRecovery.State.assigned_iff, Hydra.Completion.GrantRecovery.State.records_survive_steps")
 An unchanged assignment count preserves the latest operation for that generation. In histories reachable from the empty state, the latest operation for an assignment has a recorded grant receipt. Once terminal, the decision, operation and receipt remain fixed through every further legal step.
 :::

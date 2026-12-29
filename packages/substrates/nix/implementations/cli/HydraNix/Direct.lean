@@ -3,7 +3,7 @@ module
 public import HydraNix.NixActivities
 public import HydraNixApi.DerivationEvidence
 public import HydraNix.Realization
-import Std.Data.HashMap
+import Std.Data.DHashMap.Basic
 
 /-! A realization agent for one named output of an admitted job. The external
 Nix store validates and builds the derivation. The returned bundle records
@@ -61,9 +61,11 @@ private def parseReply (json : String) : Except String Reply :=
 
 private def Reply.check (reply : Reply) (client : Nix.Client)
     {storeDir : System.FilePath} {job : Iets.Job} {output : String}
-    (selected : DerivationEvidence.Request storeDir job output) :
+    (selected : DerivationEvidence.Request storeDir job output)
+    (prepared : DerivationEvidence.Prepared reply.document job.drvPath :=
+      DerivationEvidence.prepare reply.document job.drvPath (some 1)) :
     Except String (ObservedDerivation client selected) := do
-  let observed ← DerivationEvidence.observe selected reply.document
+  let observed ← DerivationEvidence.observe selected reply.document prepared
   return ⟨reply.json, reply.document, reply.parsed, observed⟩
 
 private def interpretDerivation (client : Nix.Client)
@@ -91,6 +93,11 @@ public def observeDerivation (nix : System.FilePath) (client : Nix.Client)
 
 private abbrev SourceKey := String × String × String × String
 
+-- An exact path hit can serve a different job or output. Recheck its own
+-- declaration and any reported literal, not the previous selection's result.
+private abbrev Cached (key : SourceKey) :=
+  Σ reply : Reply, DerivationEvidence.Prepared reply.document key.2.2.2
+
 -- Internal retention limits, never rejection criteria. Count the original
 -- JSON bytes, not the size of the decoded graph or temporary allocations.
 private def maxDocuments := 256
@@ -101,17 +108,20 @@ executable. Keep only decoded replies containing the requested derivation.
 A selection error applies only to that output. Discard this reader before
 replanning and never use it for authorization or execution. -/
 public def readDerivationBatch (nix : System.FilePath) : IO DerivationReader := do
-  let retained ← IO.mkRef ((∅ : Std.HashMap SourceKey Reply), 0)
+  let retained ← IO.mkRef ((∅ : Std.DHashMap SourceKey Cached), 0)
   return fun client {dir} {job} {_} selected => do
     let key := (client.executable.toString, client.store, dir.toString, job.drvPath)
     let (docs, used) ← retained.get
-    if let some reply := docs[key]? then return ← IO.ofExcept (reply.check client selected)
+    if let some ⟨reply, prepared⟩ := docs.get? key then
+      return ← IO.ofExcept (reply.check client selected prepared)
     let reply ← fetch nix client job.drvPath
     let size := used + reply.json.utf8ByteSize
-    if docs.size < maxDocuments && size ≤ maxJsonBytes &&
-        (reply.document.find? selected.basename).isSome then
-      retained.modify fun state => (state.1.insert key reply, size)
-    IO.ofExcept (reply.check client selected)
+    if docs.size ≥ maxDocuments || size > maxJsonBytes then
+      return ← IO.ofExcept (reply.check client selected)
+    let prepared := DerivationEvidence.prepare reply.document job.drvPath none
+    unless prepared.entries.isEmpty do
+      retained.modify fun state => (state.1.insert key ⟨reply, prepared⟩, size)
+    IO.ofExcept (reply.check client selected prepared)
 
 /-- Observe the system recorded for the selected derivation in its origin store.
 The evaluator's report and the derivation document must both declare the selected output. -/

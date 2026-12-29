@@ -136,9 +136,10 @@ public def checkAdditionalOutputs (dir : System.FilePath) (child first : String)
     (additional : List String) (document : Document) : Except String Unit := do
   unless (first :: additional).allDistinct do
     throw "duplicate generated output selection"
+  let prepared := Thunk.mk fun _ => DerivationEvidence.prepare document child additional.length
   for name in additional do
     let selected ← DerivationEvidence.request dir ⟨child, #[(name, none)]⟩ name
-    discard <| DerivationEvidence.observe selected document
+    discard <| DerivationEvidence.observe selected document prepared.get
 
 /-- Realize a producer, query its selected output as a derivation on the
 target and build the named child outputs in one nested invocation.

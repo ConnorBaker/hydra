@@ -80,9 +80,9 @@ def main (args : List String) : IO Unit := do
     sender := .sqlite sender, subscribers := #[⟨subscriber, .sqlite inbox⟩] }
   let gateway : Hydra.Web.Jobsets.Config :=
     {tools := ⟨"/iets", "/nix", "/nix-store", "daemon", "/nix/store"⟩, jobsets := #[]}
-  let remote : RemoteConfig := {
-    registry := .postgres (some psql) (.target target)
-    mode := .ordinary (.single none) (.ordinary (some cfg)) }
+  let configured := fun config => IO.ofExcept <| RemoteConfig.check {
+    registry := .postgres (some psql) (.target target), notifications := some config }
+  let remote ← configured cfg
   let policy ← IO.ofExcept (EvaluationAdmission.postgresPolicy none)
   let zero : Key := ⟨0, 0⟩
   let tail : Key := ⟨32, 0⟩
@@ -105,7 +105,7 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeFile file foreign
     let second ← remote.provisionNotificationSource
     let b ← {cfg with sourceIdentity := some second}.postgres service
-    reject (withRemoteService gateway {remote with mode := .ordinary (.single none) (.ordinary (some config))} fun _ => pure ())
+    reject (withRemoteService gateway (← configured config) fun _ => pure ())
     reject (PostgresJobsetRunRegistry.openWith a.publisher.transaction)
     require ((← b.publisher.transaction
       "SELECT to_regclass('hydra_jobset_run_registry.runs') IS NULL" true) == "t") "foreign bootstrap"
@@ -150,6 +150,6 @@ def main (args : List String) : IO Unit := do
       let .committed ← store.resolve zero 0 .failed | throw (IO.userError "local failure")
       waitFor (retained sent received first 0 "failure")
     let .unknown ← source.completion ⟨0, 1⟩ | throw (IO.userError "generation mismatch")
-    withRemoteService gateway {remote with mode := .ordinary (.single none) (.ordinary (some config))} fun _ => do
+    withRemoteService gateway (← configured config) fun _ => do
       require (← retained sent received first 0 "failure") "gateway lost the retained decision"
   | _ => throw (IO.userError "expected seed or recover")

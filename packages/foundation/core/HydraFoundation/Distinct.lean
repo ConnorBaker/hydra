@@ -20,6 +20,16 @@ theorem List.getElem?_groupByKey {α β : Type} [BEq β] [Hashable β] [LawfulBE
   | nil => simp
   | cons x xs ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
 
+/-- An array bucket is the full ordered subsequence, including duplicates. -/
+theorem Array.getElem?_groupByKey {α Key : Type} [BEq Key] [Hashable Key] [LawfulBEq Key]
+    (xs : Array α) (key : α → Key) (k : Key) :
+    (xs.groupByKey key)[k]?.getD #[] = xs.filter (key · == k) := by
+  simp only [Array.groupByKey, Array.forIn_pure_yield_eq_foldl, pure_bind, Id.run_pure]
+  rw [← Array.map_id (xs.filter (key · == k)), Array.map_filter_eq_foldl]
+  apply Array.foldl_rel (r := fun m a => m[k]?.getD #[] = a) (by simp)
+  intro a _ m _ ih; subst_vars
+  by_cases e : key a = k <;> simp [Std.HashMap.getElem?_alter, e]
+
 /-- A universal test on the occupied groups suffices when omitted keys pass. -/
 theorem List.all_groupByKey_iff {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
     {xs : List α} {key : α → β} {check : β → List α → Bool} (empty : ∀ k, check k [] = true) :
@@ -88,32 +98,6 @@ theorem Array.lookupByKey_eq [EquivBEq β] [LawfulHashable β] (xs : Array α) (
     simp [Nat.max_eq_right (show queries ≤ xs.size by omega)]
   · exact getElem?_firstByKey _ _ _
 
-/-- All occurrences for a key in the original order. Keep the prepared table
-as data: a function-valued subtype can rebuild it in a loop after erasure. -/
-structure Array.Groups {α β : Type} [BEq β] [Hashable β] (xs : Array α) (key : α → β) where
-  /-- First-key representation, now indexing full buckets. -/
-  table : KeyLookup β (List α)
-  /-- The representation must agree with the original input at every key. -/
-  exactRows : ∀ k, (table.get k).getD [] = xs.toList.filter (key · == k)
-
-/-- Scan for a bounded number of requests, otherwise group once. -/
-@[inline] def Array.lookupGroup {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
-    (xs : Array α) (key : α → β) (queries : Nat) : Groups xs key :=
-  if queries ≤ 4 || xs.size ≤ 8 then
-    ⟨.scan (fun k => some (xs.filter (key · == k)).toList), by intro; simp [KeyLookup.get]⟩
-  else ⟨.index (xs.toList.groupByKey key), List.getElem?_groupByKey xs.toList key⟩
-
-@[inline] def Array.Groups.get {α β : Type} [BEq β] [Hashable β] {xs : Array α} {key : α → β}
-    (g : Groups xs key) (k : β) := (g.table.get k).getD []
-
-theorem Array.Groups.get_eq {α β : Type} [BEq β] [Hashable β] {xs : Array α} {key : α → β}
-    (g : Groups xs key) : g.get = fun k => xs.toList.filter (key · == k) := funext g.exactRows
-
-/-- Forget keys, retaining the exact ordered values required by Nix callers. -/
-@[inline] def Array.Groups.named {α β : Type} [BEq β] [Hashable β] {xs : Array (β × α)}
-    (g : Groups xs Prod.fst) : { read : β → List α // read = fun k => (xs.filter (·.1 == k)).toList.map Prod.snd } :=
-  ⟨fun k => (g.get k).map Prod.snd, by funext; rw [g.get_eq, Array.toList_filter]⟩
-
 /-- Cache first positions, with indices bounded by this array's size. -/
 @[inline] def Array.positionsBy {α : Type u} (xs : Array α) (key : α → β) (queries : Nat) :
     Array.KeyLookup β (Fin xs.size) :=
@@ -127,26 +111,40 @@ theorem Array.positionsBy_eq [EquivBEq β] [LawfulHashable β] {α : Type u} (xs
   simp only [positionsBy, lookupByKey_eq, findIdx?_eq_fst_find?_zipIdx,
     zip, find?_map, Option.map_map, Function.comp_def]
 
+/-- Prepare one membership test for a batch. Scan when either dimension
+is bounded; otherwise retain one representative per distinct key. -/
+@[inline] def Array.withMembership (xs : Array α) [BEq α] [Hashable α] (queries : Nat)
+    (use : (α → Bool) → γ) : γ :=
+  if queries ≤ 8 || xs.size ≤ 8 then use xs.contains
+  else use (Std.HashSet.ofArray xs).contains
+
+theorem Array.withMembership_eq [BEq α] [Hashable α] [LawfulBEq α] (xs : Array α) (queries : Nat)
+    (use : (α → Bool) → γ) : xs.withMembership queries use = use xs.contains := by
+  have h : (Std.HashSet.ofArray xs).contains = xs.contains := by
+    funext x; simp [Std.HashSet.ofArray_eq_ofList, Std.HashSet.contains_ofList]
+  simp only [withMembership, h, ite_self]
+
 /-- Keep left occurrences in order, testing membership (or absence) without
 repeatedly scanning a large right operand. -/
 @[inline] def Array.filterMembership (xs ys : Array α) [BEq α] [Hashable α] (present : Bool) : Array α :=
-  if xs.size ≤ 8 || ys.size ≤ 8 then xs.filter (fun x => ys.contains x == present)
-  else
-    let known := Std.HashSet.ofArray ys
-    xs.filter (fun x => known.contains x == present)
+  ys.withMembership xs.size fun hit => xs.filter (fun x => hit x == present)
 
 theorem Array.filterMembership_eq [BEq α] [Hashable α] [LawfulBEq α] (xs ys : Array α) (present : Bool) :
     xs.filterMembership ys present = xs.filter (fun x => ys.contains x == present) := by
-  simp [Array.filterMembership, Std.HashSet.ofArray_eq_ofList, Std.HashSet.contains_ofList]
+  rw [Array.filterMembership, Array.withMembership_eq]
 
 /-- Abort a uniqueness fold on the first occupied key. -/
 @[inline] def Array.insertFresh (key : α → β) (seen : Std.HashSet β) (x : α) : Option (Std.HashSet β) :=
   let (present, next) := seen.containsThenInsert (key x)
   if present then none else some next
 
+/-- Stop on the first duplicate, otherwise use the occupied keys without another scan. -/
+@[inline] def Array.checkDistinctBy (xs : Array α) (key : α → β) (check : (β → Bool) → Bool) : Bool :=
+  (xs.foldlM (Array.insertFresh key) (.emptyWithCapacity xs.size)).any fun seen => check seen.contains
+
 /-- Test distinct keys, stopping at the first duplicate. -/
 def Array.allDistinctBy (xs : Array α) (key : α → β) : Bool :=
-  (xs.foldlM (Array.insertFresh key) (.emptyWithCapacity xs.size)).isSome
+  xs.checkDistinctBy key fun _ => true
 
 /-- Test distinct keys, stopping at the first duplicate. -/
 def List.allDistinctBy (xs : List α) (key : α → β) : Bool :=
@@ -184,8 +182,10 @@ public section
 
 private theorem List.fresh_iff {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (xs : List α) (key : α → β) (seen : Std.HashSet β) :
-    (xs.foldlM (Array.insertFresh key) seen).isSome ↔ (xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by
+    (xs : List α) (key : α → β) (seen : Std.HashSet β) (check : (β → Bool) → Bool) :
+    (xs.foldlM (Array.insertFresh key) seen).any (fun s => check s.contains) ↔
+    (xs.map key).Nodup ∧ (∀ x ∈ xs.map key, x ∉ seen) ∧
+      check (fun k => seen.contains k || (xs.map key).contains k) := by
   induction xs generalizing seen with
   | nil => simp
   | cons a xs ih =>
@@ -195,21 +195,32 @@ private theorem List.fresh_iff {α : Type u} {β : Type v}
     · simp_all
     · simp only [Option.bind_eq_bind, Option.bind_some, ih, Std.HashSet.mem_insert, beq_iff_eq, not_or,
         List.forall_mem_cons]
-      grind
+      have e : (fun k => (seen.insert (key a)).contains k || (xs.map key).contains k) =
+          (fun k => seen.contains k || (key a :: xs.map key).contains k) := by
+        funext k; apply Bool.eq_iff_iff.mpr; simp; grind
+      rw [e]; grind
 
 /-- `List.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
 theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : List α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.map key).Nodup := by
-  simp [List.allDistinctBy, List.fresh_iff]
+  simpa [List.allDistinctBy] using List.fresh_iff xs key (.emptyWithCapacity xs.length) (fun _ => true)
+
+/-- The successful index contains exactly the original keys. -/
+theorem Array.checkDistinctBy_iff {α : Type u} {β : Type v}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (xs : Array α) (key : α → β) (check : (β → Bool) → Bool) :
+    xs.checkDistinctBy key check ↔ (xs.toList.map key).Nodup ∧ check (xs.map key).contains := by
+  rw [show (xs.map key).contains = fun k => decide (k ∈ xs.toList.map key) by funext; simp]
+  simpa [Array.checkDistinctBy] using List.fresh_iff xs.toList key (.emptyWithCapacity xs.size) check
 
 /-- `Array.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
 theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : Array α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
-  simpa [Array.allDistinctBy, List.allDistinctBy] using List.allDistinctBy_eq_true_iff_nodup xs.toList key
+  simp [Array.allDistinctBy, Array.checkDistinctBy_iff]
 
 /-- Hashing tests exactly injectivity on positions, without requiring an
 ordering or discarding repeated rows before checking them. -/

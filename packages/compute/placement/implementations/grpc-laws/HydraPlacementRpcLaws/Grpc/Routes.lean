@@ -151,13 +151,13 @@ private theorem spec_run_ExceptT_EIO {ε ε₁ α : Type} (x : ExceptT ε (EIO �
       post eposts :=
   Spec.call_EIO x.run post eposts
 
-private theorem method_ok {α β : Type} {fields : Array Hydra.Transport.Proto.Strict.FieldKind}
+private theorem method_ok {α β : Type}
     {decode : ByteArray → Except String α}
     {handle : α → Nat → ExceptT _root_.Grpc.Status IO β} {encode : β → ByteArray}
-    (ran : oneRequest (handleMethod limits fields decode handle encode) messages a =
+    (ran : oneRequest (handleMethod limits decode handle encode) messages a =
       .ok (payload, status) b) (good : status.code = .ok) :
     ∃ input request reply, messages = #[input] ∧
-      (checkFields input fields *> decode input) = .ok request ∧
+      decode input = .ok request ∧
       (handle request input.size).run a = .ok (.ok reply) b ∧ payload = encode reply := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
   rcases status with ⟨code, msg, det⟩; dsimp only at good; subst code

@@ -408,22 +408,22 @@ that exact assignment passes the hold test. -/
 private theorem available_iff {ledger : State Op WorkerId Descriptor} (path : ReflTransGen State.Step .empty ledger)
     (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op WorkerId Descriptor) :
     available ledger held k = some w ↔ ledger.pendingDispatch k = some w ∧ held k w.assignment = true := by
-  cases authority : ledger.authority k with
-  | unknown | terminal => simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, State.pendingDispatch]
-  | pending current =>
-    cases row : ledger.currentRecord k with
-    | none => simp [available, row, State.pendingDispatch]
-    | some pair =>
-      obtain ⟨op, req, receipt⟩ := pair
-      cases receipt with
-      | rejected => cases current <;> simp [available, row, State.pendingDispatch, authority]
-      | granted a =>
-        have stamp := (State.assigned_iff path k a).mpr (by
-          unfold State.currentRecord at row; split at row; · contradiction
-          next found => simp at row; exact ⟨_, _, found, row.1⟩)
-        simp [authority, Authorized.Entry.assignment] at stamp; subst current
-        simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, row, State.pendingDispatch]
-        exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
+  constructor
+  · intro hit; unfold available at hit
+    split at hit; swap; contradiction
+    rename_i op req a status row
+    split at hit; swap; contradiction
+    rename_i live; cases hit
+    have ⟨latest, stored⟩ := State.currentRecord_eq_some.mp row
+    have stamp := (State.assigned_iff path k a).mpr ⟨op, req, latest, stored⟩
+    refine ⟨State.pending_iff_record.mpr ⟨?_, latest, req.expected, stored⟩, live⟩
+    change (ledger.authority k).observe = _ at status
+    cases e : ledger.authority k <;> simp [e, Authorized.Entry.observe, Authorized.Entry.assignment] at status stamp ⊢
+    exact stamp
+  · rintro ⟨pending, live⟩
+    obtain ⟨active, latest, _, record⟩ := State.pending_iff_record.mp pending
+    simp [available, Authorized.State.read, Authorized.State.history, History.read, active,
+      Authorized.Entry.observe, State.currentRecord, latest, record, live]
 
 /-- Exactly the latest pending assignment while its own hold is live.
 The authority status and winning record can only be joined this way

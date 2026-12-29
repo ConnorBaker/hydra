@@ -94,11 +94,11 @@ private def failedPublication (sqlite : System.FilePath) (planned : Bool) : IO U
   let .committed ← authority.resolve key 0 0 .failed | throw (IO.userError "the worker fixture could not record failure")
   unless ← authority.release key 0 do throw (IO.userError "the failed hold was still charged")
   let evalDummy : RemoteEvaluator := ⟨"fixture", "127.0.0.1", 1, none⟩
-  let mode : ExecutionMode := if planned then
-      .headless evalDummy #[] ⟨"evaluation", 1⟩ ⟨"evidence", 1⟩ configured true
-    else
-      .ordinary (.single none) (.nativeWorker ⟨"evidence", 1⟩ configured)
-  let config : RemoteConfig := { registry := .sqlite db (some sqlite), mode }
+  let config ← IO.ofExcept <| RemoteConfig.check {
+    registry := .sqlite db (some sqlite), reservations := some ⟨"evidence", 1⟩
+    realizationWorker := some configured, headlessReconciliation := planned, plannedRealization := planned
+    evaluator := if planned then some evalDummy else none
+    evaluationAdmission := if planned then some ⟨"evaluation", 1⟩ else none }
   config.advanceWorker pool key job "out"
   let (.terminal .failed, none, none) ← pool.observePublication key job "out"
     | throw (IO.userError "published failed result")

@@ -27,11 +27,11 @@ terminal bundle. A missing path or a reported path alone cannot pass. -/
 public def matchesBundle (name : List String) (job : Iets.Job)
     (terminal : String → Option String) (builds : Array Build) : Bool :=
   let selected := builds.toList.filter (·.selection.name == name)
-  let reported := job.outputs.lookupGroup Prod.fst selected.length
+  let reported := Outputs.prepare job.outputs selected.length
   selected.all fun b =>
     b.derivationPath == job.drvPath &&
     b.outputPath == terminal b.selection.output &&
-    b.outputPath.any (fun path => Outputs.agrees job.outputs b.selection.output path reported.named)
+    b.outputPath.any (fun path => Outputs.agrees job.outputs b.selection.output path (reported.named b.selection.output))
 
 end Hydra.Web.Jobsets.PublicationReads
 

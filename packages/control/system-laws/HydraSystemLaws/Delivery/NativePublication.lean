@@ -64,7 +64,7 @@ private theorem observeReference_of_observe {registry : Retention.Registry} {ref
     {handle : Retention.Handle} {tag : String} {u t : World} {obs : Retention.Observation}
     (hDec : Retention.Handle.decodeReference reference = .ok handle) (hObs : registry.observe handle tag u = .ok obs t) :
     registry.observeReference reference tag u = .ok obs t := by
-  unfold Retention.Registry.observeReference; rw [hDec]
+  unfold Retention.Registry.observeReference Retention.Registry.observeReferenceWithVerifyOptions; rw [hDec]
   exact (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq])).trans hObs
 
 private theorem observed {current : Current destination result}

@@ -3,7 +3,6 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraNixApi.DerivationEvidence
 import HydraFoundation.Config
-import HydraFoundation.Distinct
 import HydraFoundationIo.Process
 import HydraStore.PublicationEvidence
 import Std.Data.HashSet
@@ -124,14 +123,15 @@ public def publish (config : Config) (report : Iets.Report) : IO Result := do
   if selections.isEmpty then return .skipped
   config.validate
   let deadline := (← IO.monoMsNow) + config.timeoutMs
-  let outputs := job.outputs.lookupGroup Prod.fst selections.size
+  let outputs := Outputs.prepare job.outputs selections.size
   let requests ← selections.mapM fun s => do
-    let selected ← IO.ofExcept (DerivationEvidence.request config.storeDir job s.output outputs.named)
+    let selected ← IO.ofExcept (DerivationEvidence.request config.storeDir job s.output (outputs.named s.output))
     return (⟨s.output, selected⟩ : Σ name, DerivationEvidence.Request config.storeDir job name)
   let raw ← run config deadline #["--store", config.originStore, "derivation", "show", "--", job.drvPath]
   let document ← IO.ofExcept ((DerivationJson.parse raw).mapError reprStr)
+  let prepared := DerivationEvidence.prepare document job.drvPath requests.size
   for ⟨_, selected⟩ in requests do
-    discard <| IO.ofExcept (DerivationEvidence.observe selected document)
+    discard <| IO.ofExcept (DerivationEvidence.observe selected document prepared)
   let directory ← IO.FS.realPath config.cacheDirectory
   let key ← IO.FS.realPath config.secretKey
   unless safePath directory && safePath key && directory.toString != "/" &&

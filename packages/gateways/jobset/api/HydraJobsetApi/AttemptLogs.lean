@@ -4,6 +4,7 @@ public import HydraJobsetApi.Service
 public import HydraJobsetApi.Protocol.JobsetGateway.Core
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
 import HydraFoundation.Config
+import HydraFoundation.Distinct
 
 /-! Explicit attempt lookups, independent of current derivation logs. -/
 
@@ -113,7 +114,7 @@ public def bindingMatches (key : StepKey) (binding : LogBinding) : Bool :=
 /-- Each physical stream may appear once in a response. An empty collection
 reports that the reader returned no retained bindings for this step. -/
 public def valid (key : StepKey) (rows : Array LogBinding) : Bool :=
-  rows.all (bindingMatches key) && decide (rows.toList.map (·.identity)).Nodup
+  rows.all (bindingMatches key) && rows.allDistinctBy LogBinding.identity
 
 /-- Discovery outcomes at the requested step. -/
 public inductive Result (key : StepKey) where

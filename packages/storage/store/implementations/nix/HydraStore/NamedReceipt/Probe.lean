@@ -31,7 +31,7 @@ private def lookup (claim : Claim) (registry : Registry) : IO (Option String) :=
     unless info.type == .file do throw (IO.userError "expected a regular retention binding")
     let some binding ← readBinding registry claim.key
       | throw (IO.userError "retention binding disappeared")
-    unless binding.entries == rows claim.table && (← binding.roots) == #[claim.root] do
+    unless binding.entries == rows claim.table && (← binding.roots) == claim.roots do
       throw (IO.userError "retention binding conflicts with the selected output")
     if root.isNone then return none
     let some reference := String.fromUTF8? binding.handle.reference

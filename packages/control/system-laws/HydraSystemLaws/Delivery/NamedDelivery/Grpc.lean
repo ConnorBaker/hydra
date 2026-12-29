@@ -63,7 +63,7 @@ private theorem delivered_report {expected : Option String} {call : Call} {publi
   obtain ⟨_, a, prepared, rfl, _⟩ := Protocol.NamedDelivery.delivered done; obtain ⟨rfl, _, claim, pinned, _⟩ := confirmed prepared a; cases checked.symm.trans claim
   obtain ⟨reference, tag, label, wire⟩ := fields a.valid; have entries := (Std.TreeMap.Equiv.of_forall_constGet?_eq rows).toList_eq
   exact ⟨held, a.reference, tag, observed, by rw [root, path], by rw [root, path]; exact cited, by simpa only [Order.checkReport, claim, bind, Except.bind] using a.valid,
-    pinned, reference, label, by simpa only [Handoff.matchesReport, report, root, entries] using wire⟩
+    pinned, reference, label, by simpa only [Handoff.matchesReport, report, Claim.toRoots_roots, root, entries] using wire⟩
 
 open Protocol.NamedDelivery in
 /-- The terminal confirmation came from the phase permitted by the
@@ -280,7 +280,7 @@ public theorem handle_observe {requested : Request} {order : Order} {registry : 
   obtain ⟨_, actual, called, bytes, same⟩ := handled decoded ok accepted
   obtain ⟨rfl, agreed, checked, claim, selected, dest, dir, u, v, result, observed, encoded, _, _, _, _, _, _, label, _, y, capture⟩ := Receiver.openCallWith_observe opened action called
   exact ⟨eq_of_beq (Option.filter_eq_some_iff.mp decoded).2, (decodeReply_exact accepted).2.1, agreed, checked, actual, claim, called, bytes, same,
-    selected, dest, dir, result, u, v, y, observed, encoded, result.roots, result.metadata_eq, by rw [label]; exact retained_read capture⟩
+    selected, dest, dir, result, u, v, y, observed, encoded, result.singleton, result.metadata_eq, by rw [label]; exact retained_read capture⟩
 
 /-- The client invoked Reconcile with the given request and received these
 payload bytes. This records a local IO equation, without identifying a peer. -/
@@ -403,7 +403,7 @@ private theorem singleton {claim : Claim} (result : Confirmed claim) (view : Job
     (facts : Set Fact) (classify : Artifact → Option String) (drv output : String) :
     (fun _ => claim.root) ∈ JobPublication.directResults allowed classify drv [] {output} view facts ↔
       ∃ i ∈ allowed facts, i.output drv output = some claim.root := by
-  have usable := checkClosure_sound result.retained.observation.checked coherent; rw [result.roots] at usable
+  have usable := checkClosure_sound result.retained.observation.checked coherent; rw [result.singleton] at usable
   have roots : Set.range (fun _ : ↥({output} : Set String) => claim.root) = {root | root ∈ #[claim.root]} := by ext; simp
   rw [JobPublication.mem_directResults_iff, roots, ← AddressedClosure.usable_iff_exists_closed_subset, and_iff_left usable]
   simp [Realization.Interpretation.resolveChain_nil]
@@ -431,7 +431,7 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender} {job ou
   obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request.1 paired decoded
   obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ := Receiver.openCallWith_confirmed opened call
   obtain ⟨_, _, _, _, _, _, _, order_eq, _, _, _, held, _, _, _, _, _, _, _, valid', decoded, _, _, path_eq, root_eq, rows⟩ := attributed assembled
-  have eq := Except.ok.inj (valid.symm.trans valid'); rw [← result.roots] at captured
+  have eq := Except.ok.inj (valid.symm.trans valid'); rw [← result.singleton] at captured
   have verified := retained_read captured
   exact ⟨_, actual, claim, request, call, equal, valid, by rw [dir, order_eq], dest, result, h, verified, held, decoded,
     by rw [eq, root_eq], by rw [eq, path_eq], encoding, fun p => (rows p).symm.trans (eq ▸ result.metadata_eq p),

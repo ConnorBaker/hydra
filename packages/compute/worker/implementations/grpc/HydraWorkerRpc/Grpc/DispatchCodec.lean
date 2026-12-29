@@ -49,10 +49,15 @@ def encodeHandle (handle : DispatchHandle) : ByteArray :=
     toString handle.dispatch.operation, toString handle.dispatch.claimant,
     toString handle.dispatch.assignment, handle.dispatch.descriptor⟩
 
+/-- Require the control prefix, allowing optional evidence and scope after it. -/
+@[inline] def decodeControl {s : ProtoSchema.ProtoSchema} (iso : ProtoSchema.MessageIso s α)
+    (bytes : ByteArray) (required : Nat) (limit := maxDispatchBytes)
+    (dense : s.map (·.num) = List.range' 1 s.length := by decide) : Except String α :=
+  iso.decodeDense bytes "worker control" (· ≤ required) (some limit) (dense := dense)
+
 /-- Check the exact typed dispatch fields and bounded descriptor. -/
 def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
-  Strict.checkPrefixRequired bytes 6 (ProtoSchema.denseKinds HeldDispatch.schema) (some maxDispatchBytes) "worker control"
-  let wire ← HeldDispatch.decode bytes
+  let wire ← decodeControl HeldDispatch.iso bytes 6
   unless validDescriptor wire.profile do
     throw "invalid worker dispatch descriptor size"
   return ⟨⟨← Strict.canonicalUInt64 wire.request "worker identifier",

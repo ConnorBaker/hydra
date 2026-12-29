@@ -82,6 +82,10 @@ The realization agent reads the derivation, builds in the selected store, and in
 * *Agent execution.* `Hydra.Agent.realize` returns a bundle including the requested output and matching known paths; destination availability requires a separate store query.
 :::
 
+:::theorem "prepared-nix-declarations" (parent := "nix-realization-backend") (uses := "nix-realization-agent") (lean := "Hydra.Evaluator.Outputs.Table.get_eq, Hydra.Evaluator.Outputs.Table.first?_eq, Hydra.Evaluator.DerivationEvidence.observe_eq, Hydra.Agent.NixExecutionBoundary.NamedDemand.Work.interpret_eq_finish")
+A prepared table returns all occurrences in order. The CLI takes the first, whereas evidence requires a unique declaration. Two identical declarations thus need not be interchangeable with one. Any preparations for the same document and path give the same selection result. If the retained JSON parses to that document and the work prepared successfully, replay agrees with finishing that preparation on the supplied client and report. A cache hit never authorizes a different selection or proves the store still retains a path.
+:::
+
 :::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-cache-start") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.matchesOutputs_iff")
 Direct worker realization, generated build chains, and local named-demand execution preserve path coherence and admissible answers under a consistent evidence record:
 
@@ -114,16 +118,16 @@ The worklist records discovery before scheduling expansion. This idea comes from
 :::definition "nix-exact-publication-selection" (parent := "nix-store-backend") (uses := "reference-closure-certificate") (lean := "Hydra.Store.Nix.Client, Hydra.Store.PublicationRefinement.exactView, Hydra.Store.PublicationRefinement.select")
 Store adapters query references/requisites (`Hydra.Store.Nix.Client`), stage derivations and copy outputs, capture verified closures, and check exact destination selections:
 
-* *Queries, staging, and capture.* `copyDerivationTo` and `copyTo` transfer derivations and outputs under Nix trust policy; `PublicationEvidence.capture` (and `captureWithVerifyOptions` for durable recovery with pinned `trustedPublicKey`) brackets `nix store verify --stdin` between two recursive `path-info` reads to rule out metadata drift.
+* *Queries, staging, and capture.* `copyDerivationTo` and `copyTo` transfer derivations and outputs under Nix trust policy; `PublicationEvidence.capture` (and `captureWithVerifyOptions` for durable recovery with pinned `trustedPublicKey`) brackets `nix store verify --stdin` between two recursive `path-info` reads to detect disagreement at the sampled cuts. Equal samples do not exclude intervening changes.
 * *Replica staging and durable origin.* `advertiseAt` / `stageAdvertised` stage closures from provisioned caches, while `DerivationReplica.SQLite.openRegistry` binds a primary and store namespace to preserve verified origin admissions for replica fallback (`hydra-run agent record-origin` / `from-replicas`).
 * *Exact selection.* `exactView`, `select`, and `checkDestination` resolve build paths to exact origin NAR identities and require the receiver to match scope, selector, selected roots, and per-address metadata and direct references (intermediate derivations may remain at the origin).
 :::
 
-:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationEvidence.capture_result, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.PublicationRefinement.Selected.cited_publication")
+:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationEvidence.capture_result, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.PublicationRefinement.Selected.cited_publication, Hydra.Store.DerivationFootprint.missing_eq_some_iff")
 Verified captures, derivation footprint estimates, replica staging, and output transfers certify matching metadata and destination usability under a coherent view:
 
 * *Capture and path-info normalization.* `capture_result` preserves scope, store selector, ordered roots, and an agreed table across two recursive `path-info` reads surrounding `nix store verify --stdin`; `readMetadata_rows` normalizes duplicate reference ordering while preserving exact direct edge sets.
-* *Footprint estimation and derivation replicas.* `DerivationFootprint.missing_eq_some_iff` sums uncompressed NAR sizes of missing or mismatched required rows (zero iff every row matches for positive sizes). `DerivationReplica.Receipt.confirms` and `stage_confirms` establish usable local derivation closures from verified origin witnesses or advertised caches without further source access.
+* *Footprint estimation and derivation replicas.* `DerivationFootprint.missing_eq_some_iff` sums uncompressed NAR sizes of absent rows. A present row with conflicting metadata invalidates the estimate; it is not an extra transfer charge. `DerivationReplica.Receipt.confirms` and `stage_confirms` establish usable local derivation closures from verified origin witnesses or advertised caches without further source access.
 * *Artifact/output transfer and cited bridge.* `VerifiedTransfer` (`copyArtifact` with optional SHA-256 closure digest) verifies origin and receiver closures to match per-address metadata (`ArtifactReceipt.usable`, `Receipt.confirms`), and `Selected.cited_publication` bridges a checked historical job selection, admissible origin view, and coherent receiving capture into one joint realization and closed publication certificate.
 :::
 
@@ -158,6 +162,10 @@ tag := "named-result-handoff"
 After {ref "named-retention-deployment"}[worker retention], operators can arrange {ref "named-receipt-deployment"}[manual import] or provision one order at both endpoints for {ref "named-delivery-deployment"}[automated transfer]. The {ref "scheduled-niks3-checks"}[niks3 fixture] exercises both {ref "named-result-handoff"}[handoff] routes and {ref "scheduled-receiver-checks"}[receiver checks].
 
 ## Delivering one retained output
+
+:::theorem "receipt-cardinality" (parent := "retained-publication-implementation") (uses := "nix-exact-publication-selection, exact-requisites") (lean := "Hydra.Store.NamedReceipt.decode_iff, Hydra.Store.NamedReceipt.Confirmed.singleton, Hydra.Store.NamedReceipt.ConfirmedRoots.metadata_eq, Hydra.Store.PublicationEvidence.checkClosure_iff")
+A one-output receipt is a checked ordered selection of size one, not the first element of a longer selection. Repeating the same root twice still fails that size test. Confirmation preserves the selected root and matches metadata at every address. The closure check requires nonempty roots, exact root resolutions and a resolution for every listed reference. A closed table may contain extra components; {bpref "exact-requisites"}[exact reachability] is a separate check.
+:::
 
 :::theorem "named-sender-delivery" (parent := "retained-publication-implementation") (uses := "nix-cited-publication-bridge, named-delivery-session, publication-observation, headless-named-realization-consumer, managed-worker-recovery") (lean := "Hydra.Completion.ManagedRetention.reclaim_drained_iff, Hydra.Store.NamedReceipt.Handoff.receive_returns, Hydra.Controller.NamedDelivery.delivered_sender")
 Managed retention release, worker handover, receipt handoff, and named delivery preserve authenticated bindings, hold exclusion, and verified destination publication across retries and restarts:

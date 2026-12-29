@@ -163,9 +163,11 @@ public def observe (destination : NativePublication.Destination) (requested : Ar
   let live ← (destination.observeFamily (rows.filterMap (·.member))).toBaseIO
   return live.toOption.join.isSome
 
+-- Traverse job names in key order. Let `alter` release the previous bucket
+-- before appending, retaining registration order without a shared push.
 private def groups (name : α → List String) (xs : Array α) :
     Std.ExtTreeMap (List String) (Array α) compare :=
-  xs.foldl (fun m x => m.insert (name x) (m.getD (name x) #[] |>.push x)) {}
+  xs.foldl (fun m x => m.alter (name x) (some <| ·.getD #[] |>.push x)) {}
 
 /-- Group by the segmented names from the durable request. A missing
 registration cannot turn a multiple-output request into a singleton. -/

@@ -42,45 +42,36 @@ public theorem protoMessage_decode_encode {α : Type} [ProtoMessage α] (m : α)
     ProtoMessage.decode (ProtoMessage.encode m) = .ok m :=
   CanonicalCodec.ofProtoMessage_roundtrip "protobuf" m hv hsize
 
-private theorem checkPrefixRequired_allText {α : Type} [ProtoMessage α] (m : α) (n : Nat)
-    (maxBytes : Nat) (label : String)
-    (hv : ValidFieldNums (ProtoMessage.schema (α := α)))
-    (hsize : (ProtoMessage.encode m).size ≤ maxBytes)
-    (hle : maxBytes < UInt32.size)
-    (hspec : StrictSpecOk (Array.replicate n .text) (ProtoMessage.schema (α := α)))
-    (hemit : AllRequiredEmitted (· ≤ n) (ProtoMessage.schema (α := α)) (ProtoMessage.iso.toValues m))
-    (hshape : ∀ idx < n, ⟨idx + 1, .text, false⟩ ∈ ProtoMessage.schema (α := α))
-    (hne : ∀ f ∈ ProtoMessage.schema (α := α), f.kind ≠ .nonEmptyMessage) :
-    Strict.checkPrefixRequired (ProtoMessage.encode m) n (Array.replicate n .text) (some maxBytes) label = .ok () :=
-  (ProtoMessage.iso (α := α)).checkPrefixRequired_encode m n (Array.replicate n .text) maxBytes label
-    hv hspec hemit
-    (by intro idx hlt _; simp only [Array.size_replicate] at hlt
-        exact ⟨⟨idx + 1, .text, false⟩, hshape idx hlt, rfl⟩)
-    (fitsStrict_all_of_le _ _ maxBytes hle hsize hne) hsize
-
-/-! ### 1. `HeldDispatch`, `Evidence`, and `ControlRequest` -/
-
 open Hydra.Agent.Control (DispatchHandle Evidence)
 open hydra_worker_v1 (HeldDispatch ControlRequest)
+open Hydra.Agent.Grpc (decodeControl maxDispatchBytes)
+
+private theorem control_roundtrip {s : ProtoSchema} {α : Type} (iso : MessageIso s α)
+    (m : α) (count : Nat) (bound : (iso.encode m).size ≤ maxDispatchBytes)
+    (emit : AllRequiredEmitted (· ≤ count) s (iso.toValues m))
+    (fit : FitsStrictSchema s (iso.toValues m))
+    (inverse : iso.ofValues (iso.toValues m) = m)
+    (dense : s.map (·.num) = List.range' 1 s.length := by decide)
+    (valid : ValidFieldNums s := by decide)
+    (spec : StrictSpecOk (denseKinds s dense) s := by decide) :
+    decodeControl iso (iso.encode m) count maxDispatchBytes dense = .ok m := by
+  have cov : ∀ idx < (denseKinds s dense).size, decide (idx + 1 ≤ count) = true →
+      ∃ f ∈ s, f.num = idx + 1 := by
+    intro idx h _
+    rw [← List.mem_map, dense, List.mem_range'_1]
+    simp only [denseKinds, List.size_toArray, List.length_map] at h; omega
+  unfold decodeControl MessageIso.decodeDense
+  rw [iso.decodeStrict_encode m _ _ _ _ valid spec emit cov fit bound]
+  change Except.ok (iso.ofValues (projectSchema _ s)) = _
+  rw [projectSchema_rawFields s _ valid.2, inverse]
 
 public theorem encodeHandle_isEmpty (h : DispatchHandle) :
     (Hydra.Agent.Grpc.encodeHandle h).isEmpty = false := by
+  apply bytearray_isEmpty_false_of_pos
   unfold Hydra.Agent.Grpc.encodeHandle HeldDispatch.encode MessageIso.encode HeldDispatch.iso
-  have h1 := shouldEmit_text (num := 1) (toString_uint64_isEmpty h.key.request)
-  have hcons := encodeSchema_cons ⟨1, .text, false⟩
-    [⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .text, false⟩, ⟨5, .text, false⟩, ⟨6, .text, false⟩]
-    (toString h.key.request)
-    (toString h.key.generation, toString h.dispatch.operation,
-     toString h.dispatch.claimant, toString h.dispatch.assignment, h.dispatch.descriptor, PUnit.unit)
-  have hp : 0 < (encodeField ByteArray.empty ⟨1, .text, false⟩ (toString h.key.request)).size := by
-    unfold encodeField; rw [ite_eq_left h1]
-    exact encodeBytes_pos 1 (toString h.key.request).toUTF8
-  have hsz : 0 < (encodeSchema HeldDispatch.schema
-      (toString h.key.request, toString h.key.generation, toString h.dispatch.operation,
-       toString h.dispatch.claimant, toString h.dispatch.assignment, h.dispatch.descriptor, PUnit.unit)).size := by
-    change 0 < (encodeSchema (⟨1, .text, false⟩ :: _) (_, _)).size
-    rw [hcons, ByteArray.size_append]; omega
-  exact bytearray_isEmpty_false_of_pos hsz
+  apply Nat.lt_of_lt_of_le _ (encodeSchema_head_le ..)
+  rw [encodeField, ite_eq_left (shouldEmit_text (toString_uint64_isEmpty _))]
+  exact encodeBytes_pos _ _
 
 public theorem decodeHandle_encodeHandle {h : DispatchHandle}
     (hv : Hydra.Agent.Grpc.validHandle h = true) :
@@ -91,24 +82,15 @@ public theorem decodeHandle_encodeHandle {h : DispatchHandle}
   let m : HeldDispatch :=
     ⟨toString h.key.request, toString h.key.generation, toString h.dispatch.operation,
      toString h.dispatch.claimant, toString h.dispatch.assignment, h.dispatch.descriptor⟩
-  have hstrict : Strict.checkPrefixRequired (HeldDispatch.encode m) 6
-      (denseKinds HeldDispatch.schema) (some Hydra.Agent.Grpc.maxDispatchBytes) "worker control" = .ok () :=
-    checkPrefixRequired_allText m 6 Hydra.Agent.Grpc.maxDispatchBytes "worker control"
-      ⟨by decide, by decide⟩ hsize (by decide) (by decide)
-      ⟨fun _ => shouldEmit_text (toString_uint64_isEmpty _),
-       fun _ => shouldEmit_text (toString_uint64_isEmpty _),
-       fun _ => shouldEmit_text (toString_uint64_isEmpty _),
-       fun _ => shouldEmit_text (toString_uint64_isEmpty _),
-       fun _ => shouldEmit_text (toString_nat_isEmpty _),
-       fun _ => shouldEmit_text hprof,
-       trivial⟩
-      (by intro idx hlt; match idx with | 0 | 1 | 2 | 3 | 4 | 5 => simp [ProtoMessage.schema, HeldDispatch.schema] | _ + 6 => omega)
-      (by decide)
-  have hdec : HeldDispatch.decode (HeldDispatch.encode m) = .ok m :=
-    protoMessage_decode_encode m ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
-  have hdef : Hydra.Agent.Grpc.encodeHandle h = HeldDispatch.encode m := rfl
-  unfold Hydra.Agent.Grpc.decodeHandle
-  rw [hdef, hstrict, hdec]
+  have parsed := control_roundtrip HeldDispatch.iso m 6 hsize
+    ⟨fun _ => shouldEmit_text (toString_uint64_isEmpty _),
+     fun _ => shouldEmit_text (toString_uint64_isEmpty _),
+     fun _ => shouldEmit_text (toString_uint64_isEmpty _),
+     fun _ => shouldEmit_text (toString_uint64_isEmpty _),
+     fun _ => shouldEmit_text (toString_nat_isEmpty _), fun _ => shouldEmit_text hprof, trivial⟩
+    (fitsStrict_all_of_le _ _ _ (by decide) hsize (by decide)) rfl
+  unfold Hydra.Agent.Grpc.decodeHandle Hydra.Agent.Grpc.encodeHandle HeldDispatch.encode
+  rw [parsed]
   simp only [bind, Except.bind, pure, Except.pure, hdesc, ↓reduceIte,
     canonicalUInt64_toString, canonicalNat_toString, m]
 
@@ -119,29 +101,12 @@ public theorem decodeEvidence_encodeEvidence {e : Evidence}
   simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hv
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, hsize⟩ := hv
   let m : hydra_worker_v1.Evidence := ⟨e.derivationPath, e.outputName, e.outputPath⟩
-  have hstrict : Strict.checkPrefixRequired (hydra_worker_v1.Evidence.encode m) 3
-      (Array.replicate 3 .text) (some 32768) "worker control" = .ok () :=
-    checkPrefixRequired_allText m 3 32768 "worker control"
-      ⟨by decide, by decide⟩ hsize (by decide) (by decide)
-      (by simp [ProtoMessage.schema, ProtoMessage.iso, hydra_worker_v1.Evidence.schema,
-            hydra_worker_v1.Evidence.iso, AllRequiredEmitted, m,
-            shouldEmit_text h1, shouldEmit_text h2, shouldEmit_text h3])
-      (by intro idx hlt; match idx with | 0 | 1 | 2 => simp [ProtoMessage.schema, hydra_worker_v1.Evidence.schema] | _ + 3 => omega)
-      (by decide)
-  have hdec : hydra_worker_v1.Evidence.decode (hydra_worker_v1.Evidence.encode m) = .ok m :=
-    protoMessage_decode_encode m ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
-  have hne : (!(e.derivationPath.isEmpty) && !(e.outputName.isEmpty) && !(e.outputPath.isEmpty)) = true := by
-    simp [h1, h2, h3]
-  unfold Hydra.Agent.Grpc.decodeEvidence
-  show (do
-    Strict.checkPrefixRequired (hydra_worker_v1.Evidence.encode m) 3
-      (Array.replicate 3 .text) (some 32768) "worker control"
-    let wire ← hydra_worker_v1.Evidence.decode (hydra_worker_v1.Evidence.encode m)
-    unless !wire.derivation_path.isEmpty && !wire.output_name.isEmpty && !wire.output_path.isEmpty do
-      throw "worker evidence requires the derivation, output name, and output path"
-    return (⟨wire.derivation_path, wire.output_name, wire.output_path⟩ : Evidence)) = .ok e
-  rw [hstrict, hdec]
-  simp only [bind, Except.bind, pure, Except.pure, m, hne, ↓reduceIte]
+  have parsed := control_roundtrip hydra_worker_v1.Evidence.iso m 3 hsize
+    ⟨fun _ => shouldEmit_text h1, fun _ => shouldEmit_text h2, fun _ => shouldEmit_text h3, trivial⟩
+    (fitsStrict_all_of_le _ _ _ (by decide) hsize (by decide)) rfl
+  unfold Hydra.Agent.Grpc.decodeEvidence Hydra.Agent.Grpc.encodeEvidence hydra_worker_v1.Evidence.encode
+  rw [parsed]
+  simp only [bind, Except.bind, pure, Except.pure, m, h1, h2, h3, Bool.not_false, Bool.and_self, ↓reduceIte]
 
 public theorem decodeRequest_encodeRequest {request : Hydra.Agent.Grpc.Request} {scope : String}
     (hv : Hydra.Agent.Grpc.validRequest request scope = true) :
@@ -166,55 +131,19 @@ public theorem decodeRequest_encodeRequest {request : Hydra.Agent.Grpc.Request} 
       (fun he => size_pos_of_isEmpty_false (by simp [shouldEmit, Strict.FieldKind.isDefault] at he; exact he)) <|
     fitsStrict_cons_of_le (by decide) (Nat.le_trans (encodeSchema_tail_le ..)
       (Nat.le_trans (encodeSchema_tail_le ..) (Nat.le_trans (encodeSchema_tail_le ..) hsize))) trivial trivial
-  have hstrict : Strict.checkPrefixRequired (ControlRequest.encode m) 2
-      #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text] (some 32768) "worker control" = .ok () :=
-    ControlRequest.iso.checkPrefixRequired_encode m 2
-      #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text] 32768 "worker control"
-      ⟨by decide, by decide⟩
-      (by decide)
-      (by simp [ControlRequest.schema, ControlRequest.iso, AllRequiredEmitted, m,
-            shouldEmit_nonEmpty hdispNe, shouldEmit_uint32 hopNe])
-      (by intro idx hlt hreq
-          match idx with
-          | 0 => exact ⟨⟨1, .nonEmptyMessage, false⟩, by simp [ControlRequest.schema], rfl⟩
-          | 1 => exact ⟨⟨2, .uint32, false⟩, by simp [ControlRequest.schema], rfl⟩
-          | 2 | 3 => simp at hreq
-          | _ + 4 => change _ < 4 at hlt; omega)
-      hfits hsize
-  have hdec : ControlRequest.decode (ControlRequest.encode m) = .ok m :=
-    protoMessage_decode_encode m ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
+  have parsed := control_roundtrip ControlRequest.iso m 2 hsize
+    ⟨fun _ => shouldEmit_nonEmpty hdispNe, fun _ => shouldEmit_uint32 hopNe,
+      (fun h => absurd h (by decide)), (fun h => absurd h (by decide)), trivial⟩ hfits rfl
   have hsc : (scope.isEmpty || Hydra.Agent.ReservationScope.valid scope) = true := by
-    cases hscope with | inl h => simp [h] | inr h => simp [h]
+    rw [Bool.or_eq_true]; exact hscope
   unfold Hydra.Agent.Grpc.decodeRequest
-  change (do
-    Strict.checkPrefixRequired (ControlRequest.encode m) 2
-      #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text] (some 32768) "worker control"
-    let wire ← ControlRequest.decode (ControlRequest.encode m)
-    let handle ← Hydra.Agent.Grpc.decodeHandle wire.dispatch
-    unless wire.reservation_scope.isEmpty || Hydra.Agent.ReservationScope.valid wire.reservation_scope do
-      throw "invalid worker reservation scope"
-    unless wire.operation == 6 || wire.evidence.isEmpty do throw "evidence is only supplied to completion"
-    let command ← match wire.operation with
-      | 1 => pure Hydra.Protocol.WorkerControl.Command.bind
-      | 2 => pure .start
-      | 3 => pure .observe
-      | 4 => pure .revoke
-      | 5 => pure .confirmQuiescence
-      | 6 => Hydra.Protocol.WorkerControl.Command.complete <$> Hydra.Agent.Grpc.decodeEvidence wire.evidence
-      | 7 => pure .settle
-      | _ => throw "unknown worker command"
-    let req : Hydra.Agent.Grpc.Request := ⟨handle, command⟩
-    if let .complete _ := command then
-      unless ControlRequest.encode m == Hydra.Agent.Grpc.encodeRequest req wire.reservation_scope do
-        throw "noncanonical worker completion request"
-    return (req, wire.reservation_scope)) = .ok (request, scope)
-  rw [hstrict, hdec]
+  rw [show Hydra.Agent.Grpc.encodeRequest request scope = ControlRequest.iso.encode m from rfl, parsed]
   simp only [bind, Except.bind, pure, Except.pure, m, decodeHandle_encodeHandle hhandle, hsc, ↓reduceIte]
   rcases request with ⟨rh, rc⟩
   cases rc with
   | complete e =>
     simp [Hydra.Agent.Grpc.Command.code, Hydra.Agent.Grpc.Command.data,
-      decodeEvidence_encodeEvidence hcmd, Hydra.Agent.Grpc.encodeRequest]
+      decodeEvidence_encodeEvidence hcmd, Hydra.Agent.Grpc.encodeRequest, ControlRequest.encode]
   | bind | start | observe | revoke | confirmQuiescence | settle =>
     simp only [Hydra.Agent.Grpc.Command.code, Hydra.Agent.Grpc.Command.data]
     exact rfl

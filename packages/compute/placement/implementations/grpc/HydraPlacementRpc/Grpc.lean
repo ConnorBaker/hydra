@@ -19,7 +19,7 @@ namespace Hydra.Scheduler.Grpc
 
 open hydra_scheduler_v1 (PlanReply PlanRequest PlanningRequest)
 
-open Hydra.Transport.Proto.ProtoSchema (denseKinds)
+open Hydra.Transport.Proto.ProtoSchema (MessageIso ProtoSchema)
 
 open Hydra.Scheduler.Envelope (Limits)
 
@@ -37,9 +37,9 @@ def maxReplyBytes : Nat := maxRequestBytes
 
 /-- Scheduler envelopes validate UTF-8 and scalar ranges before projection.
 Well-formed unknown fields are reserved for extensions. -/
-def checkFields (bytes : ByteArray) (spec : Array Hydra.Transport.Proto.Strict.FieldKind) : Except String Unit :=
-  discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes spec (fun _ => false)
-    (label := "scheduler") (allowUnknown := true)
+@[expose, inline] def decodeWire {s : ProtoSchema} (iso : MessageIso s α) (bytes : ByteArray)
+    (dense : s.map (·.num) = List.range' 1 s.length := by decide) : Except String α :=
+  iso.decodeDense bytes "scheduler" (allowUnknown := true) (dense := dense)
 
 /- The generator uses byte fields for nested messages. Collections use the
    library's repeated length-delimited representation. -/
@@ -62,8 +62,7 @@ private def decodeVector (bytes : ByteArray) (label : String) : Except String (A
   let mut seen : Std.ExtTreeSet String compare := {}
   let mut values := #[]
   for row in rows do
-    checkFields row (denseKinds hydra_scheduler_v1.Resource.schema)
-    let wire ← hydra_scheduler_v1.Resource.decode row
+    let wire ← decodeWire hydra_scheduler_v1.Resource.iso row
     if seen.contains wire.name then throw s!"duplicate resource name in {label}"
     let units ← Hydra.Transport.Proto.Strict.canonicalNat wire.units "resource quantity"
     values := values.push (wire.name, units)
@@ -81,8 +80,7 @@ private def normalizeVector (names : Array String) (declared : Std.ExtTreeSet St
 
 private def decodeAlternative (names : Array String) (declared : Std.ExtTreeSet String compare)
     (bytes : ByteArray) : Except String Snapshot.Alternative := do
-  checkFields bytes (denseKinds hydra_scheduler_v1.Alternative.schema)
-  let offered ← hydra_scheduler_v1.Alternative.decode bytes
+  let offered ← decodeWire hydra_scheduler_v1.Alternative.iso bytes
   let charges ← normalizeVector names declared (← decodeVector offered.demand "demand") (some 0)
   return ⟨offered.id, offered.machine, charges⟩
 
@@ -92,8 +90,7 @@ def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray)
   let names := resources.map (·.name)
   let declared := names.foldl (fun (set : Std.ExtTreeSet String compare) name => set.insert name) {}
   (← decodeEntries bytes).mapM fun row => do
-    checkFields row (denseKinds hydra_scheduler_v1.PlanningRequest.schema)
-    let wire ← PlanningRequest.decode row
+    let wire ← decodeWire PlanningRequest.iso row
     let kind : Snapshot.Kind ← match wire.kind with
       | 1 => pure .evaluation
       | 2 => pure .realization
@@ -103,8 +100,7 @@ def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray)
 
 /-- Decode a scheduler snapshot from its common protobuf schema. -/
 def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
-  checkFields bytes (denseKinds hydra_scheduler_v1.PlanRequest.schema)
-  let request ← PlanRequest.decode bytes
+  let request ← decodeWire PlanRequest.iso bytes
   let capacity ← decodeVector request.capacity "capacity"
   let names := capacity.map Prod.fst
   let declared := names.foldl (fun (set : Std.ExtTreeSet String compare) name => set.insert name) {}
@@ -258,8 +254,7 @@ def selectWindow (snapshot : Snapshot) (windowId : String) (after : Option Strin
 
 private def decodeSelection (requestFor : String → Option Snapshot.Request) (bytes : ByteArray) :
     Except String Snapshot.Selection := do
-  checkFields bytes (denseKinds hydra_scheduler_v1.Selection.schema)
-  let wire ← hydra_scheduler_v1.Selection.decode bytes
+  let wire ← decodeWire hydra_scheduler_v1.Selection.iso bytes
   let some request := requestFor wire.request_id
     | throw "reply selected an unknown request"
   let some offered := request.alternatives.find? (fun alternative =>
@@ -292,8 +287,7 @@ theorem decodePage_eq (s : Snapshot) (n : Nat) (bytes : ByteArray) :
     Snapshot.requestLookup, Array.lookupByKey_eq, ite_self]
 
 def decodeReply (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapshot.Plan := do
-  checkFields bytes (denseKinds hydra_scheduler_v1.PlanReply.schema)
-  let wire ← PlanReply.decode bytes
+  let wire ← decodeWire PlanReply.iso bytes
   unless wire.snapshot_id == snapshot.id do throw "reply snapshot differs from request"
   let selected ← decodeSelectionBatch snapshot wire.selected
   let result : Snapshot.Plan := ⟨wire.snapshot_id, selected⟩

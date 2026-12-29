@@ -204,20 +204,15 @@ private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
   have henc : keyBytes key = encodeSchema s vs := by
     simp only [keyBytes, number, s, vs, encodeSchema, encodeSchemaAux, encodeField,
       shouldEmit, Strict.FieldKind.encodeOne, encodeUInt64, Bool.true_or, ↓reduceIte]
-  have hstrict := decodeStrict64_encodeSchema #[.uint64, .uint64] (· == 1) none "key" s vs
+  have hstrict := decodeStrict64_encodeSchema (denseKinds WireKey.schema) (· == 1) none "key" s vs
     (by decide) (by decide)
     (by simp [s, vs, AllRequiredEmitted, shouldEmit])
-    (by intro idx hlt hreq; match idx with
-        | 0 => exact ⟨⟨1, .uint64, true⟩, by simp [s], rfl⟩
-        | 1 => simp at hreq
-        | _ + 2 => simp at hlt)
+    (by decide)
     ⟨trivial, trivial, trivial⟩ (fun _ h => by cases h)
-  have hproj := projectSchema_rawFields s vs (by decide)
-  unfold key?; rw [henc, hstrict]
-  simp only [Except.toOption, Bind.bind, Option.bind, WireKey.schema, WireKey.iso]
-  change some (⟨(projectSchema (rawFields s vs).toArray s).1,
-    (projectSchema (rawFields s vs).toArray s).2.1⟩ : Key) = some key
-  rw [hproj]
+  have proj : WireKey.iso.project (rawFields s vs).toArray = ⟨key.request, key.generation⟩ :=
+    congrArg WireKey.iso.ofValues (projectSchema_rawFields s vs (by decide))
+  unfold key? MessageIso.decodeDense; rw [henc, hstrict]
+  simp only [Functor.map, Except.map, proj]; rfl
 
 /-- Only the local build shape survives encoding. Normalize the digest
 via the same byte sequence used by the service. -/
@@ -231,72 +226,37 @@ private theorem build_read {build : Build} {bytes : ByteArray} (localBuild : Loc
   obtain ⟨dest, digest, parsed, canonical⟩ := localBuild
   unfold buildBytes at encoded; rw [parsed] at encoded; dsimp only at encoded
   obtain ⟨rfl, _⟩ := EIO.pure_ok encoded
-  have hutf8 : ∀ str : String, String.fromUTF8? str.toByteArray = some str :=
-    WireRoundtrip.fromUTF8?_toUTF8
-  have hcov : ∀ idx < (#[.text, .bytes, .text, .text, .text, .text, .text] : Array Strict.FieldKind).size,
-      (idx + 1 != 6) = true →
-      ∃ f ∈ ([⟨1, .text, true⟩, ⟨2, .bytes, true⟩, ⟨3, .text, true⟩,
-              ⟨4, .text, true⟩, ⟨5, .text, true⟩, ⟨7, .text, true⟩] : ProtoSchema), f.num = idx + 1 := by
-    intro idx hlt hreq
-    match idx with
-    | 0 => exact ⟨⟨1, .text, true⟩, by simp, rfl⟩
-    | 1 => exact ⟨⟨2, .bytes, true⟩, by simp, rfl⟩
-    | 2 => exact ⟨⟨3, .text, true⟩, by simp, rfl⟩
-    | 3 => exact ⟨⟨4, .text, true⟩, by simp, rfl⟩
-    | 4 => exact ⟨⟨5, .text, true⟩, by simp, rfl⟩
-    | 5 => simp at hreq
-    | 6 => exact ⟨⟨7, .text, true⟩, by simp, rfl⟩
-    | _ + 7 => simp at hlt
-  cases present : build.expectedPath with
-  | none =>
-    let s : ProtoSchema :=
-      [⟨1, .text, true⟩, ⟨2, .bytes, true⟩, ⟨3, .text, true⟩,
-       ⟨4, .text, true⟩, ⟨5, .text, true⟩, ⟨7, .text, true⟩]
-    let vs : HValues s :=
-      (build.source, digest, build.storeDir, build.derivationPath, build.outputName, build.policy, ())
-    have henc : encodeString (encodeString (encodeString (encodeString
-        (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest)
-        3 build.storeDir) 4 build.derivationPath) 5 build.outputName) 7 build.policy =
-        encodeSchema s vs := by
-      simp only [s, vs, encodeSchema, encodeSchemaAux, encodeField,
-        shouldEmit, Strict.FieldKind.encodeOne, Bool.true_or, ↓reduceIte]
-    simp only [present, Option.elim_none, henc] at fits ⊢
-    have hstrict := decodeStrict64_encodeSchema
-      #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6) none "build" s vs
-      (by decide) (by decide) (by simp [s, vs, AllRequiredEmitted, shouldEmit]) hcov
-      (fits64_all s vs fits) (fun _ h => by cases h)
-    unfold build?; rw [hstrict]
-    simp only [Except.toOption, Bind.bind, Option.bind, pure]
-    simp [WireBuild.iso, WireBuild.schema, projectSchema, Strict.FieldKind.lookupField,
-      s, vs, rawFields, shouldEmit, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload,
-      WireRoundtrip.fieldBytes?_cons_match, WireRoundtrip.fieldBytes?_cons_skip,
-      WireRoundtrip.fieldBytes?_nil, hutf8, canonical]
-    cases build; simp_all
-  | some p =>
-    let s : ProtoSchema :=
-      [⟨1, .text, true⟩, ⟨2, .bytes, true⟩, ⟨3, .text, true⟩,
-       ⟨4, .text, true⟩, ⟨5, .text, true⟩, ⟨6, .text, true⟩, ⟨7, .text, true⟩]
-    let vs : HValues s :=
-      (build.source, digest, build.storeDir, build.derivationPath, build.outputName, p, build.policy, ())
-    have henc : encodeString (encodeString (encodeString (encodeString (encodeString
-        (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest)
-        3 build.storeDir) 4 build.derivationPath) 5 build.outputName) 6 p) 7 build.policy =
-        encodeSchema s vs := by
-      simp only [s, vs, encodeSchema, encodeSchemaAux, encodeField,
-        shouldEmit, Strict.FieldKind.encodeOne, Bool.true_or, ↓reduceIte]
-    simp only [present, Option.elim_some, henc] at fits ⊢
-    have hstrict := decodeStrict64_encodeSchema
-      #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6) none "build" s vs
-      (by decide) (by decide) (by simp [s, vs, AllRequiredEmitted, shouldEmit])
-      (fun idx hlt hreq => let ⟨f, hf, hn⟩ := hcov idx hlt hreq; ⟨f, by simp [s]; simp at hf; tauto, hn⟩)
-      (fits64_all s vs fits) (fun _ h => by cases h)
-    unfold build?; rw [hstrict]
-    simp only [Except.toOption, Bind.bind, Option.bind, pure]
-    simp [WireBuild.iso, WireBuild.schema, projectSchema, Strict.FieldKind.lookupField,
-      s, vs, rawFields, shouldEmit, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload,
-      WireRoundtrip.fieldBytes?_cons_match, WireRoundtrip.fieldBytes?_cons_skip,
-      hutf8, canonical]
-    cases build; simp_all
+  -- The server emits field 6 even for a *present* empty path. When absent,
+  -- encode the implicit default with emission disabled. Projection ignores this bit.
+  let s : ProtoSchema :=
+    [⟨1, .text, true⟩, ⟨2, .bytes, true⟩, ⟨3, .text, true⟩, ⟨4, .text, true⟩,
+     ⟨5, .text, true⟩, ⟨6, .text, build.expectedPath.isSome⟩, ⟨7, .text, true⟩]
+  let vs : HValues s := (build.source, digest, build.storeDir, build.derivationPath,
+    build.outputName, build.expectedPath.getD "", build.policy, ())
+  let prefixBytes := encodeString (encodeString (encodeString
+    (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest)
+    3 build.storeDir) 4 build.derivationPath) 5 build.outputName
+  have henc : encodeString (build.expectedPath.elim prefixBytes (encodeString prefixBytes 6)) 7 build.policy =
+      encodeSchema s vs := by
+    dsimp only [s, vs]; cases build.expectedPath <;> rfl
+  rw [henc] at fits ⊢
+  have hstrict := decodeStrict64_encodeSchema
+    (denseKinds WireBuild.schema) (· != 6) none "build" s vs
+    (by dsimp only [s]; cases build.expectedPath.isSome <;> decide)
+    (by dsimp only [s]; cases build.expectedPath.isSome <;> decide)
+    (by simp [s, vs, AllRequiredEmitted, shouldEmit])
+    (by dsimp only [s]; cases build.expectedPath.isSome <;> decide)
+    (fits64_all s vs fits) (fun _ h => by cases h)
+  unfold build?; rw [hstrict]
+  have proj : WireBuild.iso.project (rawFields s vs).toArray = WireBuild.iso.ofValues vs :=
+    congrArg WireBuild.iso.ofValues
+      (projectSchema_rawFields s vs (by dsimp only [s]; cases build.expectedPath.isSome <;> decide))
+  simp only [Except.toOption, Bind.bind, Option.bind, proj]
+  cases present : build.expectedPath <;>
+    simp [WireBuild.iso, s, vs, rawFields, shouldEmit, Strict.FieldKind.isDefault, present,
+      Strict.FieldKind.wireType, WireRoundtrip.fieldBytes?_cons_match,
+      WireRoundtrip.fieldBytes?_cons_skip, WireRoundtrip.fieldBytes?_nil, canonical] <;>
+    (cases build; dsimp only at present dest; cases present; cases dest; rfl)
 
 private def grantBytes (g : Grant) : ByteArray := encodeBool (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)) 3 g.chargeHeld
 
@@ -311,23 +271,15 @@ private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) : gra
     simp only [grantBytes, number, s, vs, encodeSchema, encodeSchemaAux, encodeField,
       shouldEmit, Strict.FieldKind.encodeOne, encodeUInt64, Bool.true_or, ↓reduceIte]
   rw [henc] at fits ⊢
-  have hstrict := decodeStrict64_encodeSchema #[.uint64, .text, .bool] (fun _ => true) none "grant" s vs
+  have hstrict := decodeStrict64_encodeSchema (denseKinds WireGrant.schema) (fun _ => true) none "grant" s vs
     (by decide) (by decide) (by simp [s, vs, AllRequiredEmitted, shouldEmit])
-    (by intro idx hlt _; match idx with
-        | 0 => exact ⟨⟨1, .uint64, true⟩, by simp [s], rfl⟩
-        | 1 => exact ⟨⟨2, .text, true⟩, by simp [s], rfl⟩
-        | 2 => exact ⟨⟨3, .bool, true⟩, by simp [s], rfl⟩
-        | _ + 3 => simp at hlt)
+    (by decide)
     (fits64_all s vs fits) (fun _ h => by cases h)
-  have hproj := projectSchema_rawFields s vs (by decide)
-  unfold grant?; rw [hstrict]
-  simp only [Except.toOption, Bind.bind, Option.bind, WireGrant.schema]
-  change (do
-    let wg := WireGrant.iso.ofValues (projectSchema (rawFields s vs).toArray s)
-    let .ok n := Strict.canonicalNat wg.assignment "assignment" | none
-    return (⟨wg.operation, n, wg.charge_held⟩ : Grant)) = some g
-  rw [hproj]; dsimp only [WireGrant.iso, vs]
-  rw [WireRoundtrip.canonicalNat_toString]; rfl
+  have proj : WireGrant.iso.project (rawFields s vs).toArray = WireGrant.iso.ofValues vs :=
+    congrArg WireGrant.iso.ofValues (projectSchema_rawFields s vs (by decide))
+  unfold grant? MessageIso.decodeDense; rw [hstrict]
+  simp only [Functor.map, Except.map, Except.toOption, Bind.bind, Option.bind, proj]
+  dsimp only [WireGrant.iso, vs]; rw [WireRoundtrip.canonicalNat_toString]; rfl
 
 private theorem decision_read (d : Hydra.Completion.Observation) : decision? (decisionTag d).toUInt64 = some d := by
   cases d with | terminal outcome => cases outcome <;> rfl | _ => rfl

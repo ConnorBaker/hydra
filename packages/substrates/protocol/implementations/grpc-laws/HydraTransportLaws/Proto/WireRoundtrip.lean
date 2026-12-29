@@ -148,24 +148,18 @@ public theorem extract_mid (pre mid post : ByteArray) :
     _ = (mid ++ post).extract 0 mid.size := ByteArray.extract_append_size_add
     _ = mid := ByteArray.extract_append_eq_left rfl
 
+/-- Under the cursor bound both parsers copy the same bytes, including at EOF. -/
+public theorem slice_sub_extract {b : ByteArray} {i n : Nat} (fits : i + n ≤ b.size) :
+    ((Bytes.Slice.ofByteArray b).sub i n).toByteArray = b.extract i (i + n) := by
+  simp only [Bytes.Slice.sub, Bytes.Slice.toByteArray, Bytes.Slice.ofByteArray, Nat.zero_add,
+    Nat.min_eq_right fits]
+  split
+  · rename_i h; rw [show i = b.size by omega, show b.size + n = b.size by omega]
+  · rfl
+
 private theorem slice_sub_mid (pre mid post : ByteArray) :
     ((Bytes.Slice.ofByteArray (pre ++ mid ++ post)).sub pre.size mid.size).toByteArray = mid := by
-  unfold Bytes.Slice.sub Bytes.Slice.ofByteArray Bytes.Slice.toByteArray
-  dsimp only
-  have hsz : (pre ++ mid ++ post).size = pre.size + mid.size + post.size := by
-    simp [ByteArray.size_append]
-  have hmin : min (pre ++ mid ++ post).size (pre.size + mid.size) = pre.size + mid.size := by
-    omega
-  simp only [Nat.zero_add, hmin]
-  split
-  · rename_i hge
-    have h0 : mid.size = 0 := by omega
-    have hme : mid = ByteArray.empty := ByteArray.ext (Array.eq_empty_of_size_eq_zero h0)
-    subst hme
-    change (pre ++ ByteArray.empty ++ post).extract _ _ = ByteArray.empty
-    exact ByteArray.ext (Array.eq_empty_of_size_eq_zero (by simp))
-  · have h := extract_mid pre mid post
-    simpa [Nat.zero_add] using h
+  rw [slice_sub_extract (by simp only [ByteArray.size_append]; omega), extract_mid]
 
 public theorem slice_size_ofByteArray (b : ByteArray) :
     (Bytes.Slice.ofByteArray b).size = b.size := by
@@ -173,190 +167,81 @@ public theorem slice_size_ofByteArray (b : ByteArray) :
 
 /-! ### `decodeVarint` round-trip -/
 
-private theorem bitvec64_getLsbD_shiftLeft (x s : BitVec 64) (i : Nat) (hi : i < 64) :
-    (x <<< (s % 64#64)).getLsbD i =
-      (!decide (i < s.toNat % 64) && x.getLsbD (i - s.toNat % 64)) := by
-  rw [BitVec.getLsbD_shiftLeft', BitVec.toNat_umod]
-  simp [hi]
-
 private theorem shift_step_eq (v shift : UInt64) (hshift : shift.toNat + 7 < 64) :
     ((v &&& 0x7f) <<< shift) ||| ((v >>> 7) <<< (shift + 7)) = v <<< shift := by
-  apply UInt64.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  have hsm : shift.toBitVec.toNat % 64 = shift.toNat := by
-    change shift.toNat % 64 = shift.toNat
-    exact Nat.mod_eq_of_lt (by omega)
-  have hsm7 : (shift + 7).toBitVec.toNat % 64 = shift.toNat + 7 := by
-    have hadd : (shift + 7).toNat = shift.toNat + 7 := by
-      rw [UInt64.toNat_add]
-      change (shift.toNat + 7) % 2 ^ 64 = shift.toNat + 7
-      exact Nat.mod_eq_of_lt (by omega)
-    change (shift + 7).toNat % 64 = shift.toNat + 7
-    rw [hadd, Nat.mod_eq_of_lt hshift]
-  have h7f : ∀ j, (0x7f : BitVec 64).getLsbD j = decide (j < 7) := by
-    intro j
-    rw [show (0x7f : BitVec 64) = BitVec.ofNat 64 (2 ^ 7 - 1) from rfl,
-      BitVec.getLsbD_ofNat, Nat.testBit_two_pow_sub_one]
-    by_cases hj : j < 7
-    · simp [hj, show j < 64 by omega]
-    · simp [hj]
-  have hshiftL : ∀ (a b : UInt64),
-      (a <<< b).toBitVec.getLsbD i =
-        (!decide (i < b.toBitVec.toNat % 64) && a.toBitVec.getLsbD (i - b.toBitVec.toNat % 64)) := by
-    intro a b
-    rw [UInt64.toBitVec_shiftLeft]
-    exact bitvec64_getLsbD_shiftLeft a.toBitVec b.toBitVec i hi
-  rw [UInt64.toBitVec_or, BitVec.getLsbD_or,
-    hshiftL (v &&& 0x7f) shift,
-    hshiftL (v >>> 7) (shift + 7),
-    hshiftL v shift,
-    hsm, hsm7,
-    UInt64.toBitVec_and, BitVec.getLsbD_and,
-    UInt64.toBitVec_shiftRight,
-    show (v.toBitVec >>> (UInt64.toBitVec 7 % 64)).getLsbD (i - (shift.toNat + 7)) =
-      v.toBitVec.getLsbD (7 + (i - (shift.toNat + 7))) from by
-        change (v.toBitVec >>> 7).getLsbD (i - (shift.toNat + 7)) = _
-        rw [BitVec.getLsbD_ushiftRight],
-    show (0x7f : UInt64).toBitVec = (0x7f : BitVec 64) from rfl, h7f]
-  by_cases h1 : i < shift.toNat
-  · simp [h1, show i < shift.toNat + 7 by omega]
-  · by_cases h2 : i < shift.toNat + 7
-    · simp [h1, h2, show i - shift.toNat < 7 by omega]
-    · simp [h1, h2, show ¬(i - shift.toNat < 7) by omega,
-        show 7 + (i - (shift.toNat + 7)) = i - shift.toNat by omega]
+  have lt : (7 : UInt64).toNat + shift.toNat < 64 := Nat.add_comm _ _ ▸ hshift
+  rw [UInt64.add_comm shift, UInt64.shiftLeft_add_of_toNat_lt lt, ← UInt64.shiftLeft_or, UInt64.or_comm]
+  suffices (v >>> 7) <<< 7 ||| v &&& 0x7f = v by rw [this]
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_or, UInt64.toNat_shiftLeft, UInt64.toNat_shiftRight, UInt64.toNat_and]
+  change ((v.toNat >>> 7) <<< 7) % 2^64 ||| (v.toNat &&& (2^7 - 1)) = _
+  rw [Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt (show (v.toNat >>> 7) <<< 7 < 2^64 by
+      rw [Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]; have := v.toNat_lt; omega),
+    ← Nat.shiftLeft_add_eq_or_of_lt (Nat.mod_lt v.toNat (Nat.two_pow_pos 7)), Nat.shiftLeft_eq,
+    Nat.shiftRight_eq_div_pow]
+  omega
 
 private theorem low7_toUInt64_small (v : UInt64) (hsmall : v < 0x80) :
     (v.toUInt8 &&& 0x80) = 0 ∧ (v.toUInt8.toUInt64 &&& 0x7f) = v := by
   have hlt : v.toNat < 128 := UInt64.lt_iff_toNat_lt.mp hsmall
+  have low : v.toUInt8 &&& 0x7f = v.toUInt8 := by
+    apply UInt8.toNat_inj.mp; rw [UInt8.toNat_and, UInt64.toNat_toUInt8]
+    exact Nat.and_two_pow_sub_one_of_lt_two_pow (n := 7) (by omega)
   constructor
-  · apply UInt8.toNat_inj.mp
-    rw [UInt8.toNat_and, UInt64.toNat_toUInt8, UInt8.toNat_zero]
-    change (v.toNat % 256) &&& 128 = 0
-    rw [Nat.mod_eq_of_lt (by omega)]
-    apply Nat.eq_of_testBit_eq
-    intro i
-    rw [Nat.testBit_and, Nat.zero_testBit, show (128 : Nat) = 2 ^ 7 from rfl, Nat.testBit_two_pow]
-    by_cases hi : 7 = i
-    · subst hi; simp [Nat.testBit_lt_two_pow (show v.toNat < 2 ^ 7 from hlt)]
-    · simp [hi]
-  · apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_and, UInt8.toNat_toUInt64, UInt64.toNat_toUInt8]
-    change ((v.toNat % 256) &&& (2 ^ 7 - 1)) = v.toNat
-    rw [Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt (show v.toNat < 256 by omega),
-      Nat.mod_eq_of_lt (show v.toNat < 2 ^ 7 from hlt)]
-
-private theorem cont_byte_toNat (v : UInt64) :
-    ((v.toUInt8 &&& 0x7f) ||| 0x80).toNat = v.toNat % 128 + 128 := by
-  rw [UInt8.toNat_or, UInt8.toNat_and, UInt64.toNat_toUInt8]
-  change ((v.toNat % 256 &&& (2 ^ 7 - 1)) ||| 2 ^ 7) = v.toNat % 128 + 128
-  rw [Nat.and_two_pow_sub_one_eq_mod]
-  have hm : v.toNat % 256 % 128 = v.toNat % 128 :=
-    Nat.mod_mod_of_dvd v.toNat (by decide : 128 ∣ 256)
-  change (v.toNat % 256 % 128 ||| 2 ^ 7) = v.toNat % 128 + 128
-  rw [hm]
-  exact Nat.or_two_pow_eq_add_of_lt (Nat.mod_lt _ (by decide))
+  · conv => lhs; lhs; rw [← low]
+    rw [UInt8.and_assoc]; exact UInt8.and_zero
+  · rw [show (0x7f : UInt64) = (0x7f : UInt8).toUInt64 from rfl, ← UInt8.toUInt64_and, low]
+    apply UInt64.toNat_inj.mp; rw [UInt8.toNat_toUInt64, UInt64.toNat_toUInt8]; omega
 
 private theorem cont_byte_props (v : UInt64) :
     let b := (v.toUInt8 &&& 0x7f) ||| 0x80
     (b &&& 0x80) ≠ 0 ∧ (b.toUInt64 &&& 0x7f) = (v &&& 0x7f) := by
-  intro b
-  have hb : b.toNat = v.toNat % 128 + 128 := cont_byte_toNat v
+  dsimp only
   constructor
-  · intro hz
-    have h := congrArg UInt8.toNat hz
-    rw [UInt8.toNat_and, UInt8.toNat_zero] at h
-    have hbit : ((b.toNat &&& 128).testBit 7) = false := by
-      change (b &&& 0x80).toNat.testBit 7 = false
-      rw [UInt8.toNat_and, h]
-      simp
-    rw [Nat.testBit_and, show (128 : Nat) = 2 ^ 7 from rfl, Nat.testBit_two_pow] at hbit
-    simp only [decide_true, Bool.and_true] at hbit
-    have ht : (b.toNat.testBit 7) = true := by
-      rw [hb, Nat.testBit_eq_decide_div_mod_eq, show (2 ^ 7 : Nat) = 128 from rfl]
-      have : (v.toNat % 128 + 128) / 128 = 1 := by omega
-      simp [this]
-    rw [ht] at hbit; cases hbit
+  · intro h
+    have := congrArg UInt8.toNat h
+    rw [UInt8.toNat_and, UInt8.toNat_or, Nat.and_or_distrib_right] at this
+    exact absurd (Nat.or_eq_zero_iff.mp this).2 (by decide)
   · apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_and, UInt8.toNat_toUInt64, UInt64.toNat_and]
-    change b.toNat &&& (2 ^ 7 - 1) = v.toNat &&& (2 ^ 7 - 1)
-    rw [Nat.and_two_pow_sub_one_eq_mod, Nat.and_two_pow_sub_one_eq_mod, hb]
-    omega
+    rw [UInt64.toNat_and, UInt8.toNat_toUInt64, UInt8.toNat_or, UInt8.toNat_and,
+      UInt64.toNat_toUInt8, UInt64.toNat_and, Nat.and_or_distrib_right]
+    change (v.toNat % 256 &&& (2^7 - 1)) &&& (2^7 - 1) ||| 0 = v.toNat &&& (2^7 - 1)
+    simp only [Nat.and_two_pow_sub_one_eq_mod, Nat.or_zero]; omega
 
+/-- A ten-byte read consumes seven bits of shift per byte of fuel. On a
+continuation there must be another byte, so the next shift is at most 63. -/
 private theorem decodeVarintGo_encodeVarint (fuel : Nat) (v : UInt64)
     (pre post : ByteArray) (shift acc : UInt64)
-    (hshift : shift.toNat < 64)
-    (hbound : v.toNat < 2 ^ (64 - shift.toNat))
-    (hfits : v.toNat < 128 ^ fuel)
-    (hpos : 0 < fuel) :
-    decodeVarintGo fuel (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post))
-      pre.size shift acc =
+    (budget : shift.toNat + 7 * fuel = 70)
+    (fits : v.toNat < 128 ^ fuel) (pos : 0 < fuel) :
+    decodeVarintGo fuel (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)) pre.size shift acc =
       .ok (acc ||| (v <<< shift), (encodeVarint pre v).size) := by
   induction fuel generalizing v pre shift acc with
   | zero => omega
   | succ fuel ih =>
-    unfold decodeVarintGo
-    by_cases hsmall : v < 0x80
-    · have henc : encodeVarint pre v = pre.push v.toUInt8 := by
-        rw [encodeVarint, dite_eq_left hsmall]
-      have hget : (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)).get? pre.size =
-          some v.toUInt8 := by
-        rw [henc]; exact slice_get?_mid pre v.toUInt8 post
-      obtain ⟨hflag, hval⟩ := low7_toUInt64_small v hsmall
-      rw [hget]
-      dsimp only
-      rw [hval, hflag]
-      simp [henc, ByteArray.size_push]
-    · let b := (v.toUInt8 &&& 0x7f) ||| 0x80
-      have henc : encodeVarint pre v = encodeVarint (pre.push b) (v >>> 7) := by
-        rw [encodeVarint, dite_eq_right hsmall]
-      have hget : (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)).get? pre.size = some b := by
-        rw [henc, encodeVarint_eq_append (pre.push b) (v >>> 7), ByteArray.append_assoc]
-        exact slice_get?_mid pre b (encodeVarint ByteArray.empty (v >>> 7) ++ post)
-      obtain ⟨hflag, hval⟩ := cont_byte_props v
-      have hbeq : (b &&& 0x80 == 0) = false := by
-        cases h : (b &&& 0x80 == 0) with
-        | false => rfl
-        | true => exact absurd (beq_iff_eq.mp h) hflag
-      have hge128 : 128 ≤ v.toNat := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hsmall)
-      have hshift7 : shift.toNat + 7 < 64 :=
-        Decidable.byContradiction fun h => by
-          have hle : 64 - shift.toNat ≤ 7 := by omega
-          have hpow : 2 ^ (64 - shift.toNat) ≤ 2 ^ 7 := Nat.pow_le_pow_right (by decide) hle
-          have hlt128 : v.toNat < 128 := Nat.lt_of_lt_of_le hbound hpow
-          omega
-      have hsh' : (shift + 7).toNat = shift.toNat + 7 := by
-        rw [UInt64.toNat_add]
-        change (shift.toNat + 7) % 2 ^ 64 = shift.toNat + 7
-        exact Nat.mod_eq_of_lt (by omega)
-      have hdiv : (v >>> 7).toNat = v.toNat / 128 := by
-        simp [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
-      have hbound' : (v >>> 7).toNat < 2 ^ (64 - (shift + 7).toNat) := by
-        rw [hdiv, hsh']
-        have hmul : 2 ^ (64 - shift.toNat) = 2 ^ (64 - (shift.toNat + 7)) * 128 := by
-          rw [show (128 : Nat) = 2 ^ 7 from rfl, ← Nat.pow_add]
-          congr 1; omega
-        exact (Nat.div_lt_iff_lt_mul (by decide : 0 < 128)).mpr (hmul ▸ hbound)
-      have hfits' : (v >>> 7).toNat < 128 ^ fuel := by
-        rw [hdiv]
-        rw [Nat.pow_succ] at hfits
-        exact (Nat.div_lt_iff_lt_mul (by decide : 0 < 128)).mpr hfits
-      have hpos' : 0 < fuel := by
+    rw [encodeVarint]
+    split
+    · rename_i small
+      obtain ⟨flag, value⟩ := low7_toUInt64_small v small
+      rw [decodeVarintGo, slice_get?_mid]; dsimp only; rw [value, flag, ite_eq_left (by decide), ByteArray.size_push]
+    · rename_i large
+      let b := (v.toUInt8 &&& 0x7f) ||| 0x80
+      have get : (Bytes.Slice.ofByteArray (encodeVarint (pre.push b) (v >>> 7) ++ post)).get? pre.size = some b := by
+        rw [encodeVarint_eq_append, ByteArray.append_assoc, slice_get?_mid]
+      obtain ⟨flag, value⟩ := cont_byte_props v
+      have more : 0 < fuel := by
         cases fuel with
-        | zero => simp at hfits; exact absurd (UInt64.lt_iff_toNat_lt.mpr hfits) hsmall
+        | zero => exact absurd (UInt64.lt_iff_toNat_lt.mpr fits) large
         | succ => omega
-      rw [hget]
-      dsimp only
-      rw [hval, hbeq]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [henc]
-      have hsz : (pre.push b).size = pre.size + 1 := ByteArray.size_push
-      rw [← hsz]
-      have hrec := ih (v >>> 7) (pre.push b) (shift + 7)
-        (acc ||| ((v &&& 0x7f) <<< shift)) (by rw [hsh']; omega) hbound' hfits' hpos'
-      rw [hrec]
-      congr 1; congr 1
-      rw [UInt64.or_assoc, shift_step_eq v shift hshift7]
+      have lt : shift.toNat + 7 < 64 := by omega
+      have next : (shift + 7).toNat = shift.toNat + 7 := by
+        rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by change shift.toNat + 7 < 2^64; omega)
+      have fits' : (v >>> 7).toNat < 128 ^ fuel := by
+        rw [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul (Nat.two_pow_pos _)]
+        exact Nat.pow_succ 128 fuel ▸ fits
+      rw [decodeVarintGo, get]; dsimp only
+      rw [value, ite_eq_right (by exact fun h => flag (beq_iff_eq.mp h)), ← ByteArray.size_push (b := b),
+        ih _ _ (shift + 7) _ (by rw [next]; omega) fits' more, UInt64.or_assoc, shift_step_eq v shift lt]
 
 /-- Round-trip law for `Proto.Wire.decodeVarint` over `Proto.Wire.encodeVarint`
 with arbitrary prefix and suffix bytes. -/
@@ -364,7 +249,7 @@ public theorem decodeVarint_encodeVarint (v : UInt64) (pre post : ByteArray) :
     decodeVarint (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)) pre.size =
       .ok (v, (encodeVarint pre v).size) := by
   unfold decodeVarint
-  have h := decodeVarintGo_encodeVarint 10 v pre post 0 0 (by decide) v.toNat_lt
+  have h := decodeVarintGo_encodeVarint 10 v pre post 0 0 (by decide)
     (Nat.lt_trans v.toNat_lt (by decide)) (by decide)
   simpa [UInt64.shiftLeft_zero, UInt64.zero_or] using h
 
@@ -407,12 +292,8 @@ public theorem readUInt64_encodeVarint (v : UInt64)
       .ok (v, pre.size + (encodeVarint ByteArray.empty v).size) := by
   unfold Strict.readUInt64
   rw [decodeVarint_append v pre post]
-  have hdiff : pre.size + (encodeVarint ByteArray.empty v).size - pre.size =
-      (encodeVarint ByteArray.empty v).size := by omega
-  have hsub : ((Bytes.Slice.ofByteArray (pre ++ encodeVarint ByteArray.empty v ++ post)).sub
-      pre.size (encodeVarint ByteArray.empty v).size).toByteArray =
-      encodeVarint ByteArray.empty v := slice_sub_mid pre (encodeVarint ByteArray.empty v) post
-  simp only [bind, Except.bind, pure, Except.pure, hdiff, hsub, beq_self_eq_true, ↓reduceIte]
+  simp only [bind, Except.bind, Nat.add_sub_cancel_left, slice_sub_mid, beq_self_eq_true, ↓reduceIte]
+  rfl
 
 /-- `Strict.readBool` round-trips canonical single-byte boolean varints (`0` or `1`). -/
 public theorem readBool_encodeVarint (v : Bool)
@@ -426,15 +307,9 @@ public theorem readBool_encodeVarint (v : Bool)
   unfold Strict.readBool
   rw [decodeVarint_append _ pre post]
   have hle : ((if v then (1 : UInt32) else 0).toUInt64).toNat ≤ 1 := by cases v <;> decide
-  have hdiff : pre.size + (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size - pre.size =
-      (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size := by omega
-  have hsub : ((Bytes.Slice.ofByteArray
-      (pre ++ encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64 ++ post)).sub
-      pre.size (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size).toByteArray =
-      encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64 :=
-    slice_sub_mid pre (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64) post
-  simp only [bind, Except.bind, pure, Except.pure, hle, hdiff, hsub,
-    decide_true, beq_self_eq_true, Bool.true_and, ↓reduceIte]
+  simp only [bind, Except.bind, Nat.add_sub_cancel_left, slice_sub_mid, hle, decide_true,
+    Bool.true_and, beq_self_eq_true, ↓reduceIte]
+  rfl
 
 /-! ### Key decoding and `decodeFieldsAux` step lemmas -/
 
@@ -463,49 +338,76 @@ public theorem decodeFieldsAux_end (buf : ByteArray) (out : Array Field) :
   unfold decodeFieldsAux
   simp [slice_size_ofByteArray]
 
-private theorem decodeFieldsAux_key (field : Nat) (hf : field < 2 ^ 29) (wt : WireType)
-    (pre tail : ByteArray) (out : Array Field)
-    (hwt : wt = .varint ∨ wt = .lengthDelimited) :
-    let keyBytes := encodeKey ByteArray.empty field wt
-    let buf := pre ++ keyBytes ++ tail
-    let pos1 := pre.size + keyBytes.size
-    decodeFieldsAux (Bytes.Slice.ofByteArray buf) pre.size out =
-      match wt with
-      | .varint =>
-        match decodeVarint (Bytes.Slice.ofByteArray buf) pos1 with
-        | .error e => .error e
-        | .ok (v, pos2) => decodeFieldsAux (Bytes.Slice.ofByteArray buf) pos2
-            (out.push ⟨field, .varint, encodeVarint ByteArray.empty v⟩)
-      | .lengthDelimited =>
-        match decodeVarint (Bytes.Slice.ofByteArray buf) pos1 with
-        | .error e => .error e
-        | .ok (len, pos2) =>
-          let finish := pos2 + len.toNat
-          if finish > (Bytes.Slice.ofByteArray buf).size then .error "trunc ld"
-          else decodeFieldsAux (Bytes.Slice.ofByteArray buf) finish
-            (out.push ⟨field, .lengthDelimited,
-              ((Bytes.Slice.ofByteArray buf).sub pos2 len.toNat).toByteArray⟩)
-      | _ => .error "" := by
-  let key := ((field <<< 3) + wt.toNat).toUInt64
-  let keyBytes := encodeKey ByteArray.empty field wt
-  let buf := pre ++ keyBytes ++ tail
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hlt : pre.size < (Bytes.Slice.ofByteArray buf).size := by
-    rw [slice_size_ofByteArray]; simp only [buf, ByteArray.size_append]; omega
-  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray buf) pre.size =
-      .ok (key, pre.size + keyBytes.size) := decodeVarint_append key pre tail
-  obtain ⟨hfn, hwtNat, _⟩ := key_decode_parts field hf wt
-  dsimp only; rw [decodeFieldsAux, dite_eq_left hlt]
+/-! These equations use successes of the actual varint reads, not canonical
+encodings. They apply both to round trips and to arbitrary strict input. -/
+
+private theorem varint_start {s : Bytes.Slice} {pos start : Nat} {key : UInt64}
+    (h : decodeVarint s pos = .ok (key, start)) : pos < s.size := by
+  apply Decidable.byContradiction; intro hbad
+  have hg : s.get? pos = none := by simp [Bytes.Slice.get?, hbad]
+  change decodeVarintGo (9+1) _ _ _ _ = _ at h
+  rw [decodeVarintGo, hg] at h; cases h
+
+private theorem wire_key_parts (key : UInt64) :
+    (key >>> 3).toNat = key.toNat / 8 ∧ (key &&& 7).toNat = key.toNat % 8 := by
+  constructor
+  · rw [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]; rfl
+  · rw [UInt64.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod _ 3
+
+public theorem decodeFieldsAux_varint {s : Bytes.Slice} {pos start finish : Nat} {key v : UInt64}
+    (h : decodeVarint s pos = .ok (key, start)) (wire : key.toNat % 8 = 0)
+    (hv : decodeVarint s start = .ok (v, finish)) (out : Array Field) :
+    decodeFieldsAux s pos out = decodeFieldsAux s finish
+      (out.push ⟨key.toNat / 8, .varint, encodeVarint ByteArray.empty v⟩) := by
+  obtain ⟨hn, hw⟩ := wire_key_parts key
+  rw [decodeFieldsAux, dite_eq_left (varint_start h)]
   split
-  · rename_i _ hbad; rw [hdec1] at hbad; cases hbad
-  · rename_i _ _ hok1
-    rw [hdec1] at hok1; cases hok1
-    dsimp only; rw [hfn, hwtNat]
-    rcases hwt with rfl | rfl <;> (
-      simp only [WireType.toNat, show ¬(0 > 5) by decide, show ¬(2 > 5) by decide, ↓reduceIte]
-      dsimp only [keyBytes, buf]
-      cases decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeKey ByteArray.empty field _ ++ tail))
-        (pre.size + (encodeKey ByteArray.empty field _).size) <;> rfl)
+  · rename_i _ hbad; rw [h] at hbad; cases hbad
+  · rename_i _ _ hkey; rw [h] at hkey; cases hkey
+    simp only [hn, hw, wire, show ¬(0 > 5) by decide, ↓reduceIte]
+    split
+    · rename_i _ hbad; rw [hv] at hbad; cases hbad
+    · rename_i _ _ hp; rw [hv] at hp; cases hp; rfl
+
+public theorem decodeFieldsAux_lengthDelimited {s : Bytes.Slice} {pos start next : Nat} {key len : UInt64}
+    (h : decodeVarint s pos = .ok (key, start)) (wire : key.toNat % 8 = 2)
+    (hv : decodeVarint s start = .ok (len, next)) (bound : next + len.toNat ≤ s.size) (out : Array Field) :
+    decodeFieldsAux s pos out = decodeFieldsAux s (next + len.toNat)
+      (out.push ⟨key.toNat / 8, .lengthDelimited, (s.sub next len.toNat).toByteArray⟩) := by
+  obtain ⟨hn, hw⟩ := wire_key_parts key
+  rw [decodeFieldsAux, dite_eq_left (varint_start h)]
+  split
+  · rename_i _ hbad; rw [h] at hbad; cases hbad
+  · rename_i _ _ hkey; rw [h] at hkey; cases hkey
+    simp only [hn, hw, wire, show ¬(2 > 5) by decide, ↓reduceIte]
+    split
+    · rename_i _ hbad; rw [hv] at hbad; cases hbad
+    · rename_i _ _ hp; rw [hv] at hp; cases hp; rw [ite_eq_right (Nat.not_lt_of_le bound)]
+
+public theorem decodeFieldsAux_fixed {s : Bytes.Slice} {pos start width : Nat} {key : UInt64}
+    (h : decodeVarint s pos = .ok (key, start))
+    (wire : key.toNat % 8 = 1 ∧ width = 8 ∨ key.toNat % 8 = 5 ∧ width = 4)
+    (bound : start + width ≤ s.size) (out : Array Field) :
+    ∃ f : Field, f.number = key.toNat / 8 ∧
+      decodeFieldsAux s pos out = decodeFieldsAux s (start + width) (out.push f) := by
+  obtain ⟨hn, hw⟩ := wire_key_parts key
+  rw [decodeFieldsAux, dite_eq_left (varint_start h)]
+  split
+  · rename_i _ hbad; rw [h] at hbad; cases hbad
+  · rename_i _ _ hkey; rw [h] at hkey; cases hkey
+    rcases wire with ⟨w, rfl⟩ | ⟨w, rfl⟩ <;>
+      simp only [hn, hw, w, show ¬(1 > 5) by decide, show ¬(5 > 5) by decide, ↓reduceIte, Nat.not_lt_of_le bound] <;>
+      exact ⟨_, rfl, rfl⟩
+
+private theorem readKey (field : Nat) (hf : field < 2 ^ 29) (wt : WireType)
+    (pre tail : ByteArray) :
+    let key := ((field <<< 3) + wt.toNat).toUInt64
+    let bytes := encodeKey ByteArray.empty field wt
+    decodeVarint (Bytes.Slice.ofByteArray (pre ++ bytes ++ tail)) pre.size =
+      .ok (key, pre.size + bytes.size) ∧ key.toNat / 8 = field ∧ key.toNat % 8 = wt.toNat := by
+  obtain ⟨hn, hw, _⟩ := key_decode_parts field hf wt
+  obtain ⟨hn', hw'⟩ := wire_key_parts ((field <<< 3) + wt.toNat).toUInt64
+  exact ⟨decodeVarint_append _ pre tail, hn'.symm.trans hn, hw'.symm.trans hw⟩
 
 /-- One `decodeFieldsAux` step across an `encodeUInt64` field. -/
 public theorem decodeFieldsAux_step_uint64 (field : Nat) (hf : field < 2 ^ 29)
@@ -527,9 +429,9 @@ public theorem decodeFieldsAux_step_uint64 (field : Nat) (hf : field < 2 ^ 29)
     rw [henc, ByteArray.size_append]; omega
   rw [show pre ++ encodeVarint keyBytes v ++ post = pre ++ keyBytes ++ (valBytes ++ post) by
     rw [henc]; simp only [ByteArray.append_assoc]]
-  rw [decodeFieldsAux_key field hf .varint pre (valBytes ++ post) out (.inl rfl)]
-  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
-    simp only [ByteArray.append_assoc], hdec2, hsz]
+  obtain ⟨hk, hn, hw⟩ := readKey field hf .varint pre (valBytes ++ post)
+  rw [ByteArray.append_assoc] at hdec2
+  rw [decodeFieldsAux_varint hk hw hdec2, hn, hsz]
 
 /-- One `decodeFieldsAux` step across an `encodeUInt32` field. -/
 public theorem decodeFieldsAux_step_uint32 (field : Nat) (hf : field < 2 ^ 29)
@@ -574,15 +476,10 @@ public theorem decodeFieldsAux_step_bytes (field : Nat) (hf : field < 2 ^ 29)
     rw [henc, ByteArray.size_append, ByteArray.size_append]; omega
   rw [show pre ++ encodeBytes ByteArray.empty field b ++ post = pre ++ keyBytes ++ (lenBytes ++ b ++ post) by
     rw [henc]; simp only [ByteArray.append_assoc]]
-  rw [decodeFieldsAux_key field hf .lengthDelimited pre (lenBytes ++ b ++ post) out (.inr rfl)]
-  dsimp only
-  rw [show pre ++ keyBytes ++ (lenBytes ++ b ++ post) = (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) by
-    simp only [ByteArray.append_assoc], hdec2]
-  dsimp only
-  rw [hlen]
-  rw [show (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) = (pre ++ keyBytes ++ lenBytes) ++ b ++ post by
-    simp only [ByteArray.append_assoc]]
-  simp only [hfit, ↓reduceIte, hsub, hsz]
+  obtain ⟨hk, hn, hw⟩ := readKey field hf .lengthDelimited pre (lenBytes ++ b ++ post)
+  simp only [ByteArray.append_assoc] at hk hdec2 hfit hsub ⊢
+  rw [decodeFieldsAux_lengthDelimited hk hw hdec2 (by rw [hlen]; exact Nat.le_of_not_lt hfit),
+    hn, hlen, hsub, hsz]
 
 /-- One `decodeFieldsAux` step across an `encodeString` field. -/
 public theorem decodeFieldsAux_step_string (field : Nat) (hf : field < 2 ^ 29)

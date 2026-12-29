@@ -343,27 +343,36 @@ public theorem portfolio_separated : PortfolioSeparated := by
   let history (label : String) (pin : Option RangePin) : ScheduledConfig.History :=
     let target := Hydra.Sql.Postgres.ServiceTarget.mk label "services"
     ⟨target, target, label ++ "-eval", label ++ "-build", label, "pool", #[], none, pin⟩
-  let member (label : String) (p : RangePin) : Member :=
+  let member (label : String) (p : RangePin) : Option Member := do
     let c : Config := ⟨history label (some p), history "shared" none, "wire", "scope",
       ⟨"worker", 0, 1, #[]⟩, ⟨"shared", "profile", ["ci"], "out", "store", "store", #[]⟩, none⟩
-    ⟨"p", label, { registry := .postgres none (.target c.evaluator.registry) }, c, false, none, true, none⟩
-  let pair (m : Member) := validPortfolioMembers #[member "a" a, m]
-  let crossed := member "b" swapped
+    let remote ← (Hydra.Web.Jobsets.RemoteConfig.check {
+      registry := .postgres none (.target c.evaluator.registry) }).toOption
+    return ⟨"p", label, remote, c, false, none, true, none⟩
+  let some firstA := member "a" a | return false
+  let some duplicate := member "b" a | return false
+  let some next := member "b" b | return false
+  let some crossed := member "b" swapped | return false
+  let pair (m : Member) := validPortfolioMembers #[firstA, m]
   let journalOnly := {crossed with config.destination := history "other" none, config.wireHistory := "other"}
   let authority (ch : Char) := "hydra-journal-v1:" ++ String.ofList (List.replicate 64 ch)
   let .ok peer := Hydra.Evaluator.JournalAuthority.parse (authority 'a') | return false
   let .ok extra := Hydra.Evaluator.JournalAuthority.parse (authority 'b') | return false
-  let left := {member "a" a with successor := some ⟨peer, none⟩}
+  let left := {firstA with successor := some ⟨peer, none⟩}
   let right := {journalOnly with config.rule.authority := authority 'c', successor := some ⟨peer, none⟩}
   let separated := {right with successor := some ⟨extra, none⟩}
   let accepts (x y : Member) := validPortfolioMembers #[x, y]
   -- A/B/A across X, X+Y, Y is legal. Sharing is not transitive. Adding X
   -- to the last lane must nevertheless detect the nonadjacent collision.
-  let lane (label : String) (pin : RangePin) (id : String) : Member := {member label pin with
-    config.destination := history ("dest-" ++ label) none, config.wireHistory := label, config.rule.authority := id}
-  let first := lane "d1" a peer.val
-  let middle := {lane "d2" b peer.val with successor := some ⟨extra, none⟩}
-  let last := lane "d3" a extra.val
+  let lane (label : String) (pin : RangePin) (id : String) : Option Member := do
+    let m ← member label pin
+    return { m with
+      config.destination := history ("dest-" ++ label) none
+      config.wireHistory := label, config.rule.authority := id }
+  let some first := lane "d1" a peer.val | return false
+  let some both := lane "d2" b peer.val | return false
+  let middle := {both with successor := some ⟨extra, none⟩}
+  let some last := lane "d3" a extra.val | return false
   let conflict := #[first, middle, {last with successor := some ⟨peer, none⟩}]
   unless validPortfolioMembers #[first, middle, last] && !validPortfolioMembers conflict &&
       !validPortfolioMembers #[{ first with config.destination := history "d1" none }] &&
@@ -374,7 +383,7 @@ public theorem portfolio_separated : PortfolioSeparated := by
     accepts left {right with config.evaluator.invocationRange := some b} &&
     !accepts left {separated with config.rule.authority := peer.val} &&
     !accepts {left with config.rule.authority := extra.val} separated &&
-    !pair (member "b" a) && pair (member "b" b) && !pair crossed && !pair journalOnly &&
+    !pair duplicate && pair next && !pair crossed && !pair journalOnly &&
     !pair {crossed with config.rule.authority := "other"} && pair {journalOnly with config.rule.authority := "other"} &&
     interval a == some (1, 10) && interval b == some (11, 20) && interval swapped == interval a
 

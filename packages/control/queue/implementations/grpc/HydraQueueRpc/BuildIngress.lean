@@ -61,14 +61,8 @@ private def decodeBuild (bytes : ByteArray) : Except String Build := do
   return ⟨← text fs 1, Hydra.Hex.encode digest, ← text fs 3, ← text fs 4, ← text fs 5,
     ← (fieldBytes? fs 6).mapM string, ← text fs 7, ← (fieldBytes? fs 8).mapM string⟩
 
-structure WireKey where
-  request : UInt64 := 0
-  generation : UInt64 := 0
-  deriving Inhabited, Hydra.Transport.Proto.ProtoSchema.ProtoMessage
-
 private def decodeKey (bytes : ByteArray) : Except String Key := do
-  discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes #[.uint64, .uint64] (fun _ => false)
-  let wk ← WireKey.decode bytes
+  let wk ← WireKey.iso.decodeDense bytes
   return ⟨wk.request, wk.generation⟩
 
 private def buildBytes (b : Build) : IO ByteArray := do

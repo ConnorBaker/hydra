@@ -213,13 +213,13 @@ def main (args : List String) : IO Unit := do
     unless cache == source && source != "direct" do throw (IO.userError "unexpected cache")
     return ⟨store, cache⟩
   let transfers ← IO.mkRef 0
-  let call ← NamedReceipt.Receiver.openCallWith order registry fun scope root table => do
+  let call ← NamedReceipt.Receiver.openCallWith order registry fun scope roots table => do
     transfers.modify (· + 1)
-    unless scope.destination == token && root == claim.root &&
+    unless scope.destination == token && roots == #[claim.root] &&
         PublicationEvidence.sameMetadata table claim.table do
       throw (IO.userError "changed transfer request")
     if source == "direct" && (mode == "lost" || mode == "wrong-store") then
-      return ← configured scope root table
+      return ← configured scope roots table
     unless mode == "noop" do
       let some live ← active.get | throw (IO.userError "missing issued source")
       -- The receiving registry unlocks before staging. Do not nest the two locks here.
@@ -233,13 +233,13 @@ def main (args : List String) : IO Unit := do
           lock.unlock
         let sender : Nix.Client := ⟨store, if source == "direct" then worker else source⟩
         if mode == "interrupt" || mode == "partial" then
-          let some (dependency, _) := table.toList.find? (·.1 != root.path) |
+          let some (dependency, _) := table.toList.find? (·.1 != claim.root.path) |
             throw (IO.userError "expected a dependency")
           sender.copyTo nix client dependency
           -- Crash between closure members, or return as though staging completed.
           if mode == "interrupt" then IO.Process.exit 42
         else
-          configured scope root table
+          configured scope roots table
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
   let publish : Publish := fun _ => throw (IO.userError "unexpected publication")
   unless (← other.run call publish).isNone && (← transfers.get) == 0 do

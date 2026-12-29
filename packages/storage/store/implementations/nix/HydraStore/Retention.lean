@@ -91,11 +91,13 @@ private def Binding.table (binding : Binding) : Table :=
   binding.entries.foldl (fun table row =>
     table.insert row.path ⟨row.narHash, row.narSize, row.references⟩) {}
 
-private def Binding.roots (binding : Binding) : IO (Array Artifact) :=
-  binding.rootPaths.mapM fun path =>
-    match PublicationEvidence.resolve binding.table path with
-    | some root => pure root
-    | none => throw (IO.userError "retention binding has an unknown root")
+-- Build one index for the whole selection, not one per occurrence.
+private def Binding.roots (binding : Binding) : IO (Array Artifact) := do
+  if binding.rootPaths.isEmpty then return #[]
+  let table := binding.table
+  let some roots := binding.rootPaths.mapM (resolve table)
+    | throw (IO.userError "retention binding has an unknown root")
+  return roots
 
 /-- A capability to prepare or observe retention in a configured local store. -/
 public structure Registry where
@@ -262,19 +264,10 @@ private def registered (registry : Registry) (link : System.FilePath) (root : Ar
     args := #["--store", registry.client.store, "--query", "--roots", "--", root.path] }
   return (report.splitOn "\n").contains s!"{link} -> {root.path}"
 
-private def capture (registry : Registry) (binding : Binding) (observation : String) :
-    IO PublicationEvidence.Receipt := do
-  let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
-  PublicationEvidence.capture registry.nix registry.client scope (← binding.roots) (some binding.table)
-
-private abbrev captureWith (registry : Registry) (binding : Binding) (observation : String)
-    (verifyOptions : Array String) : IO PublicationEvidence.Receipt :=
-  match verifyOptions.toList with
-  | [] => capture registry binding observation
-  | _ => do
-    let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
-    PublicationEvidence.captureWithVerifyOptions registry.nix registry.client scope
-      (← binding.roots) (some binding.table) verifyOptions
+private def capture (registry : Registry) (binding : Binding) (observation : String)
+    (verifyOptions : Array String) : IO PublicationEvidence.Receipt := do
+  PublicationEvidence.captureWithVerifyOptions registry.nix registry.client
+    ⟨registry.destination, observation, registry.storeDir⟩ (← binding.roots) (some binding.table) verifyOptions
 
 private def receipt (handle : Handle) (binding : Binding) (observed : PublicationEvidence.Receipt) :
     IO Retained :=
@@ -341,7 +334,7 @@ public def Registry.withAttached (registry : Registry) (key : String) (retained 
       throw (IO.userError "retention attachment changed")
     handoff
 
-private abbrev finishWith (registry : Registry) (handle : Handle) (binding : Binding)
+private def finish (registry : Registry) (handle : Handle) (binding : Binding)
     (before : PublicationEvidence.Receipt) (verifyOptions : Array String) : IO Retained := do
   let roots ← binding.roots
   let mut installed := false
@@ -351,18 +344,14 @@ private abbrev finishWith (registry : Registry) (handle : Handle) (binding : Bin
       discard <| invoke (registry.rootCommand link root.path)
       installed := true
   let observed ← if installed then
-      captureWith registry binding before.scope.observation verifyOptions
+      capture registry binding before.scope.observation verifyOptions
     else pure before
   unless ← rootsRegistered registry binding do
     throw (IO.userError "Nix did not report every required indirect GC root")
   receipt handle binding observed
 
-private def finish (registry : Registry) (handle : Handle) (binding : Binding)
-    (before : PublicationEvidence.Receipt) : IO Retained :=
-  finishWith registry handle binding before #[]
-
 -- The caller already holds the directory lock.
-private abbrev prepareLockedWith (registry : Registry) (key : String)
+private def prepareLocked (registry : Registry) (key : String)
     (binding : Binding) (table : Table) (observation : String)
     (keep : Binding → PublicationEvidence.Receipt → IO α)
     (verifyOptions : Array String) : IO α := do
@@ -374,7 +363,7 @@ private abbrev prepareLockedWith (registry : Registry) (key : String)
   if ← released registry key then throw (IO.userError "retention key has been released")
   -- A retry may present the same reference sets in a different order.
   -- Capture against the original record so its receipt stays byte-for-byte stable.
-  let before ← captureWith registry (existing.getD binding) observation verifyOptions
+  let before ← capture registry (existing.getD binding) observation verifyOptions
   let durable ← match existing with
     | some previous => pure previous
     | none => do
@@ -383,13 +372,7 @@ private abbrev prepareLockedWith (registry : Registry) (key : String)
       pure pending
   keep durable before
 
--- The caller already holds the directory lock.
-private def prepareLocked (registry : Registry) (key : String)
-    (binding : Binding) (table : Table) (observation : String)
-    (keep : Binding → PublicationEvidence.Receipt → IO α) : IO α :=
-  prepareLockedWith registry key binding table observation keep #[]
-
-private abbrev prepareBindingWith (registry : Registry) (key : String)
+private def prepareBinding (registry : Registry) (key : String)
     (evidence : PublicationEvidence.Receipt) (attachment : Option String)
     (keep : Binding → PublicationEvidence.Receipt → IO α)
     (verifyOptions : Array String) :
@@ -401,41 +384,31 @@ private abbrev prepareBindingWith (registry : Registry) (key : String)
   let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
     registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path,
     rows evidence.table, attachment, none⟩
-  registry.withLock
-    (match verifyOptions.toList with
-    | [] => prepareLocked registry key binding evidence.table evidence.scope.observation keep
-    | _ => prepareLockedWith registry key binding evidence.table evidence.scope.observation keep verifyOptions)
-
-private def prepareBinding (registry : Registry) (key : String)
-    (evidence : PublicationEvidence.Receipt) (attachment : Option String)
-    (keep : Binding → PublicationEvidence.Receipt → IO α) :
-    IO α :=
-  prepareBindingWith registry key evidence attachment keep #[]
+  registry.withLock <|
+    prepareLocked registry key binding evidence.table evidence.scope.observation keep verifyOptions
 
 /-- Record the exact immutable binding for a verified closure without
 installing roots. A separate authority may register this reference before
 allowing any physical pin. -/
 public def Registry.reserve (registry : Registry) (key : String)
     (evidence : PublicationEvidence.Receipt) : IO Handle :=
-  prepareBinding registry key evidence none fun binding _ => pure binding.handle
+  prepareBinding registry key evidence none (fun binding _ => pure binding.handle) #[]
 
-/-- Verify the original exact closure before preparing a binding. Then install
-its indirect roots and verify it again. After uncertain IO, retry with the
-same key, closure and optional evidence. A conflicting binding or tombstone
-refuses the pin. -/
-public def Registry.ensure (registry : Registry) (key : String) (evidence : PublicationEvidence.Receipt)
-    (attachment : Option String := none) : IO Retained :=
-  prepareBinding registry key evidence attachment fun binding before =>
-    finish registry binding.handle binding before
-
-/-- Like `Registry.ensure`, passing explicit `nix store verify` trust options
-to the pre-pin and post-pin local closure captures. -/
+/-- Verify the original exact closure before preparing a binding. After
+installing any missing roots, recapture with the same verification options.
+Retry uncertain IO with the same key, closure and optional attachment. A
+conflicting binding or tombstone refuses the pin. -/
 public def Registry.ensureWithVerifyOptions (registry : Registry) (key : String)
     (evidence : PublicationEvidence.Receipt) (verifyOptions : Array String)
     (attachment : Option String := none) : IO Retained :=
-  prepareBindingWith registry key evidence attachment
-    (fun binding before => finishWith registry binding.handle binding before verifyOptions)
+  prepareBinding registry key evidence attachment
+    (fun binding before => finish registry binding.handle binding before verifyOptions)
     verifyOptions
+
+/-- Prepare and pin with the configured store's default verification policy. -/
+public def Registry.ensure (registry : Registry) (key : String) (evidence : PublicationEvidence.Receipt)
+    (attachment : Option String := none) : IO Retained :=
+  registry.ensureWithVerifyOptions key evidence #[] attachment
 
 private abbrev RegistryOptM := ReaderT Registry (OptionT IO)
 
@@ -486,14 +459,14 @@ public def Registry.matchesReference (registry : Registry) (key : String) (refer
     (roots : Array Artifact) : IO Bool :=
   registry.matchesReferenceWithClosure key reference roots none
 
-private abbrev observeWith (registry : Registry) (handle : Handle)
+private def observeWith (registry : Registry) (handle : Handle)
     (observation : String) (verifyOptions : Array String) : IO Observation := do
   registry.checkHandle handle
   registry.withLock do
     let some binding ← readForHandle registry handle | return .missing
     if ← released registry handle.key then return .released
     unless ← rootsRegistered registry binding do return .pending
-    return .retained (← receipt handle binding (← captureWith registry binding observation verifyOptions))
+    return .retained (← receipt handle binding (← capture registry binding observation verifyOptions))
 
 /-- Observe an existing root and verify its exact closure. Never creates a
 root or infers a live guarantee from a historical binding alone. -/
@@ -568,8 +541,8 @@ private def installFamily (registry : Registry) (key : String)
   let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
     registry.client.store, registry.storeDir.toString, "", roots.map Artifact.path, rows table,
     attachment, some (sources members)⟩
-  let retained ← prepareLocked registry key binding table tag fun durable before =>
-    finish registry durable.handle durable before
+  let retained ← prepareLocked registry key binding table tag
+    (fun durable before => finish registry durable.handle durable before #[]) #[]
   return some (retained, .members)
 
 private def familyLocked (registry : Registry) (key : String)
@@ -580,7 +553,7 @@ private def familyLocked (registry : Registry) (key : String)
     unless old.family? == some (sources members) && old.attachment? == attachment do return none
     unless (← old.roots) = members.map (·.root) do return none
     if ← rootsRegistered registry old then
-      let current ← capture registry old tag
+      let current ← capture registry old tag #[]
       return some (← receipt old.handle old current, .existing)
   installFamily registry key members tag attachment
 
@@ -628,15 +601,15 @@ public def Registry.observeSelected (registry : Registry) (handles : Array Handl
     (observation : String) : IO (Option PublicationEvidence.Receipt) := do
   return (← registry.observeSelectedWithAttachments handles observation).map Prod.fst
 
-/-- Verify a durable reference at a fresh observation. -/
-public def Registry.observeReference (registry : Registry) (reference : ByteArray)
-    (observation : String) : IO Observation := do
-  registry.observe (← IO.ofExcept (Handle.decodeReference reference)) observation
-
-/-- Like `Registry.observeReference`, passing explicit `nix store verify` trust options. -/
+/-- Verify a durable reference at a fresh observation with explicit trust options. -/
 public def Registry.observeReferenceWithVerifyOptions (registry : Registry) (reference : ByteArray)
     (observation : String) (verifyOptions : Array String) : IO Observation := do
   observeWith registry (← IO.ofExcept (Handle.decodeReference reference)) observation verifyOptions
+
+/-- Verify a durable reference with the configured store's default policy. -/
+public def Registry.observeReference (registry : Registry) (reference : ByteArray)
+    (observation : String) : IO Observation :=
+  registry.observeReferenceWithVerifyOptions reference observation #[]
 
 /-- Continue an interrupted preparation from its immutable binding. Only
 authorized preparers use this path, since it can install missing roots. -/
@@ -648,10 +621,10 @@ public def Registry.resumeReference (registry : Registry) (reference : ByteArray
     let some binding ← readForHandle registry handle | return .missing
     if ← released registry handle.key then return .released
     if binding.family?.isSome then throw (IO.userError "resume a family with its original selection")
-    let before ← capture registry binding observation
+    let before ← capture registry binding observation #[]
     unless expectedRoots.all (· == before.roots) do
       throw (IO.userError "the prepared retention roots differ from the expected artifacts")
-    return .retained (← finish registry handle binding before)
+    return .retained (← finish registry handle binding before #[])
 
 -- The caller holds the registry lock until retirement finishes. New
 -- uses cannot start between this exclusive check and the tombstone.

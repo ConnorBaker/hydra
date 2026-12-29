@@ -64,49 +64,62 @@ private def parseEvidence (flag : String) : List String → Except String (Optio
   | ["--termination-evidence", raw] => .ok (some (.raw raw))
   | _ => Hydra.Cli.failUsage usage
 
-private def parseArgs (args : List String) : Except String ReconcilerCommand :=
-  let withToken (psql path token : String) (mk : String → Reconciler.Command) : Except String ReconcilerCommand :=
-    if token.isEmpty then .error "missing scheduled trigger" else .ok (.reconcile psql path (mk token))
-  let knownFlags := ["--validate-route", "--validate-roster", "--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
-    "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
-    "--settle-grouped-successor", "--retire-grouped-predecessor", "--dispose-abandoned-evaluation",
-    "--revoke-successor-lease", "--upgrade-group-budget", "--takeover-grouped-evaluation", "--recover-selection", "--inspect-group-evaluation-budget",
-    "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"]
-  match args with
-  | [psql, "--retry-evaluation", config, request] => .ok (.retry psql config request .retry)
-  | [psql, "--visit-retry-successor", config, request] => .ok (.retry psql config request .visit)
-  | [psql, "--cancel-retry-successor", config, request] => .ok (.retry psql config request .cancel)
-  | [psql, "--install-managed-successor-selection", path] => .ok (.reconcile psql path (.successors .installSelection))
-  | [psql, "--install-managed-successors", path] => .ok (.reconcile psql path (.successors .install))
-  | [psql, "--install-predecessor-retirements", path] => .ok (.reconcile psql path (.successors .installRetirement))
-  | [psql, "--select-grouped-successor", path, token] => withToken psql path token (.successors <| .delivery .select ·)
-  | [psql, "--repair-grouped-successor", path, token] => withToken psql path token (.successors <| .delivery .repair ·)
-  | [psql, "--resume-grouped-successor", path, token] => withToken psql path token (.successors <| .resumeGroup ·)
-  | [psql, "--reserve-managed-successors", path, requests] => .ok (.reconcile psql path (.successors (.reserve requests)))
-  | [psql, "--visit-managed-successors", path, requests] => .ok (.reconcile psql path (.successors (.visit requests)))
-  | [psql, "--auto-route-successor", path, token] => withToken psql path token (.successors <| .autoRoute ·)
-  | [psql, "--settle-grouped-successor", path, token] => withToken psql path token (.successors <| .settleGroup ·)
-  | psql :: "--retire-grouped-predecessor" :: path :: token :: rest =>
-    parseEvidence "--predecessor-quiescent" rest >>= fun ev => withToken psql path token (.successors <| .retirePredecessor · ev)
-  | psql :: "--dispose-abandoned-evaluation" :: path :: token :: rest =>
-    parseEvidence "--journal-fenced" rest >>= fun ev => withToken psql path token (.successors <| .disposeAbandoned · ev)
-  | psql :: "--takeover-grouped-evaluation" :: path :: token :: rest =>
-    parseEvidence "--journal-fenced" rest >>= fun ev => withToken psql path token (.successors <| .takeoverGroup · ev)
-  | [psql, "--revoke-successor-lease", path, trigger, operation, lease] => do
-    let some op := Sql.parseCanonicalUInt64 operation | Hydra.Cli.failUsage usage
-    if lease.trimAscii.isEmpty then Hydra.Cli.failUsage usage
-    withToken psql path trigger (fun t => .successors (.revokeLease t op lease))
-  | [psql, "--upgrade-group-budget", path, "--writers-drained"] => .ok (.reconcile psql path (.successors .upgradeDrained))
-  | [psql, "--recover-selection", path, token] => withToken psql path token .recover
-  | psql :: "--inspect-group-evaluation-budget" :: path :: peerPaths => .ok (.inspectGroupBudget psql path peerPaths)
-  | [_, "--validate-route", path] => .ok (.validateRoute path)
-  | [psql, "--validate-roster", path] => .ok (.validateRoster psql path)
-  | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
-  | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
-  | [psql, "--visit-roster", path] => .ok (.reconcile psql path (.visit .scan))
-  | [psql, path, token] =>
-    if knownFlags.contains path then Hydra.Cli.failUsage usage else withToken psql path token (.visit <| .exact ·)
+private def singleArg : List String → Except String String
+  | [arg] => .ok arg
   | _ => Hydra.Cli.failUsage usage
 
-public def main (args : List String) : IO Unit :=
-  runMainWith hooks usage parseArgs args
+private def trigger (token : String) : Except String String :=
+  if token.isEmpty then .error "missing scheduled trigger" else .ok token
+
+private def parseArgs : List String → Except String (IO Unit)
+  | psql :: flag :: path :: rest =>
+    let run (command : Reconciler.Command) := runReconcile hooks psql path command
+    let withToken (mk : String → Reconciler.Command) : Except String (IO Unit) := do
+      let token ← singleArg rest >>= trigger
+      return run (mk token)
+    let withEvidence (expected : String)
+        (mk : String → Option Hydra.Agent.TerminationEvidence.Spec → SuccessorAction) := do
+      let token :: evidence := rest | Hydra.Cli.failUsage usage
+      let ev ← parseEvidence expected evidence
+      return run (.successors (mk (← trigger token) ev))
+    -- A recognized option consumes its arguments or fails; only an unrecognized
+    -- word in the two-positional form names a configuration file.
+    match flag, rest with
+    | "--retry-evaluation", _ => do return runRetryCommand hooks psql path (← singleArg rest) .retry
+    | "--visit-retry-successor", _ => do return runRetryCommand hooks psql path (← singleArg rest) .visit
+    | "--cancel-retry-successor", _ => do return runRetryCommand hooks psql path (← singleArg rest) .cancel
+    | "--install-managed-successor-selection", [] => .ok (run (.successors .installSelection))
+    | "--install-managed-successors", [] => .ok (run (.successors .install))
+    | "--install-predecessor-retirements", [] => .ok (run (.successors .installRetirement))
+    | "--select-grouped-successor", _ => withToken (.successors <| .delivery .select ·)
+    | "--repair-grouped-successor", _ => withToken (.successors <| .delivery .repair ·)
+    | "--resume-grouped-successor", _ => withToken (.successors <| .resumeGroup ·)
+    | "--reserve-managed-successors", _ => do return run (.successors (.reserve (← singleArg rest)))
+    | "--visit-managed-successors", _ => do return run (.successors (.visit (← singleArg rest)))
+    | "--auto-route-successor", _ => withToken (.successors <| .autoRoute ·)
+    | "--settle-grouped-successor", _ => withToken (.successors <| .settleGroup ·)
+    | "--retire-grouped-predecessor", _ => withEvidence "--predecessor-quiescent" .retirePredecessor
+    | "--dispose-abandoned-evaluation", _ => withEvidence "--journal-fenced" .disposeAbandoned
+    | "--takeover-grouped-evaluation", _ => withEvidence "--journal-fenced" .takeoverGroup
+    | "--revoke-successor-lease", _ => do
+      let [token, operation, lease] := rest | Hydra.Cli.failUsage usage
+      let some op := Sql.parseCanonicalUInt64 operation | Hydra.Cli.failUsage usage
+      if lease.trimAscii.isEmpty then Hydra.Cli.failUsage usage
+      return run (.successors (.revokeLease (← trigger token) op lease))
+    | "--upgrade-group-budget", _ => do
+      let ["--writers-drained"] := rest | Hydra.Cli.failUsage usage
+      return run (.successors .upgradeDrained)
+    | "--recover-selection", _ => withToken .recover
+    | "--inspect-group-evaluation-budget", _ => .ok (inspectGroupBudget psql path rest)
+    | "--validate-route", [] => .ok (validateRoute hooks path)
+    | "--validate-roster", [] => .ok (runReconcile hooks psql path .install (validateOnly := true))
+    | "--install-roster", [] => .ok (run .install)
+    | "--poll-roster", [] => .ok (run (.visit .poll))
+    | "--visit-roster", [] => .ok (run (.visit .scan))
+    | file, [] => do return runReconcile hooks psql file (.visit (.exact (← trigger path)))
+    | _, _ => Hydra.Cli.failUsage usage
+  | _ => Hydra.Cli.failUsage usage
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs fun action =>
+    try action finally Hydra.Sql.Postgres.closePool

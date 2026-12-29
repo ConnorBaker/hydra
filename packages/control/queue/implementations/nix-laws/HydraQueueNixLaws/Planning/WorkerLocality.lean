@@ -15,6 +15,7 @@ import all HydraQueueNix.Planning.WorkerLocality
 import all HydraPlanning.Planning
 import all HydraPlanning.Locality
 import all HydraPlanning.PhaseAdvice
+import Std.Data.HashMap.Lemmas
 
 /-! Locality probe observations, finish specification, and additive replanning traces.
 A changed worker placement requires the two actual planner calls and
@@ -41,30 +42,42 @@ set_option experimental.vcgen true
 /-- No absent response contributes even a zero to the placement score.
 Each reported amount came from an observer invocation for that precise
 capture, descriptor, claimant and scope under the same deadline. -/
+private theorem collect_observed {offers : Capture} {policy : Policy} (clock : IO Nat)
+    (observe : Observe) (deadline last : Nat) (batch : List (Target offers policy))
+    (s t : World) {cut : Nat} {estimate : Std.HashMap Snapshot.Selection Nat}
+    (ok : collect clock observe deadline last batch s = .ok (some (cut, estimate)) t)
+    {choice : Snapshot.Selection} {bytes : Nat} (hit : estimate[choice]? = some bytes) :
+    Observed offers policy observe deadline choice bytes := by
+  induction batch generalizing last s cut estimate with
+  | nil =>
+    rw [collect] at ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok
+    cases hEq
+    simp at hit
+  | cons target rest ih =>
+    apply Triple.of_ok ok
+    rw [collect]
+    vcgen
+    all_goals subst_vars
+    all_goals try grind
+    · cases ‹some _ = some (cut, estimate)›
+      simp only [Std.HashMap.getElem?_insert, beq_iff_eq, eq_comm (a := target.choice)] at hit
+      split at hit
+      · cases hit
+        exact ⟨target, by assumption, _, _, by assumption⟩
+      · exact ih _ _ (by assumption) hit
+
 private theorem probe_observed {offers : Capture} {policy : Policy} (clock : IO Nat)
     (observe : Observe) (deadline last : Nat) (batch : List (Target offers policy))
     (s t : World) {cut : Nat} {estimate : Locality.Estimate}
     (ok : probe clock observe deadline last batch s = .ok (some (cut, estimate)) t)
     {choice : Snapshot.Selection} {bytes : Nat} (hit : estimate choice = some bytes) :
     Observed offers policy observe deadline choice bytes := by
-  induction batch generalizing last s cut estimate with
-  | nil =>
-    rw [probe] at ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok
-    cases hEq
-    cases hit
-  | cons target rest ih =>
-    apply Triple.of_ok ok
-    rw [probe]
-    vcgen
-    all_goals subst_vars
-    all_goals try grind
-    · cases ‹some _ = some (cut, estimate)›
-      dsimp only at hit
-      split at hit
-      · cases hit
-        exact ⟨target, by assumption, _, _, by assumption⟩
-      · exact ih _ _ (by assumption) hit
+  rw [probe, EIO.map_ok_iff] at ok
+  obtain ⟨rows, collected, result⟩ := ok
+  obtain ⟨⟨_, _⟩, rfl, same⟩ := Option.map_eq_some_iff.mp result
+  cases same
+  exact collect_observed _ _ _ _ _ _ _ collected hit
 
 end
 

@@ -30,11 +30,12 @@ private def checkNative (route : NamedAuthority.Route) (inspect : IO (String × 
   let callback : NamedAuthority.Call := fun pin command => do
     let store := if command == .resolve h .failed && (← reports.get).isEmpty then omitted else ledger
     let reply ← NamedAuthority.serve route inspect store direct pin command
-    if let .resolve handle decision := command then
-      let .resolve result := reply | throw (IO.userError "wrong receipt constructor")
+    match (dependent := true) command, reply with
+    | .resolve handle decision, result =>
       require (handle == h && pin == route) "crossed dispatch or pin"
       reports.modify (·.push (decision, result))
-    return reply
+      return result
+    | _, result => return result
   let server := NamedAuthority.Grpc.register { _root_.Grpc.Server.empty with maxMsgSize := 32768 } callback
   let listener ← TCP.Socket.Server.mk
   try
@@ -119,32 +120,32 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let .unavailable ← worker.start h | throw (IO.userError "duplicate start")
   let .none ← worker.revoke h | throw (IO.userError "retired managed claim")
   let .claimed ← journal.read h | throw (IO.userError "managed state changed")
-  let .permission .unknown ← call (.permission h) | throw (IO.userError "visible managed permission")
+  let .unknown ← call (.permission h) | throw (IO.userError "visible managed permission")
   uncertain (call (.resolve h .succeeded))
   uncertain (call (.release h))
   let unused ← grant 2
-  let .retire .unused ← call (.retire unused) | throw (IO.userError "unused permission")
+  let .unused ← call (.retire unused) | throw (IO.userError "unused permission")
   let .refused ← managed.claim unused ⟨"unit", "next"⟩
     | throw (IO.userError "resurrected unused permission")
-  let .release true ← call (.release unused) | throw (IO.userError "unused release")
+  let .true ← call (.release unused) | throw (IO.userError "unused release")
   let lost ← grant 3
   let first ← IO.mkRef true
   let interrupted : NamedAuthority.Call := fun pin command => do
     if let .release _ := command then
       if ← first.swap false then throw (IO.userError "release never submitted")
     let reply ← run pin command
-    match reply with
-    | .claim .acquired =>
-      if command = .claim lost then throw (IO.userError "lost claim reply")
-      return reply
-    | .release true => throw (IO.userError "lost committed release reply")
-    | _ => return reply
+    match (dependent := true) command, reply with
+    | .claim h .direct, .acquired =>
+      if h = lost then throw (IO.userError "lost claim reply")
+      return .acquired
+    | .release _, true => throw (IO.userError "lost committed release reply")
+    | _, result => return result
   let actions ← IO.mkRef (#[] : Array DispatchHandle)
   let cut ← NamedAuthority.openWorker route interrupted (fun handle => actions.modify (·.push handle)) true
   let .bound ← cut.bind lost | throw (IO.userError "lost binding")
   uncertain (cut.start lost)
   let .unavailable ← cut.start lost | throw (IO.userError "reissued claim")
-  let .claim .alreadyClaimed ← call (.claim lost) | throw (IO.userError "missing launch claim")
+  let .alreadyClaimed ← call (.claim lost .direct) | throw (IO.userError "missing launch claim")
   let some ⟨.pending, none⟩ ← cut.observe lost
     | throw (IO.userError "lost inner claim reply posted an action")
   let .busy ← cut.settle lost | throw (IO.userError "uncertain claim released the hold")
@@ -192,11 +193,13 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
     let w ← NamedAuthority.openWorker r (fun pin cmd => do
       if cmd = .resolve original .failed then
         mismatched.set true
-        return .verified
+        let request := NamedAuthority.Grpc.encodeRequest (ByteArray.mk (Array.replicate 32 1)) pin cmd
+        let wrong := NamedAuthority.Grpc.encodeReply request .verify ()
+        return ← IO.ofExcept (NamedAuthority.Grpc.decodeReplyFor cmd request wrong)
       if cmd = .resolve handle .succeeded then
         if ← lose.swap false then
           if handle != original then
-            let .resolve .committed ← service pin cmd | throw (IO.userError "expected commit")
+            let .committed ← service pin (.resolve handle .succeeded) | throw (IO.userError "expected commit")
             dropped.set true
           throw (IO.userError "uncertain resolution")
       service pin cmd) (fun _ => pure ()) true
@@ -286,7 +289,7 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let .unavailable ← prior.start job | throw (IO.userError "stale worker started")
   let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "stale contact consumed permission")
   let rival := { job with dispatch.operation := 8 }
-  let .claim .refused ← service pin (.claimAt rival fresh)
+  let .refused ← service pin (.claim rival (.bound fresh))
     | throw (IO.userError "same assignment with a crossed operation acquired the grant")
   let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "crossed claim consumed permission")
   -- This time the claim reaches the worker. Lose the outer Start reply

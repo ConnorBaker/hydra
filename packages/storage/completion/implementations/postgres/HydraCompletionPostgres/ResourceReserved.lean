@@ -509,44 +509,71 @@ private def parseGrant (window : HeldPage.Window) (key : Key) (json : Json) :
   unless result.valid window key do throw "invalid winning or historical comparison"
   return some result
 
+/-- Decode one authority and winning comparison for the entire generation.
+The resulting decoder checks each original receipt and its own physical hold. -/
+public def parseHeader (w : HeldPage.Window) (key : Key) (status current : Json) :
+    IO (Call → Json → Json → IO View) := do
+  let entry ← Sql.parseAuthorityEntry (← IO.ofExcept (fromJson? status))
+  let winner ← IO.ofExcept (parseGrant w key current)
+  return fun call comparison original => do
+    let invalid := IO.userError "inconsistent named grant decision"
+    unless call.key = key do throw invalid
+    let receipt ← Sql.parseGrantReceiptLookup (← IO.ofExcept (fromJson? comparison))
+    let charged ← match receipt with
+      | some (.recorded (.granted a)) => do
+        let some grant ← IO.ofExcept (parseGrant w call.key original) | throw invalid
+        unless grant.row.call = call ∧ grant.row.assignment = a do throw invalid
+        pure (some grant.held)
+      | _ => pure none
+    return ⟨entry, winner, receipt, charged⟩
+
 public def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View := do
   if answer.isEmpty then throw (IO.userError "missing named decision history or pool binding")
-  let invalid := IO.userError "inconsistent named grant decision"
   let json ← IO.ofExcept <|
     (Json.parse answer).mapError fun err =>
       s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): {err}"
-  let .ok #[status, current, comparison, original] := json.getArr?
+  let .arr #[status, current, comparison, original] := json
     | throw (IO.userError s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): expected 4-element JSON array")
-  let entry ← Sql.parseAuthorityEntry (← IO.ofExcept (fromJson? status))
-  let winner ← IO.ofExcept (parseGrant w call.key current)
-  let receipt ← Sql.parseGrantReceiptLookup (← IO.ofExcept (fromJson? comparison))
-  let charged ← match receipt with
-    | some (.recorded (.granted a)) => do
-      let some grant ← IO.ofExcept (parseGrant w call.key original) | throw invalid
-      unless grant.row.call = call ∧ grant.row.assignment = a do throw invalid
-      pure (some grant.held)
-    | _ => pure none
-  return ⟨entry, winner, receipt, charged⟩
+  (← parseHeader w call.key status current) call comparison original
+
+/-- Authority columns common to a point and to every comparison of a generation. -/
+public def authorityColumns := s!"CASE WHEN r.winning_operation IS NULL THEN coalesce(r.state, 'unknown')
+        WHEN g.assignment IS NOT NULL THEN concat(r.state, ':', g.assignment) ELSE 'invalid' END,
+      CASE WHEN r.winning_operation IS NOT NULL THEN json_build_array({HeldPage.grantRow "g" "s"}, s.held) END"
+
+/-- Preserve a missing request, winner or companion slot for the decoder. -/
+public def authorityJoins (key : Key) := s!"LEFT JOIN {table}.recoverable_requests r ON (r.request_id, r.generation) = ({key.request}, {key.generation})
+    LEFT JOIN {table}.recoverable_grants g ON (g.request_id, g.generation, g.operation) = (r.request_id, r.generation, r.winning_operation)
+    LEFT JOIN {table}.slot_grants s ON (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)"
+
+private def comparisonColumns (claimant expected descriptor : String) :=
+  let compare := Postgres.classifyGrantReceipt "c" claimant expected descriptor
+  s!"CASE WHEN c.operation IS NULL THEN 'unrecorded'
+        WHEN h.held IS NULL OR (c.assignment IS NULL AND h.held) THEN 'invalid' ELSE {compare} END,
+      CASE WHEN c.assignment IS NOT NULL THEN json_build_array({HeldPage.grantRow "c" "h"}, h.held) END"
+
+private def comparisonJoins (operation : String) := s!"LEFT JOIN {table}.recoverable_grants c ON (c.request_id, c.generation, c.operation) = (r.request_id, r.generation, {operation})
+    LEFT JOIN {table}.slot_grants h ON (h.request_id, h.generation, h.operation) = (c.request_id, c.generation, c.operation)"
+
+/-- Comparison arguments for rows `i` at a single generation `r`. -/
+public def comparisonArguments (call : Call) (descriptor : Hydra.Sql.Postgres.PgHex) :=
+  s!"{call.request.claimant}::numeric, {Sql.assignmentLiteral call.request.expected}::text, {descriptor.sqlBytea}"
+
+/-- Project the same receipt and original grant from input `i` instead of SQL literals. -/
+public def indexedComparison := s!"json_build_array({comparisonColumns "i.claimant" "i.predecessor" "i.descriptor"})"
+public def indexedJoins := comparisonJoins "i.operation"
 
 public def statement (w : HeldPage.Window) (call : Call)
     (descriptor : Hydra.Sql.Postgres.PgHex) : IO String := do
-  let key := call.key
   let historySql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse w.history)).sqlBytea
-  let compare := Postgres.classifyGrantReceipt "c" (toString call.request.claimant)
+  let comparison := comparisonColumns (toString call.request.claimant)
     (Sql.assignmentLiteral call.request.expected) descriptor.sqlBytea
   return s!"SELECT json_build_array(
-      CASE WHEN r.winning_operation IS NULL THEN coalesce(r.state, 'unknown')
-        WHEN g.assignment IS NOT NULL THEN concat(r.state, ':', g.assignment) ELSE 'invalid' END,
-      CASE WHEN r.winning_operation IS NOT NULL THEN json_build_array({HeldPage.grantRow "g" "s"}, s.held) END,
-      CASE WHEN c.operation IS NULL THEN 'unrecorded'
-        WHEN h.held IS NULL OR (c.assignment IS NULL AND h.held) THEN 'invalid' ELSE {compare} END,
-      CASE WHEN c.assignment IS NOT NULL THEN json_build_array({HeldPage.grantRow "c" "h"}, h.held) END)
+      {authorityColumns},
+      {comparison})
     FROM {table}.pool p
-    LEFT JOIN {table}.recoverable_requests r ON (r.request_id, r.generation) = ({key.request}, {key.generation})
-    LEFT JOIN {table}.recoverable_grants g ON (g.request_id, g.generation, g.operation) = (r.request_id, r.generation, r.winning_operation)
-    LEFT JOIN {table}.slot_grants s ON (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)
-    LEFT JOIN {table}.recoverable_grants c ON (c.request_id, c.generation, c.operation) = (r.request_id, r.generation, {call.operation})
-    LEFT JOIN {table}.slot_grants h ON (h.request_id, h.generation, h.operation) = (c.request_id, c.generation, c.operation)
+    {authorityJoins call.key}
+    {comparisonJoins (toString call.operation)}
     WHERE p.singleton AND uuid_send(p.lineage) = {historySql} AND p.binding = {Hydra.Sql.Postgres.sqlBytes w.binding}"
 
 private def query (execute : Transaction) (lineage : LedgerLineage)

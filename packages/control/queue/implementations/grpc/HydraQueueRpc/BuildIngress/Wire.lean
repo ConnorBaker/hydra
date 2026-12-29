@@ -3,6 +3,7 @@ module
 public import HydraCompletionApi.Completion
 public import HydraQueue.BuildIngress
 public import Proto
+public import HydraTransport.Proto.Schema
 
 /-! The canonical fields shared by the native BuildIngress server and reply readers. -/
 
@@ -20,6 +21,12 @@ def maxRequestBytes := 64 * 1024
 /-- Append one unsigned protobuf field. -/
 def number (bytes : ByteArray) (n : Nat) (value : UInt64) : ByteArray :=
   encodeVarint (encodeKey bytes n .varint) value
+
+/-- Both peers read this key shape, with different field presence policies. -/
+structure WireKey where
+  request : UInt64 := 0
+  generation : UInt64 := 0
+  deriving Inhabited, Hydra.Transport.Proto.ProtoSchema.ProtoMessage
 
 /-- Encode both key fields, including zero values. -/
 def keyBytes (key : Key) : ByteArray :=

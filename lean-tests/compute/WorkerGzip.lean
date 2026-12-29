@@ -56,17 +56,17 @@ private def server (grant : DispatchHandle) (managedReads : IO.Ref Nat) : _root_
     ⟨pure (route.history, some route.scope), route.claimant⟩
   let common := NamedAuthority.Grpc.register base fun submitted command => do
     require (submitted == route) "wrong authority route"
-    match command with
-    | .verify => return .verified
+    match (dependent := true) command with
+    | .verify => pure ()
     | .permission h =>
       require (h == grant) "wrong permission"
-      return .permission .unrecorded
-    | .current h => return .current (h == grant)
+      return .unrecorded
+    | .current h => return h == grant
     | _ => throw (IO.userError "unexpected ordinary command")
   return Hydra.Transport.Grpc.registerUnary common "hydra.authority.v1.ManagedAuthority" "Invoke" fun bytes => do
     let command ← IO.ofExcept (Managed.decodeRequest route bytes)
-    let answer ← match command with
-      | .scan .. => pure (Managed.Result.scan #[])
+    let answer : IO (Managed.Response command) := match command with
+      | .scan .. => pure #[]
       | .claim h _ _ => do
         require (h == grant) "wrong claim"
         pure .acquired
@@ -74,9 +74,9 @@ private def server (grant : DispatchHandle) (managedReads : IO.Ref Nat) : _root_
         require (h == grant) "wrong readback"
         managedReads.modify (· + 1)
         let evidence := String.join (List.replicate 120 "checked retained execution result ")
-        pure (.read (some ("different-boundary", "1-1-0", some evidence)))
+        pure (some ⟨⟨"different-boundary", "1-1-0"⟩, some evidence⟩)
       | _ => throw (IO.userError "unexpected managed command")
-    return (Managed.encodeReply bytes answer, .ok)
+    return (Managed.encodeReply bytes command (← answer), .ok)
 
 private def compressed (gzip : System.FilePath) (server : _root_.Grpc.Server)
     (dynamicReplies : IO.Ref Nat) : H2.StreamHandler := fun stream headers bytes closed sent => do

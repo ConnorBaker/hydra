@@ -15,7 +15,6 @@ public section
 namespace Hydra.Scheduler.Grpc.Upload.Read
 
 open hydra_scheduler_v1 (UploadAck UploadOutputPage UploadPosition)
-open Hydra.Transport.Proto.ProtoSchema (denseKinds)
 
 /-- One unary call at the configured endpoint. -/
 abbrev Call := String → ByteArray → IO (Except CallError ByteArray)
@@ -23,10 +22,8 @@ abbrev Call := String → ByteArray → IO (Except CallError ByteArray)
 /-- Decode the returned range and leave its selection payload untouched
 until the range has been checked against the caller's cursor. -/
 def decode (payload : ByteArray) : Except String (UploadAck × ByteArray) := do
-  Grpc.checkFields payload (denseKinds UploadOutputPage.schema)
-  let page ← UploadOutputPage.decode payload
-  Grpc.checkFields page.range (denseKinds UploadAck.schema)
-  let range ← UploadAck.decode page.range
+  let page ← Grpc.decodeWire UploadOutputPage.iso payload
+  let range ← Grpc.decodeWire UploadAck.iso page.range
   return (range, page.selected)
 
 /-- Shared caller configuration threaded through positional upload and read steps. -/

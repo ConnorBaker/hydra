@@ -47,20 +47,13 @@ def validProfile (value : String) : Bool :=
   LaunchDescriptor.validProfile value
 
 open Hydra.Transport.Proto
-open ProtoSchema (denseKinds)
-
-private def checkShape (bytes : ByteArray) (required : Nat) (types : Array Strict.FieldKind)
-    (limit := maxMessageBytes) : Except String Unit :=
-  Strict.checkPrefixRequired bytes required types (some limit) "worker control"
-
 /-- Encode the same named output in both worker observations. -/
 def encodeEvidence (observed : Evidence) : ByteArray :=
   hydra_worker_v1.Evidence.encode ⟨observed.derivationPath, observed.outputName, observed.outputPath⟩
 
 /-- Require all three fields of a worker output observation. -/
 def decodeEvidence (bytes : ByteArray) : Except String Evidence := do
-  checkShape bytes 3 (denseKinds hydra_worker_v1.Evidence.schema)
-  let wire ← hydra_worker_v1.Evidence.decode bytes
+  let wire ← decodeControl hydra_worker_v1.Evidence.iso bytes 3
   unless !wire.derivation_path.isEmpty && !wire.output_name.isEmpty && !wire.output_path.isEmpty do
     throw "worker evidence requires the derivation, output name, and output path"
   return ⟨wire.derivation_path, wire.output_name, wire.output_path⟩
@@ -82,8 +75,7 @@ def encodeRequest (request : Request) (scope : String) : ByteArray :=
   ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data, scope⟩
 
 def decodeRequest (bytes : ByteArray) : Except String (Request × String) := do
-  checkShape bytes 2 (denseKinds ControlRequest.schema)
-  let wire ← ControlRequest.decode bytes
+  let wire ← decodeControl ControlRequest.iso bytes 2
   let handle ← decodeHandle wire.dispatch
   unless wire.reservation_scope.isEmpty || ReservationScope.valid wire.reservation_scope do
     throw "invalid worker reservation scope"
@@ -159,8 +151,7 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
   let limit := match request.command with
     | .complete _ => maxMessageBytes + 2
     | _ => maxMessageBytes
-  checkShape bytes 3 (denseKinds ControlReply.schema) limit
-  let wire ← ControlReply.decode bytes
+  let wire ← decodeControl ControlReply.iso bytes 3 limit
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do
     throw "worker reply differs from the exact submitted command"

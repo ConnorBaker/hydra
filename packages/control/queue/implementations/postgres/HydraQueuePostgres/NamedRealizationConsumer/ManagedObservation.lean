@@ -146,12 +146,33 @@ private def classify (d : PlacementSet.Discovery r limits item item)
         return ⟨d, inputs, original, first.entry, some (i, g), views, by rw [which] at coherent; exact coherent, ok⟩
   throw "inconsistent placement decisions"
 
-private def comparison (s : Scope) (w : HeldPage.Window) (index : Nat) (input : Input) : IO String := do
+/-- Factor out a shared stretch of the original enrollment without depending
+on JSON field order or escaping. A missed hint just sends the whole record. -/
+private def pieces (text : String) (shared : ByteArray) :
+    Option { parts : ByteArray × ByteArray // parts.1 ++ shared ++ parts.2 = text.toUTF8 } := do
+  guard (!shared.isEmpty)
+  let marker := "\"evidence\":\""
+  let start := (← text.find? marker).offset.byteIdx + marker.utf8ByteSize
+  let bytes := text.toUTF8
+  let stop := start + shared.size
+  if h : stop ≤ bytes.size ∧ bytes.extract start stop = shared then
+    return ⟨(bytes.extract 0 start, bytes.extract stop bytes.size), by
+      dsimp only
+      rw [← h.2, ByteArray.extract_append_extract, Nat.zero_min, Nat.max_eq_right (show start ≤ stop by omega),
+        ByteArray.extract_append_extract, Nat.zero_min, Nat.max_eq_right h.1, ByteArray.extract_zero_size]⟩
+  else none
+
+-- The SQL CASE rejoins the middle exactly once per row. A null tail
+-- selects the unsplit representation, even if every hint missed.
+private def comparison (shared : ByteArray) (s : Scope) (w : HeldPage.Window) (index : Nat) (input : Input) : IO String := do
   let call := input.call
   let encoded ← ResourceReservedPostgres.encodeDispatchDescriptorPg call.request.descriptor
   let demand ← IO.ofExcept (charges w.limits call.request.descriptor)
   let original := Enrollment.encode s call ⟨.realization input.intent, input.id, input.worker⟩
-  return s!"({index}, {call.operation}::numeric, {Hydra.Sql.Postgres.sqlUtf8Bytes original}, {demand}, ({← Decision.statement w call encoded})::text)"
+  let parts := match pieces original shared with
+    | some ⟨(a, b), _⟩ => s!"{Hydra.Sql.Postgres.sqlBytes a}, {Hydra.Sql.Postgres.sqlBytes b}"
+    | none => s!"{Hydra.Sql.Postgres.sqlUtf8Bytes original}, NULL::bytea"
+  return s!"({index}, {call.operation}::numeric, {parts}, {demand}, {Decision.comparisonArguments call encoded})"
 
 private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
     (history scope : String) (expected : SelectedIntent) (k : Key) (inputs : Array Input)
@@ -160,26 +181,40 @@ private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
     throw (IO.userError "invalid managed fleet binding")
   let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
   let origins ← IO.ofExcept (Identity.triple c)
-  let values := String.intercalate "," (← inputs.mapIdxM (comparison s w)).toList
+  let shared := if inputs.size > 1 then (Hydra.Sql.encodeBlob expected.evidence).toUTF8 else ByteArray.empty
+  let values := String.intercalate "," (← inputs.mapIdxM (comparison shared s w)).toList
   let address := PostgresSql.parentKey k
   let claimants := (fleetClaimants.getD (inputs.map (·.call.request.claimant))).qsort (· < ·)
   let roster := String.intercalate "," (claimants.map toString).toList
   let fleetMatch ← IO.ofExcept (PostgresSql.warmFleetMatch? table history scope roster)
-  return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values}),
+  let origin := s!"EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})"
+  let allocator := s!"EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})"
+  let enrollment := s!"{table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}"
+  let enrollmentMismatch := s!"EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {enrollment}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence)"
+  let grantMismatch := s!"EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
+          FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
+          LEFT JOIN expected e USING (operation)
+          WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)"
+  -- One nullable request drives both the winner and every comparison. The
+  -- cursor guard pins this same pool binding and lineage, even on an empty history.
+  return s!"SELECT (
+    WITH expected(idx, operation, evidence, charges, decision) AS (
+      SELECT i.idx, i.operation,
+        CASE WHEN i.tail_part IS NULL THEN i.head_part
+             ELSE i.head_part || {Hydra.Sql.Postgres.sqlBytes shared} || i.tail_part END,
+        i.charges, {Decision.indexedComparison}
+      FROM (VALUES {values}) i(idx, operation, head_part, tail_part, charges, claimant, predecessor, descriptor)
+      {Decision.indexedJoins}),
     matched AS (
-      SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected) AS decisions
+      SELECT json_build_array(json_build_array({Decision.authorityColumns}),
+        (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected)) AS decisions
       FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
       CROSS JOIN {table}.registration_cursor c
       WHERE {guard} AND c.source_bound AND {fleetMatch}
-        AND EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})
-        AND EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})
+        AND {origin} AND {allocator}
         AND EXISTS (SELECT FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k})
         AND (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}) = 1
-        AND NOT EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence)
-        AND NOT EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
-          FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
-          LEFT JOIN expected e USING (operation)
-          WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)
+        AND NOT {enrollmentMismatch} AND NOT {grantMismatch}
     )
     SELECT COALESCE(
       (SELECT decisions::text FROM matched LIMIT 1),
@@ -187,20 +222,16 @@ private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
         'diagnostic', true,
         'poolMatched', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) WHERE {fleetMatch}),
         'cursorBound', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) CROSS JOIN {table}.registration_cursor c WHERE {guard} AND c.source_bound),
-        'originMatched', EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins}),
-        'allocatorMatched', EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization}),
+        'originMatched', {origin}, 'allocatorMatched', {allocator},
         'childCount', (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k}),
         'parentCount', (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}),
-        'enrollmentCount', (SELECT count(*) FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}),
-        'enrollmentMismatch', EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence),
+        'enrollmentCount', (SELECT count(*) FROM {enrollment}),
+        'enrollmentMismatch', {enrollmentMismatch},
         'grantCount', (SELECT count(*) FROM {table}.recoverable_grants WHERE {address}),
         'slotGrantCount', (SELECT count(*) FROM {table}.slot_grants WHERE {address}),
-        'grantMismatch', EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
-          FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
-          LEFT JOIN expected e USING (operation)
-          WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)
+        'grantMismatch', {grantMismatch}
       )::text)
-    )"
+    )) FROM (SELECT 1) anchor {Decision.authorityJoins k}"
 
 private structure ObservationDiagnostic where
   diagnostic : Bool
@@ -215,22 +246,7 @@ private structure ObservationDiagnostic where
   grantCount : Nat
   slotGrantCount : Nat
   grantMismatch : Bool
-
-private def decodeDiagnostic (json : Lean.Json) : Except String ObservationDiagnostic := do
-  return {
-    diagnostic := ← json.getObjValAs? Bool "diagnostic"
-    poolMatched := ← json.getObjValAs? Bool "poolMatched"
-    cursorBound := ← json.getObjValAs? Bool "cursorBound"
-    originMatched := ← json.getObjValAs? Bool "originMatched"
-    allocatorMatched := ← json.getObjValAs? Bool "allocatorMatched"
-    childCount := ← json.getObjValAs? Nat "childCount"
-    parentCount := ← json.getObjValAs? Nat "parentCount"
-    enrollmentCount := ← json.getObjValAs? Nat "enrollmentCount"
-    enrollmentMismatch := ← json.getObjValAs? Bool "enrollmentMismatch"
-    grantCount := ← json.getObjValAs? Nat "grantCount"
-    slotGrantCount := ← json.getObjValAs? Nat "slotGrantCount"
-    grantMismatch := ← json.getObjValAs? Bool "grantMismatch"
-  }
+  deriving Lean.FromJson
 
 /-- Decode a raw `statement` reply into per-placement views.
 Distinguishes a fresh unenrolled child (valid pending/unassigned state during
@@ -240,40 +256,33 @@ public def parseReply (w : HeldPage.Window) (inputs : Fin r.placements.size → 
     IO (Fin r.placements.size → Decision.View) := do
   if text.trimAscii.isEmpty then
     throw (IO.userError "managed observation invariant failure: empty database reply (bytes=0)")
-  let json ← match Lean.Json.parse text with
-    | .ok j => pure j
-    | .error err =>
-      throw (IO.userError s!"managed observation invariant failure: invalid JSON reply (bytes={text.utf8ByteSize}): {err}")
+  let invalid := fun message => IO.userError s!"managed observation invariant failure: {message} (bytes={text.utf8ByteSize})"
+  let json ← IO.ofExcept <| (Lean.Json.parse text).mapError fun err =>
+    s!"managed observation invariant failure: invalid JSON reply (bytes={text.utf8ByteSize}): {err}"
   match json with
   | .obj _ =>
-    let diag ← match decodeDiagnostic json with
-      | .ok d => pure d
-      | .error _ =>
-        throw (IO.userError s!"managed observation invariant failure: unrecognized diagnostic object (bytes={text.utf8ByteSize})")
-    unless diag.diagnostic do
-      throw (IO.userError s!"managed observation invariant failure: unexpected non-diagnostic object (bytes={text.utf8ByteSize})")
+    let .ok diag := Lean.fromJson? (α := ObservationDiagnostic) json
+      | throw (invalid "unrecognized diagnostic object")
+    unless diag.diagnostic do throw (invalid "unexpected non-diagnostic object")
     if diag.poolMatched && diag.cursorBound && diag.originMatched && diag.allocatorMatched &&
         diag.childCount == 1 && diag.parentCount == 1 &&
         diag.enrollmentCount == 0 && diag.grantCount == 0 && diag.slotGrantCount == 0 then
       throw (IO.userError "managed observation invariant failure: fresh unenrolled child (pool=true cursor=true origin=true allocator=true child=1 parent=1 enrollments=0 grants=0 slotGrants=0)")
     throw (IO.userError s!"managed observation invariant failure: pool={diag.poolMatched} cursor={diag.cursorBound} origin={diag.originMatched} allocator={diag.allocatorMatched} child={diag.childCount} parent={diag.parentCount} enrollments={diag.enrollmentCount} enrollmentMismatch={diag.enrollmentMismatch} grants={diag.grantCount} slotGrants={diag.slotGrantCount} grantMismatch={diag.grantMismatch}")
   | .arr _ =>
-    let replies : Array (Nat × String) ← match Lean.fromJson? json with
-      | .ok rows => pure rows
-      | .error _ =>
-        throw (IO.userError s!"managed observation invariant failure: invalid comparison array (bytes={text.utf8ByteSize})")
-    let views ← replies.mapIdxM fun i reply => do
-      unless reply.1 == i do throw (IO.userError "changed comparison order")
-      if h : i < r.placements.size then Decision.parse w (inputs ⟨i, h⟩).call reply.2
+    let .ok ((status, current), rows) := Lean.fromJson? (α :=
+        (Lean.Json × Lean.Json) × Array (Nat × Lean.Json × Lean.Json)) json
+      | throw (invalid "invalid comparison array")
+    let missing := IO.userError "missing comparison"
+    let first ← if h : 0 < r.placements.size then pure (inputs ⟨0, h⟩) else throw missing
+    let decode ← Decision.parseHeader w first.call.key status current
+    let views ← rows.mapIdxM fun i (idx, receipt, original) => do
+      unless idx == i do throw (IO.userError "changed comparison order")
+      if h : i < r.placements.size then decode (inputs ⟨i, h⟩).call receipt original
       else throw (IO.userError "unexpected comparison")
     if h : views.size = r.placements.size then return fun i => views[i.val]'(h.symm ▸ i.isLt)
-    throw (IO.userError "missing comparison")
-  | _ =>
-    throw (IO.userError s!"managed observation invariant failure: unexpected JSON reply type (bytes={text.utf8ByteSize})")
-
-private def parse (w : HeldPage.Window) (inputs : Fin r.placements.size → Input) (text : String) :
-    IO (Fin r.placements.size → Decision.View) :=
-  parseReply w inputs text
+    throw missing
+  | _ => throw (invalid "unexpected JSON reply type")
 
 private def checkedInputs (d : PlacementSet.Discovery r limits item item) (k : Key) :
     Except String { inputs // d.inputs k = .ok inputs } :=
@@ -296,7 +305,7 @@ public def observe (read : String → IO String) (c : Identity.Config) (history 
   let s := Identity.scope tx tx c .managedWarm
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
   let sql ← statement c s w history scope expected k (Array.ofFn inputs) fleetClaimants
-  let views ← parse (r := rule) w inputs (← read sql)
+  let views ← parseReply (r := rule) w inputs (← read sql)
   IO.ofExcept (classify d inputs h views)
 
 /-- The exact dispatch that indexes the decoded result is the winning

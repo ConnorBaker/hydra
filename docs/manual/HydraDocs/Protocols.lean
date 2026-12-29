@@ -374,7 +374,7 @@ Terminating synchronous worker exchanges follow local steps in order (mismatched
 {choreography_sequence HydraDocs.ChoreographyDiagramData.namedAuthority "One delivered direct worker call. A refusal also completes both roles."}
 
 :::theorem "named-authority-exchange" (parent := "worker-control-protocol") (uses := "authority-call-retry, worker-settlement-quiescence") (lean := "Hydra.Protocol.NamedAuthority.exchange_iff, Hydra.Protocol.NamedAuthority.served_claim, Hydra.Protocol.NamedAuthority.served_resolve")
-Terminating projections deliver exact history, scope, claimant, and command (unused retirement excludes claim consumption; lost claim replies replay `alreadyClaimed`); cuts leave commitment unknown.
+A delivered answer is a normal return of this command at this route. A served claim uses the submitted claimant, matching history and scope, and the specified direct or instance-bound journal operation. A served resolution also reads a claimed or retired-claimed permission before submitting the outcome. A cut alone says nothing about commitment; the response type cannot authenticate a peer.
 :::
 
 :::theorem "managed-worker-recovery-traces" (parent := "worker-control-protocol") (uses := "worker-control-exchange") (lean := "Hydra.Protocol.WorkerControl.Managed.consumed_never_rearms, Hydra.Protocol.WorkerControl.Managed.settlement_requires_exact_evidence, Hydra.Protocol.WorkerControl.ColdResult.Readback.observed_success_iff")

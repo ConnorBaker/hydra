@@ -52,11 +52,6 @@ namespace Observe
 
 open Hydra.Transport.Proto.ProtoSchema
 
-structure WireKey where
-  request : UInt64 := 0
-  generation : UInt64 := 0
-  deriving Inhabited, ProtoMessage
-
 structure WireBuild where
   source : String := ""
   digest : ByteArray := ByteArray.empty
@@ -90,27 +85,22 @@ private def takeScalar (tag : UInt64) (bytes : Bytes) : Option (UInt64 × Bytes)
 
 private def key? (bytes : ByteArray) : Option Key := do
   -- Require field 1; allow proto3 implicit-zero generation on field 2.
-  let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
-    #[.uint64, .uint64] (· == 1) (label := "key") (maxLen64 := true)).toOption
-  let wk := WireKey.iso.ofValues (projectSchema fs WireKey.schema)
+  let wk ← (WireKey.iso.decodeDense bytes "key" (· == 1) (maxLen64 := true)).toOption
   return ⟨wk.request, wk.generation⟩
 
 private def build? (bytes : ByteArray) : Option Build := do
   -- Require all non-optional fields {1, 2, 3, 4, 5, 7}.
   let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
-    #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6)
+    (denseKinds WireBuild.schema) (· != 6)
     (label := "build") (maxLen64 := true)).toOption
-  let wb := WireBuild.iso.ofValues (projectSchema fs WireBuild.schema)
-  let expected := (fieldBytes? fs 6).bind String.fromUTF8?
+  let wb := WireBuild.iso.project fs
+  let expected := (fieldBytes? fs 6).map fun _ => wb.expected_path
   return ⟨wb.source, Hydra.Hex.encode wb.digest, wb.store_dir, wb.derivation_path,
     wb.output_name, expected, wb.policy, none⟩
 
 private def grant? (bytes : ByteArray) : Option Grant := do
   -- Require all fields {1, 2, 3} with canonical non-overflowing varints and bool in {0, 1}.
-  let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
-    #[.uint64, .text, .bool] (fun _ => true)
-    (label := "grant") (maxLen64 := true)).toOption
-  let wg := WireGrant.iso.ofValues (projectSchema fs WireGrant.schema)
+  let wg ← (WireGrant.iso.decodeDense bytes "grant" (fun _ => true) (maxLen64 := true)).toOption
   let .ok n := Hydra.Transport.Proto.Strict.canonicalNat wg.assignment "assignment" | none
   return ⟨wg.operation, n, wg.charge_held⟩
 

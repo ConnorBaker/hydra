@@ -34,6 +34,22 @@ as durable effects requires a separate account of storage and authority. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Visit
 
+/-- Select an authority and profile *before* projecting away those fields.
+Then distinct configured rules still have distinct request identities. -/
+public theorem rulesFor_distinct {render : Render} {config : Config} (work : RemoteEvaluationWork.Descriptor)
+    (valid : validation render config = .ok ()) :
+    ((config.selections.filter (fun r => r.authority == work.authority && r.profile == work.profile)).toList.map
+      fun r => Selection.mk r.name r.output).Nodup := by
+  unfold validation at valid
+  dsimp only at valid
+  split at valid
+  · rename_i h
+    have pair := List.allDistinct_eq_true_iff_nodup _ |>.mp (Bool.and_eq_true_iff.mp h).2
+    simp only [Array.toList_filter, List.nodup_iff_pairwise_ne, List.pairwise_map,
+      List.pairwise_filter] at pair ⊢
+    exact pair.imp (by simp only [Bool.and_eq_true, beq_iff_eq]; grind)
+  · cases valid
+
 open Hydra.WP Std.WP
 
 open Hydra.Completion (Key)

@@ -153,72 +153,50 @@ private def jointVisit (file : String) (admit : Bool) : IO UInt32 := do
   | .historical .. => IO.println "historical"
   return 0
 
-private inductive SchedulerCommand where
-  | directoryK8s (file pool owner : String)
-  | directory (file : String) (args : List String)
-  | namedPins (file : String)
-  | warmPool (file : String) (once inspect : Bool)
-  | jointVisit (file : String) (admit : Bool)
-  | reconcile (file : String) (once : Bool)
-  | executeEvaluations (file : String) (once : Bool)
-  | replaceEvaluation (file request : String)
-  | retryEvaluation (file request : String)
-  | executeRealizations (file : String) (once : Bool)
-  | serve (address : String) (options : List String)
+open Hydra.Controller
 
-private def subcommands : Array String :=
-  #["directory", "named-pins", "warm-pool", "reconcile", "execute-evaluations",
-    "replace-evaluation", "retry-evaluation", "execute-realizations"]
-
-private def parseArgs : List String → Except String SchedulerCommand
-  | ["directory", file, "refresh-kubernetes", pool, owner] => .ok (.directoryK8s file pool owner)
-  | "directory" :: file :: args => .ok (.directory file args)
-  | ["named-pins", file] => .ok (.namedPins file)
-  | ["warm-pool", file] => .ok (.warmPool file false false)
-  | ["warm-pool", file, "--once"] => .ok (.warmPool file true false)
-  | ["warm-pool", file, "--inspect"] => .ok (.warmPool file false true)
-  | ["reconcile", file, "--joint", "--once"] => .ok (.jointVisit file true)
-  | "reconcile" :: file :: rest => .reconcile file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
-  | "execute-evaluations" :: file :: rest =>
-    .executeEvaluations file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
-  | ["replace-evaluation", file, request] => .ok (.replaceEvaluation file request)
-  | ["retry-evaluation", file, request] => .ok (.retryEvaluation file request)
-  | ["execute-realizations", file, "--joint", "--once"] => .ok (.jointVisit file false)
-  | "execute-realizations" :: file :: rest =>
-    .executeRealizations file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
-  | address :: options =>
-    if subcommands.contains address then Hydra.Cli.failUsage usage
-    else .ok (.serve address options)
-  | _ => Hydra.Cli.failUsage usage
-
-private def execute : SchedulerCommand → IO UInt32
-  | .directoryK8s file pool owner =>
-    Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile file pool owner
-  | .directory file args => Hydra.Controller.ExecutorDirectory.Command.runFile file args
-  | .namedPins file => Hydra.Controller.DurableQueue.Pins.runFile file
-  | .warmPool file _ true => Hydra.Controller.WarmPool.inspectFile file
-  | .warmPool file once false => Hydra.Controller.WarmPool.runFile file once
-  | .jointVisit file admit => jointVisit file admit
-  | .reconcile file once => reconcile file once
-  | .executeEvaluations file once => executeEvaluations file once
-  | .replaceEvaluation file request => do
-    let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile
-      Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
-      Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint
-    IO.println assignment
-    return 0
-  | .retryEvaluation file request => do
-    match ← Hydra.Controller.NamedEvaluationConsumer.retryFile
-        Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
-        Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint with
-    | .refused => throw (IO.userError "evaluation retry refused")
-    | .recorded assignment => IO.println s!"recorded {assignment}"
-    | .transferred assignment => IO.println s!"transferred {assignment}"
-    return 0
-  | .executeRealizations file once => executeRealizations file once
-  | .serve address options => serve address options
+private def parseArgs : List String → Except String (IO UInt32)
+  | [] => Hydra.Cli.failUsage usage
+  | command :: args =>
+    let once (run : String → Bool → IO UInt32) := do
+      let file :: rest := args | Hydra.Cli.failUsage usage
+      run file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
+    match command, args with
+    | "directory", [file, "refresh-kubernetes", pool, owner] =>
+      .ok (ExecutorDirectory.Kubernetes.Command.runFile file pool owner)
+    | "directory", _ => do
+      let file :: rest := args | Hydra.Cli.failUsage usage
+      return ExecutorDirectory.Command.runFile file rest
+    | "named-pins", _ => do
+      let [file] := args | Hydra.Cli.failUsage usage
+      return DurableQueue.Pins.runFile file
+    | "warm-pool", [file, "--inspect"] => .ok (WarmPool.inspectFile file)
+    | "warm-pool", _ => once fun file => WarmPool.runFile file
+    | "reconcile", [file, "--joint", "--once"] => .ok (jointVisit file true)
+    | "reconcile", _ => once reconcile
+    | "execute-evaluations", _ => once executeEvaluations
+    | "replace-evaluation", _ => do
+      let [file, request] := args | Hydra.Cli.failUsage usage
+      return do
+        let assignment ← NamedEvaluationConsumer.replaceFile
+          Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
+          DurableQueue.lastEvaluation evaluatorEndpoint
+        IO.println assignment
+        return 0
+    | "retry-evaluation", _ => do
+      let [file, request] := args | Hydra.Cli.failUsage usage
+      return do
+        match ← NamedEvaluationConsumer.retryFile
+            Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
+            DurableQueue.lastEvaluation evaluatorEndpoint with
+        | .refused => throw (IO.userError "evaluation retry refused")
+        | .recorded assignment => IO.println s!"recorded {assignment}"
+        | .transferred assignment => IO.println s!"transferred {assignment}"
+        return 0
+    | "execute-realizations", [file, "--joint", "--once"] => .ok (jointVisit file false)
+    | "execute-realizations", _ => once executeRealizations
+    | address, options => .ok (serve address options)
 
 public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatch usage parseArgs fun cmd =>
-    try execute cmd
-    finally Hydra.Sql.SQLite.closePool
+  Hydra.Cli.dispatch usage parseArgs fun action =>
+    try action finally Hydra.Sql.SQLite.closePool

@@ -651,6 +651,15 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
   let placements : Array Placement := #[⟨"build", "w", 1, 2, "worker", "local", #[⟨"cpu", 1⟩]⟩]
   let rules : Array Rule := #[("x", "dev"), ("x", "out"), ("y", "out")].map fun (name, output) =>
     ⟨"producer", "ci", [name], output, "local", "/nix/store", placements⟩
+  -- One repeated retained entry cannot cover two distinct rules. In the
+  -- other direction it is validation, not membership, that excludes reuse.
+  let repeated := r#"{"selections":[{"name":["x"],"output":"dev"},{"name":["x"],"output":"dev"},{"name":["y"],"output":"out"}]}"#
+  let bad := rules.take 1 ++ rules.take 1 ++ rules.extract 2 rules.size
+  expect ((verifySelections binding.toUTF8 rules.reverse).isOk &&
+    !(verifySelections repeated.toUTF8 rules).isOk) "wrong retained selection correspondence"
+  let render := NamedPlacement.encodeOffer limits
+  expect ((validation render ⟨rules, none⟩).isOk && !(validation render ⟨bad, none⟩).isOk)
+    "configured rule may not occupy two places"
   let maxEval := DurableQueue.firstRealization - 1
   let reopen := SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules).compress.toUTF8⟩ maxEval
   let x := if rollback then

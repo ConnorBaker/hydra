@@ -339,25 +339,8 @@ def inspectGroupBudget (psql path : String) (peerPaths : List String) : IO Unit 
     | throw (IO.userError "missing group evaluation budget configuration")
   IO.println (← GroupEvaluationBudget.Postgres.inspect dro laneReaders).compress
 
-inductive ReconcilerCommand where
-  | validateRoute (path : String)
-  | validateRoster (psql path : String)
-  | retry (psql config request : System.FilePath) (action : RetryAction)
-  | inspectGroupBudget (psql path : String) (peerPaths : List String)
-  | reconcile (psql path : String) (command : Command)
-
-def runMainWith {ε : Type} (hooks : RunnerHooks ε) (usage : String)
-    (parseArgs : List String → Except String ReconcilerCommand) (args : List String) : IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs (fun cmd =>
-    try
-      match cmd with
-      | .retry psql config request action => runRetryCommand hooks psql config request action
-      | .inspectGroupBudget psql path peerPaths => inspectGroupBudget psql path peerPaths
-      | .validateRoute path => do
-        let route : Route ← Hydra.Cli.readJsonFile path
-        discard <| resolveRoute hooks route
-      | .validateRoster psql path => runReconcile hooks psql path .install true
-      | .reconcile psql path command => runReconcile hooks psql path command
-    finally Hydra.Sql.Postgres.closePool) args
+def validateRoute {ε : Type} (hooks : RunnerHooks ε) (path : System.FilePath) : IO Unit := do
+  let route : Route ← Hydra.Cli.readJsonFile path
+  discard <| resolveRoute hooks route
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler

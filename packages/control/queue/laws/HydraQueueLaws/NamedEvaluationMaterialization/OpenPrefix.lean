@@ -5,6 +5,8 @@ public import HydraQueue.NamedEvaluationMaterialization.Joint
 import all HydraQueue.NamedEvaluationMaterialization.Joint
 import HydraNixApi.Outputs
 public import HydraQueue.NamedEvaluationMaterialization.Selection
+public import HydraQueue.NamedEvaluationMaterialization.Codec
+import all HydraQueue.NamedEvaluationMaterialization.Codec
 public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraQueue.ReportMaterialization
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
@@ -20,6 +22,27 @@ import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 runtime request-list specialization for named Iets jobs. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization
+
+/-- With one distinct policy per selected name and output, an explicit
+request agrees exactly up to reordering. In particular the retained binding
+cannot repeat a selection to hide a missing one. -/
+public theorem verifySelections_iff {binding : ByteArray} {text : String} {value : Lean.Json}
+    {requested : Array Selection} {rules : Array Rule}
+    (decoded : String.fromUTF8? binding = some text) (parsed : Lean.Json.parse text = .ok value)
+    (explicit : Selection.read value = .ok (some requested))
+    (distinct : (rules.toList.map fun r => Selection.mk r.name r.output).Nodup) :
+    verifySelections binding rules = .ok () ↔
+      (rules.toList.map fun r => Selection.mk r.name r.output).Perm requested.toList := by
+  simp only [verifySelections, decoded, parsed, explicit, Bind.bind, Except.bind, Array.withMembership_eq,
+    Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem, Array.contains_iff_mem]
+  split
+  · rename_i h
+    have sub : (rules.toList.map fun r => Selection.mk r.name r.output) ⊆ requested.toList := by
+      simpa [List.subset_def] using h.2
+    exact iff_of_true rfl ((distinct.subperm sub).perm_of_length_le (by simp [h.1]))
+  · rename_i h
+    exact iff_of_false (by intro e; cases e) (fun p => h ⟨by simpa using p.length_eq.symm,
+      by simpa [List.subset_def] using p.subset⟩)
 
 namespace Joint
 
@@ -40,7 +63,7 @@ public theorem project_complete (rule : Rule) (job : Iets.Job) (p : Projection r
         simp only [List.map_cons, List.flatMap_cons, h.1, ih h.2, List.singleton_append]
     simpa only [p.names] using aux p.entries p.unique
   have order := (Outputs.ordered_iff _).mpr ordered
-  have law := (job.outputs.lookupGroup Prod.fst rule.outputs.length).get_eq
+  have law := (Outputs.prepare job.outputs rule.outputs.length).get_eq
   simp only [project, order, ↓reduceIte, law, flat]
   split
   · rfl

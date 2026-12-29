@@ -44,7 +44,8 @@ private def rulesFor (rules : Array Rule) (work : Descriptor) : Array Rule :=
 
 private def maxReportPage := 256
 
-private def validation (render : Render) (config : Config) : Except String Unit := do
+/-- Validate the policy before opening the sweep, including all four components of rule identity. -/
+public def validation (render : Render) (config : Config) : Except String Unit := do
   let identities := config.selections.toList.map fun rule => (rule.authority, rule.profile, rule.name, rule.output)
   unless !identities.isEmpty && identities.allDistinct do
     throw "configure distinct, nonempty headless report selections"

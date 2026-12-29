@@ -208,30 +208,21 @@ private def usage :=
   "       hydra-managed-warm-issuer-postgres --recover-published-from-cache PROFILE TRIGGER_ID\n" ++
   "       hydra-managed-warm-issuer-postgres (--resume-publication | --observe-publication) PROFILE TRIGGER_ID"
 
-private inductive IssuerCommand where
-  | provisionPublication (psql file : String)
-  | shared (psql file token : String) (action : Action)
-  | recoverPublished (psql nix nixStore file token : String)
-  | issue (psql nix nixStore file token order : String)
-
-private def parseArgs : List String → Except String IssuerCommand
-  | [psql, _, _, "--provision-publication", file] => .ok (.provisionPublication psql file)
-  | [psql, _, _, "--reserve-publication", file, token, order] => .ok (.shared psql file token (.reserve order))
-  | [psql, nix, nixStore, "--recover-publication-from-cache", file, token] => .ok (.shared psql file token (.recover nix nixStore))
-  | [psql, nix, nixStore, "--recover-published-from-cache", file, token] => .ok (.recoverPublished psql nix nixStore file token)
-  | [psql, _, _, "--resume-publication", file, token] => .ok (.shared psql file token .resume)
-  | [psql, _, _, "--observe-publication", file, token] => .ok (.shared psql file token .observe)
-  | [psql, nix, nixStore, file, token, order] => if file.startsWith "--" then Hydra.Cli.failUsage usage else .ok (.issue psql nix nixStore file token order)
+private def parseArgs : List String → Except String (IO Unit)
+  | [psql, _, _, "--provision-publication", file] => .ok do
+    let target : Hydra.Sql.Postgres.ServiceTarget ← Hydra.Cli.readJsonFile file
+    IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
+  | [psql, _, _, "--reserve-publication", file, token, order] => .ok (runShared psql file token (.reserve order))
+  | [psql, nix, nixStore, "--recover-publication-from-cache", file, token] =>
+    .ok (runShared psql file token (.recover nix nixStore))
+  | [psql, nix, nixStore, "--recover-published-from-cache", file, token] =>
+    .ok (recoverPublished psql nix nixStore file token)
+  | [psql, _, _, "--resume-publication", file, token] => .ok (runShared psql file token .resume)
+  | [psql, _, _, "--observe-publication", file, token] => .ok (runShared psql file token .observe)
+  | [psql, nix, nixStore, file, token, order] =>
+    if file.startsWith "--" then Hydra.Cli.failUsage usage else .ok (issueOne psql nix nixStore file token order)
   | _ => Hydra.Cli.failUsage usage
 
-public def main (args : List String) : IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs (fun cmd =>
-    try
-      match cmd with
-      | .provisionPublication psql file =>
-        let target : Hydra.Sql.Postgres.ServiceTarget ← Hydra.Cli.readJsonFile file
-        IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
-      | .shared psql file token action => runShared psql file token action
-      | .recoverPublished psql nix nixStore file token => recoverPublished psql nix nixStore file token
-      | .issue psql nix nixStore file token order => issueOne psql nix nixStore file token order
-    finally Hydra.Sql.Postgres.closePool) args
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs fun action =>
+    try action finally Hydra.Sql.Postgres.closePool

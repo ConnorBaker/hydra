@@ -304,9 +304,9 @@ public theorem VerifiedRead.replay {old : Retention.Retained}
 verification traces from rechecking the same multi-output named claim. No
 assumption of equal bytes between arbitrary stores can produce these observations. -/
 public theorem named_roots_replay {claim : NamedReceipt.ClaimRoots}
-    {old current : NamedReceipt.ConfirmedRoots claim} {reference : String} {a b : World}
-    (first : NamedReceipt.observeRoots claim registry reference a = .ok old b)
-    (again : NamedReceipt.observeRoots claim registry reference s = .ok current t) :
+    {old current : NamedReceipt.Confirmed claim} {reference : String} {a b : World}
+    (first : NamedReceipt.observe claim registry reference a = .ok old b)
+    (again : NamedReceipt.observe claim registry reference s = .ok current t) :
     old.retained.handle = current.retained.handle ∧
     old.retained.observation.selector = registry.client.store ∧
     current.retained.observation.selector = registry.client.store ∧
@@ -345,10 +345,8 @@ public theorem named_replay {claim : NamedReceipt.Claim} {old current : NamedRec
         Interprets registry earlier old.retained u previous → Interprets registry later current.retained v view →
         referenceClosure view.resolved.refersTo {claim.root} = referenceClosure previous.resolved.refersTo {claim.root} ∧
         ∀ lost, usable view.resolved.refersTo (view.accepted \ lost) {claim.root} ↔ Disjoint (referenceClosure previous.resolved.refersTo {claim.root}) lost := by
-  have h := named_roots_replay
-    (NamedReceipt.Handoff.observe_toRoots first)
-    (NamedReceipt.Handoff.observe_toRoots again)
-  simpa [NamedReceipt.Claim.toRoots, NamedReceipt.Confirmed.toRoots] using h
+  simpa only [NamedReceipt.Claim.toRoots_roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton]
+    using named_roots_replay first again
 
 open Retention (FamilyMember FamilySource Retained)
 
@@ -363,7 +361,7 @@ public def FamilyCheck (registry : Retention.Registry) (key : String) (members :
   | .members => ∃ x y z attachments table, ∃ binding : Retention.Binding,
       Retention.selectedBindings (members.map fun m => (m.registry, m.handle)) x = .ok (some (members.map (·.root), attachments, table)) y ∧
       binding.attachment? = attachment ∧ binding.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
-      Retention.prepareLocked registry key binding table tag (fun b before => Retention.finish registry b.handle b before) y = .ok pin z
+      Retention.prepareLocked registry key binding table tag (fun b before => Retention.finish registry b.handle b before #[]) #[] y = .ok pin z
   | .existing => ∃ x y z w old,
       Retention.readBinding registry key x = .ok (some old) y ∧ old.handle = pin.handle ∧ old.attachment? = attachment ∧
       old.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
@@ -375,11 +373,11 @@ private theorem installed
   apply Triple.of_ok ok; unfold Retention.installFamily; set_option experimental.vcgen true in vcgen
   · obtain ⟨rfl, rfl⟩ := by simpa only [Option.some.injEq, Prod.mk.injEq] using ‹some (_, _) = some (pin, source)›
     subst_vars
-    refine ⟨s, _, _, _, _, _, ‹Retention.selectedBindings _ s = _›, rfl, ?_, ‹Retention.prepareLocked _ _ _ _ _ _ _ = _›⟩
+    refine ⟨s, _, _, _, _, _, ‹Retention.selectedBindings _ s = _›, rfl, ?_, ‹Retention.prepareLocked _ _ _ _ _ _ _ _ = _›⟩
     simp [binding, Retention.sources, Retention.Handle.reference, Function.comp_def]
   · obtain ⟨rfl, rfl⟩ := by simpa only [Option.some.injEq, Prod.mk.injEq] using ‹some (_, _) = some (pin, source)›
     obtain ⟨_, _, _, _, done, prior⟩ := NamedReceipt.Handoff.prepared_capture (opts := #[])
-      ‹Retention.prepareLocked _ _ _ _ _ _ _ = _›
+      ‹Retention.prepareLocked _ _ _ _ _ _ _ _ = _›
     obtain ⟨_, _, run⟩ := NamedReceipt.Handoff.finished_capture done prior
     exact ⟨_, retained_read run⟩
   all_goals cases ‹none = some (pin, source)›
@@ -391,7 +389,7 @@ private theorem checked_family
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›; obtain ⟨hfam, hatt⟩ := ‹Retention.Binding.family? _ = _ ∧ _›
     exact ⟨_, _, _, _, _, ‹Retention.readBinding _ _ _ = _›, rfl, hatt, by rw [hfam]; simp [Retention.sources, Retention.Handle.reference, Function.comp_def], ‹Retention.Binding.roots _ _ = _›, ‹Retention.rootsRegistered _ _ _ = _›⟩
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›
-    have read := ‹Retention.capture _ _ _ _ = _›
+    have read := ‹Retention.capture _ _ _ _ _ = _›
     unfold Retention.capture at read; obtain ⟨_, _, _, captured⟩ := EIO.bind_ok read
     exact ⟨_, retained_read ((capture_result captured).2.2 ▸ captured)⟩
   all_goals first | exact (installed ‹_›).1 | exact (installed ‹_›).2

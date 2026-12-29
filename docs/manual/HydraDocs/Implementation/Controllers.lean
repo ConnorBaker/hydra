@@ -36,6 +36,7 @@ import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraWebGatewayLaws.Jobsets.ScheduledRead
+import HydraWebGatewayLaws.Jobsets.Remote
 import HydraSystemLaws.Web.Jobsets.PublicationReads
 import VersoBlueprint
 import VersoManual
@@ -108,6 +109,10 @@ Protected authority transfers recover original registrations, point lookups, and
 
 :::theorem "gateway-batch-attribution" (parent := "jobset-web-implementation") (uses := "report-row-classification, named-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Runtime.step_batch_returns, Hydra.Controller.ReportMaterialization.Runtime.BatchRounds.notified, Hydra.Web.Jobsets.NativeAttribution.batch_positive")
 For a successful batch step, polling supplies the rows and the fold supplies the ordered intents. Each returned pair belongs to the submitted batch, with a matching registered reply in its prefix and a successful callback between the preceding and following callbacks. In the ordinary Iets specialization with the matching open cursor, each pair cites a positive row on that same page. The reply may have a surplus suffix. No provider commit or behavior after a failed step follows from this theorem.
+:::
+
+:::theorem "checked-remote-modes" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration") (lean := "Hydra.Web.Jobsets.RemoteConfig.mode_constraints, Hydra.Web.Jobsets.RemoteConfig.profilesAt_eq, Hydra.Web.Jobsets.RemoteConfig.headless_gateway")
+Every checked configuration separates incompatible modes. Planned realization requires headless reconciliation; a named queue excludes an independent registry. In headless mode the gateway neither starts the supplied poller nor uses the supplied wake callback. A profile lookup returns the full ordered filter for the project and jobset, so two identical matches are not a unique profile. Registry and worker availability still require runtime checks.
 :::
 
 :::theorem "indexed-gateway-observations" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, gateway-batch-attribution") (lean := "Hydra.Web.Jobsets.selectedOutputs_eq, Hydra.Web.Jobsets.ScheduledRead.registrationAt_eq, Hydra.Web.Jobsets.ScheduledRead.accounting_exact")

@@ -77,24 +77,10 @@ public theorem overlapping_replacement_history
     {oldAssign newAssign : Authorized.Assignment} {proposed : Outcome}
     (older : oldAssign < newAssign)
     (replaced : (t.authority key).assignment = some newAssign)
-    (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty t)
     (history : Relation.ReflTransGen GrantRecovery.State.Step s t) :
     (t.resolve key oldWinner oldAssign proposed = (.stale, t)) ∧
-    (s.authority.history.decisions ⊆ t.authority.history.decisions) := by
-  refine ⟨?_, Authorized.State.decisions_subset_steps (GrantRecovery.State.authority_steps history)⟩
-  obtain ⟨op, req, hlatest, hrec⟩ := (GrantRecovery.State.assigned_iff reachable key newAssign).mp replaced
-  have hne : newAssign ≠ oldAssign := Nat.ne_of_gt older
-  unfold GrantRecovery.State.resolve GrantRecovery.State.currentRecord
-  cases h : t.authority key with
-  | unknown => simp [h, Authorized.Entry.assignment] at replaced
-  | pending a =>
-    simp only [h, Authorized.Entry.assignment] at replaced
-    subst replaced
-    simp [hlatest, hrec, hne]
-  | terminal a e =>
-    simp only [h, Authorized.Entry.assignment] at replaced
-    have ha := Option.some.inj replaced
-    subst ha
-    simp [hlatest, hrec, hne]
+    (s.authority.history.decisions ⊆ t.authority.history.decisions) :=
+  ⟨GrantRecovery.State.superseded .refl replaced older _ _,
+    Authorized.State.decisions_subset_steps (GrantRecovery.State.authority_steps history)⟩
 
 end Hydra.Completion.GuardedOutcome

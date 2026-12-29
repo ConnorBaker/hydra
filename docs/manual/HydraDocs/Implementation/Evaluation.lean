@@ -86,7 +86,7 @@ Decodes one JSON line per observation (segmented job name, derivation, named out
 :::
 
 :::theorem "iets-controlled-discovery" (parent := "evaluator-backend") (uses := "iets-evaluation-backend, absence-requires-coverage, membership-history") (lean := "Hydra.Evaluator.Ingestion.ReportTable.interpret_offer, Hydra.Evaluator.Iets.Discovery.refines_actual_snapshot, Hydra.Evaluator.DerivationEvidence.Request.agrees_iff")
-Hash-table report ingestion refines open-prefix offer and completion semantics (`interpret_offer`); sealing without coverage yields `.unknown` while sealing with a sound coverage certificate refines the actual snapshot pointwise (`refines_actual_snapshot`). Version 4 derivation JSON decoding preserves store basenames, dependencies, and requested outputs (`Request.agrees_iff`).
+Hash-table report ingestion refines open-prefix offer and completion semantics (`interpret_offer`); sealing without coverage yields `.unknown` while sealing with a sound coverage certificate refines the actual snapshot pointwise (`refines_actual_snapshot`). For a checked output request, agreement means equality with its reported literal when present (`Request.agrees_iff`). The JSON decoder and provider’s report of dependencies are separate trust boundaries.
 :::
 
 # Journal-backed evaluation
@@ -152,6 +152,10 @@ Competing detached owners serialize on the journal so at most one matching bindi
 
 :::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, qualified-acknowledged-range, report-materialization-contract") (lean := "Hydra.Controller.SQLiteRealizationRegistration.openRegistration, Hydra.Controller.PostgresRealizationRegistration.openWith, Hydra.Controller.NamedEvaluationMaterialization.openRounds, Hydra.Controller.ReportMaterialization.Core.step, Hydra.Controller.ReportMaterialization.Core.registerRowsBatch")
 SQLite and PostgreSQL registries allocate or recover keys from exclusive request-ID ranges. The page step uses sequential or batch registration. A batch submits all intents from the valid prefix before processing replies. A conflict stops receipt callbacks and prevents checkpoint advancement, but later intents may already have committed. The {bpref "ordered-registration-correspondence"}[sequential correspondence] does not establish batch atomicity.
+:::
+
+:::theorem "bound-report-selections" (parent := "evaluation-admission-implementation") (uses := "named-report-checkpoint") (lean := "Hydra.Controller.NamedEvaluationMaterialization.verifySelections_iff, Hydra.Controller.NamedEvaluationMaterialization.Visit.rulesFor_distinct")
+With distinct rule keys, checking an explicitly decoded selection succeeds exactly for a permutation of the segmented names and outputs. SQLite validation implies this distinctness after filtering by authority and profile. PostgreSQL passes a singleton. Without distinctness two rules for `a` could pass against `a,b`. An omitted field is not an explicit empty selection.
 :::
 
 :::theorem "report-row-classification" (parent := "evaluation-admission-implementation") (uses := "report-materialization-contract") (lean := "Hydra.Controller.ReportMaterialization.Runtime.selectRow_success, Hydra.Controller.ReportMaterialization.Runtime.selectRow_rejected, Hydra.Controller.ReportMaterialization.Runtime.selectRow_cited_iff")

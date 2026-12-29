@@ -159,12 +159,12 @@ private def registerWork (sqlite database : System.FilePath) (jobset : Jobset) (
     require (registered == if index == 0 then key else second) "fixture resolved a different generation"
 
 private def remote (sqlite directory : System.FilePath) (config : Publication.Config)
-    (jobset : Jobset) : RemoteConfig := {
+    (jobset : Jobset) : IO RemoteConfig := IO.ofExcept <| RemoteConfig.check {
     profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
     registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
-    mode := .ordinary
-      (.single (some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }))
-      (.reservedRetained { pool := "realization", slots := 1 } config)
+    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
+    reservations := some { pool := "realization", slots := 1 }
+    publication := some config
   }
 
 open Hydra.Web.Jobsets (openDirect)
@@ -172,7 +172,7 @@ open Hydra.Web.Jobsets (openDirect)
 -- Revisit through the gateway that supplies the recovery task's completion bit.
 private def revisit (sqlite nix nixStore directory : System.FilePath) : IO Bool := do
   let (tools, config) ← openFixture sqlite nix nixStore directory
-  let service ← openDirect { tools, jobsets := #[jobset] } (remote sqlite directory config jobset)
+  let service ← openDirect { tools, jobsets := #[jobset] } (← remote sqlite directory config jobset)
   let some run ← (RemoteService.durable service).latest (jobset.project, jobset.name)
     | throw (IO.userError "missing retained trigger")
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite (directory / "gateway.sqlite") 0 last
@@ -183,7 +183,7 @@ private def revisit (sqlite nix nixStore directory : System.FilePath) : IO Bool 
 private def checkSupport (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   IO.FS.createDirAll directory
   let (tools, config) ← openFixture sqlite nix nixStore directory
-  let route := remote sqlite directory config jobset
+  let route ← remote sqlite directory config jobset
   let database := directory / "gateway.sqlite"
   let original : Config := { tools, jobsets := #[jobset], workers := some #[
     ⟨"first", "local", #["x86_64-linux"], 1⟩, ⟨"second", tools.store, #["aarch64-linux"], 1⟩] }
@@ -342,7 +342,7 @@ private def publishSibling (tools : Tools) (destination : Publication.Destinatio
 
 private def withHttp (tools : Tools) (config : Publication.Config) (sqlite directory : System.FilePath)
     (jobset : Jobset) (check : String → IO Unit) : IO Unit := do
-  let service ← openRemoteService { tools, jobsets := #[jobset] } (remote sqlite directory config jobset)
+  let service ← openRemoteService { tools, jobsets := #[jobset] } (← remote sqlite directory config jobset)
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let url := s!"http://127.0.0.1:{address.port}/api/v1/jobsets/fixture/publication"

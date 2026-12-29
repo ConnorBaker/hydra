@@ -53,17 +53,20 @@ public structure Target (offers : Capture) (policy : Policy) where
   /-- Align the endpoint with the exact first-grant claimant. -/
   claimant : route.claimant = grant.val.request.claimant
 
-private def resolve (policy : Policy) (offers : Capture) (choice : Snapshot.Selection) :
+private def resolve (policy : Policy) (offers : Capture)
+    (routes : Array.KeyLookup UInt64 (Route × Option String))
+    (exactRoutes : ∀ id, routes.get id = policy.routes.find? (·.1.claimant == id))
+    (choice : Snapshot.Selection) :
     Option (Target offers policy) := do
   match h : offers.callFor choice.requestId choice.alternative.id with
   | none => none
   | some call =>
     let selected ← (policy.select call.val).toOption
-    match routed : policy.routes.find? (·.1.claimant == call.val.request.claimant) with
+    match hit : routes.get call.val.request.claimant with
     | some (route, some scope) =>
-      if same : route.claimant = call.val.request.claimant then
-        return ⟨choice, call, h, selected, route, scope, routed, same⟩
-      else none
+      have routed := (exactRoutes _).symm.trans hit
+      have matched := Array.find?_some routed
+      return ⟨choice, call, h, selected, route, scope, routed, beq_iff_eq.mp matched⟩
     | _ => none
 
 private def targets (config : Config) (policy : Policy) (offers : Capture)
@@ -72,12 +75,14 @@ private def targets (config : Config) (policy : Policy) (offers : Capture)
   guard (incumbent.selected.all (·.kind == .realization))
   let mut batch : Array (Target offers policy) := #[]
   let requests := offers.snapshot.requestLookup incumbent.selected.size
+  let routes := policy.routes.lookupByKey (·.1.claimant) config.maxOffers
   for chosen in incumbent.selected do
     let request ← requests.get chosen.requestId
     guard (request.kind == .realization && batch.size + request.alternatives.size ≤ config.maxOffers)
     let mut work := none
     for alternative in request.alternatives do
-      let target ← resolve policy offers ⟨request.id, .realization, alternative⟩
+      let target ← resolve policy offers routes (fun id => congrFun (Array.lookupByKey_eq ..) id)
+        ⟨request.id, .realization, alternative⟩
       let expected := target.selection.expected
       let identity := (expected.derivationPath, expected.outputName, expected.outputPath, expected.storeDir)
       guard (work.all (· == identity))
@@ -86,20 +91,27 @@ private def targets (config : Config) (policy : Policy) (offers : Capture)
   guard (batch.size > incumbent.selected.size)
   return batch
 
+-- Insert while unwinding: every probe runs in order; the first observation
+-- of an identical offer wins, not a later replay with a different reading.
+private def collect {offers : Capture} {policy : Policy} (clock : IO Nat) (observe : Observe)
+    (deadline last : Nat) (batch : List (Target offers policy)) :
+    IO (Option (Nat × Std.HashMap Snapshot.Selection Nat)) :=
+  match batch with
+  | [] => pure (some (last, ∅))
+  | target :: rest => do
+    let now ← clock
+    unless last ≤ now && now < deadline do return none
+    let some bytes ← observe target.route target.scope target.grant.val deadline | return none
+    let some (cut, tail) ← collect clock observe deadline now rest | return none
+    return some (cut, tail.insert target.choice bytes)
+
 /-- Obtain every observation or return no comparison. The complete batch
 is bounded before probing. The returned clock value is the last probe start. -/
 public def probe {offers : Capture} {policy : Policy} (clock : IO Nat) (observe : Observe)
     (deadline last : Nat) (batch : List (Target offers policy)) :
     IO (Option (Nat × Locality.Estimate)) :=
-  match batch with
-  | [] => pure (some (last, fun _ => none))
-  | target :: rest => do
-    let now ← clock
-    unless last ≤ now && now < deadline do return none
-    let some bytes ← observe target.route target.scope target.grant.val deadline | return none
-    let some (cut, tail) ← probe clock observe deadline now rest | return none
-    let key := target.choice
-    return some (cut, fun choice => if choice = key then some bytes else tail choice)
+  (fun rows => rows.map fun (cut, scores) => (cut, fun choice => scores[choice]?)) <$>
+    collect clock observe deadline last batch
 
 /-- Recheck the comparison window when the planner returns. -/
 public def finish {snapshot : Snapshot} {incumbent : Snapshot.Plan}

@@ -132,21 +132,17 @@ public def Run.observeJob (run : Run) (job : List String) : JobObservation :=
     ((run.builds.filter (·.selection.name == job)).map fun b => ⟨b.selection.output, b.status, b.timing⟩),
     run.timing, run.evaluationTiming⟩
 
-private def distinct (outputs : Array String) : Bool :=
-  outputs.allDistinct
-
 /-- The rows must correspond in order to the complete page of handles.
 Checking membership binds each displayed build to a selected output.
 Attribution to committed registrations still depends on the provider. -/
 public def JobPage.valid (page : JobPage) (cursor : Option HistoryCursor) (limit : Nat) : Bool :=
   validJob page.job && page.history.valid cursor limit &&
   page.rows.map (·.handle) == page.history.runs &&
-  page.configured.all validOutput && distinct page.configured &&
+  page.configured.all validOutput && page.configured.allDistinct &&
   page.rows.all fun row =>
-    row.outputs.all validOutput && distinct row.outputs &&
-    row.observation.all fun observed =>
-      let built := observed.builds.map (·.output)
-      distinct built && built.all row.outputs.contains
+    row.outputs.all validOutput && row.outputs.checkDistinctBy id fun selected =>
+      row.observation.all fun observed =>
+        observed.builds.allDistinctBy JobBuild.output && observed.builds.all (selected ·.output)
 
 /-- Retained invocation keys for one jobset. -/
 public structure History where
@@ -256,7 +252,7 @@ public structure LogAttempt where
   attempt : String
   /-- Log stream retained for this execution. -/
   stream : String
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Hashable, Repr
 
 /-- Evidence retained independently of the returned log bytes. -/
 public structure LogBinding where

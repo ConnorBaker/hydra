@@ -164,7 +164,9 @@ public def executorRegistration : Except String (List Arrow) :=
 
 /-- The direct worker asks its configured reservation authority. -/
 public def namedAuthority : Except String (List Arrow) :=
-  requestReply Hydra.Protocol.NamedAuthority.Request Hydra.Agent.NamedAuthority.Reply
+  requestReplyArrows (Hydra.Protocol.AuthorityCall.exchange
+    (Request := Hydra.Protocol.NamedAuthority.Request)
+    (Reply := fun q => Hydra.Agent.NamedAuthority.Response q.2) (fun _ _ => True))
     "Worker" "Capacity service" "route, command" "reply"
 
 /-- One successful request for the producer's latest sampled interval. -/

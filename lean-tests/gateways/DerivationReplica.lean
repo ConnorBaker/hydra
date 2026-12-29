@@ -426,7 +426,7 @@ private def replaceWorker (nix sqlite root : System.FilePath) (cache cold : Endp
   let .grant (.recorded (.granted 0)) ← ledger.grant other 8 ⟨19, none, descriptor⟩
     | throw (IO.userError "missing second grant")
   let some issued ← ledger.dispatch other | throw (IO.userError "missing second dispatch")
-  let .claim .acquired ← service pin (.claimAt ⟨other, issued⟩ fresh)
+  let .acquired ← service pin (.claim ⟨other, issued⟩ (.bound fresh))
     | throw (IO.userError "second claim not acquired")
   let third ← IO.ofExcept (WorkerInstance.parse "pod-C")
   gate.reopen 19 third

@@ -1,7 +1,7 @@
 module
 
 public import HydraFoundation.Hex
-public import HydraFoundation.Config
+public import HydraFoundation.Config.Derive
 public import HydraJobsetApi.Service
 public import HydraWebLocal.Jobsets.Definition
 public import HydraWeb.Jobsets.Durable
@@ -20,6 +20,7 @@ public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraWorkerRecoveryPostgres.RouteConfig
 public import HydraEvaluationRpc.Grpc.Endpoint
 public import HydraTransport.Grpc
+import HydraFoundation.Distinct
 import Std.Data.ExtTreeMap
 import Std.Data.ExtTreeSet
 
@@ -121,6 +122,8 @@ structure RemoteProfile where
   inputArtifact : Option InputStaging.Artifact := none
   deriving FromJson
 
+@[expose] def RemoteProfile.scope (p : RemoteProfile) : Scope := (p.project, p.jobset)
+
 /-- PostgreSQL registry connection source: either unspecified (parsed without
 `postgres` or `postgresRoute`), a fixed writer target, or an external routed config.
 Mutually exclusive so configuring both `postgres` and `postgresRoute` is unrepresentable. -/
@@ -162,274 +165,101 @@ structure RemoteReservations where
   slots : Nat
   deriving FromJson
 
-/-- Mutually exclusive evaluator and trigger-registry topology for ordinary direct gateways. -/
-inductive EvaluatorTopology where
-  /-- Single evaluator (or none for notification-only / test configs) with optional retained readers. -/
-  | single (evaluator : Option RemoteEvaluator) (retained : Array RemoteEvaluator := #[])
-      (triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none)
-      (evaluationAdmission : Option EvaluationAdmission.Config := none)
-  /-- Direct pooled evaluation with an independent trigger registry listener. -/
-  | independent (evaluator : Option RemoteEvaluator) (retained : Array RemoteEvaluator := #[])
-      (route : EvaluationAdmission.RegistryRoute)
-      (evaluationAdmission : EvaluationAdmission.Config)
-  /-- Static sharded evaluation over a fixed partition plan (SQLite only). -/
-  | sharded (evaluator : Option RemoteEvaluator) (retained : Array RemoteEvaluator := #[])
-      (shards : Array ShardConfig.Policy) (replayReports : Option Nat := none)
-      (triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none)
-      (evaluationAdmission : Option EvaluationAdmission.Config := none)
-
-/-- Mutually exclusive realization backend configuration for ordinary direct gateways. -/
-inductive DirectRealization where
-  /-- Process-local guarded completion only, with optional build notifications. -/
-  | ordinary (notifications : Option BuildNotifications.Config := none)
-  /-- Shared realization pool retaining observed results without publication. -/
-  | shared (reservations : RemoteReservations)
-  /-- Guarded completion with retained publication gateway. -/
-  | retained (publication : Publication.Config)
-  /-- Shared realization pool with retained publication destination. -/
-  | reservedRetained (reservations : RemoteReservations) (publication : Publication.Config)
-  /-- Dedicated native worker route backed by a reservation pool. -/
-  | nativeWorker (reservations : RemoteReservations) (worker : NativeWorker.Config)
-
-/-- Algebraic top-level execution mode of a remote jobset gateway.
-Makes invalid pairwise combinations of `headlessReconciliation`, `plannedRealization`,
-`namedQueue`, `shards`, `independentRegistry`, `notifications`, `reservations`,
-`publication`, and `realizationWorker` unrepresentable. -/
-inductive ExecutionMode where
-  /-- Direct registration, evaluation, and realization inside this gateway. -/
-  | ordinary (evaluators : EvaluatorTopology := .single none)
-      (realization : DirectRealization := .ordinary)
-  /-- Split listener/controller separating registration and reads from reconciling controllers. -/
-  | headless (evaluator : RemoteEvaluator) (retained : Array RemoteEvaluator := #[])
-      (evaluationAdmission : EvaluationAdmission.Config)
-      (reservations : RemoteReservations) (worker : NativeWorker.Config)
-      (planned : Bool := false)
-  /-- Scheduled evaluation and realization controlled exclusively by a named queue authority. -/
-  | scheduled (evaluator : Option RemoteEvaluator) (retained : Array RemoteEvaluator := #[])
-      (namedQueue : NamedQueue.Config)
-      (triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none)
-
-structure RemoteConfig where
+/-- Wire fields in diagnostic order. Unknown keys may belong to the enclosing gateway.
+Only a `RemoteConfig` can be used to open a service. -/
+structure RemoteOptions where
+  evaluator : Option RemoteEvaluator := none
+  retainedEvaluators : Array RemoteEvaluator := #[]
   profiles : Array RemoteProfile := #[]
-  /-- Byte budget for rebuilding one retained report from gRPC ranges.
-  This reader policy is independent of the registered producer and shard plan. -/
+  shards : Array ShardConfig.Policy := #[]
+  shardReplayReports : Option Nat := none
+  /-- Reader policy independent of the registered producer and shard plan. -/
   reportReconstructionBytes : Option Nat := none
   registry : RemoteRegistry
-  /-- Publish winning grant identifiers and their reservation flags in catalog pages. -/
+  notifications : Option BuildNotifications.Config := none
+  triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none
+  independentRegistry : Option EvaluationAdmission.RegistryRoute := none
+  reservations : Option RemoteReservations := none
+  publication : Option Publication.Config := none
+  evaluationAdmission : Option EvaluationAdmission.Config := none
+  realizationWorker : Option NativeWorker.Config := none
+  namedQueue : Option NamedQueue.Config := none
+  /-- Publish winning grant identifiers and reservation flags in catalog pages. -/
   readGrants : Bool := false
-  mode : ExecutionMode := .ordinary
+  headlessReconciliation : Bool := false
+  plannedRealization : Bool := false
+  deriving Hydra.Config.ConfigFromJson
 
-def classifyMode
-    (evaluator : Option RemoteEvaluator)
-    (retainedEvaluators : Array RemoteEvaluator)
-    (shards : Array ShardConfig.Policy)
-    (shardReplayReports : Option Nat)
-    (notifications : Option BuildNotifications.Config)
-    (triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route)
-    (independentRegistry : Option EvaluationAdmission.RegistryRoute)
-    (reservations : Option RemoteReservations)
-    (publication : Option Publication.Config)
-    (evaluationAdmission : Option EvaluationAdmission.Config)
-    (realizationWorker : Option NativeWorker.Config)
-    (namedQueue : Option NamedQueue.Config)
-    (headlessReconciliation plannedRealization : Bool) : Except String ExecutionMode := do
-  if plannedRealization && !headlessReconciliation then
-    throw "plannedRealization requires headlessReconciliation"
-  if notifications.isSome && (headlessReconciliation || namedQueue.isSome || reservations.isSome ||
-      publication.isSome || realizationWorker.isSome || !shards.isEmpty) then
-    throw "remote.notifications requires ordinary unscheduled realization"
-  if headlessReconciliation then
-    let some worker := realizationWorker
-      | throw "headlessReconciliation requires a native realizationWorker"
-    let (some evalAdm, some res, some eval) := (evaluationAdmission, reservations, evaluator)
-      | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
-    unless triggerRegistry.isNone && independentRegistry.isNone && namedQueue.isNone &&
-        publication.isNone && shards.isEmpty && shardReplayReports.isNone do
-      throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
-    return .headless eval retainedEvaluators evalAdm res worker plannedRealization
-  if let some queue := namedQueue then
-    if independentRegistry.isSome then
-      throw "independentRegistry requires direct pooled evaluation with SQLite admission"
-    unless shards.isEmpty && shardReplayReports.isNone && reservations.isNone &&
-        publication.isNone && evaluationAdmission.isNone && realizationWorker.isNone do
-      throw "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
-    return .scheduled evaluator retainedEvaluators queue triggerRegistry
-  let realization : DirectRealization ← match realizationWorker, reservations, publication with
-    | some worker, some res, none =>
-      unless shards.isEmpty do
-        throw "native realization requires reservations and a dedicated worker route"
-      pure (.nativeWorker res worker)
-    | some _, _, _ =>
-      throw "native realization requires reservations and a dedicated worker route"
-    | none, some res, some pub => pure (.reservedRetained res pub)
-    | none, some res, none => pure (.shared res)
-    | none, none, some pub => pure (.retained pub)
-    | none, none, none => pure (.ordinary notifications)
-  let evaluators : EvaluatorTopology ← match independentRegistry with
-    | some route =>
-      let some evalAdm := evaluationAdmission
-        | throw "independentRegistry requires direct pooled evaluation with SQLite admission"
-      unless triggerRegistry.isNone && notifications.isNone && shards.isEmpty &&
-          shardReplayReports.isNone && realizationWorker.isNone do
-        throw "independentRegistry requires direct pooled evaluation with SQLite admission"
-      pure (.independent evaluator retainedEvaluators route evalAdm)
-    | none =>
-      if !shards.isEmpty then
-        pure (.sharded evaluator retainedEvaluators shards shardReplayReports triggerRegistry evaluationAdmission)
-      else
-        pure (.single evaluator retainedEvaluators triggerRegistry evaluationAdmission)
-  return .ordinary evaluators realization
+/-- Only ordinary, unscheduled completion can publish notifications. -/
+@[expose] def RemoteOptions.ordinaryCompletion (r : RemoteOptions) : Bool :=
+  !r.headlessReconciliation && r.namedQueue.isNone && r.reservations.isNone &&
+    r.publication.isNone && r.realizationWorker.isNone
+
+/-- Reject the first incompatible switch. A replay limit is meaningful only
+for static shards: ignore it on an ordinary unsharded gateway, but reject
+it on a split, scheduled or independent gateway. Registry, tool and worker
+validation still belong to opening the service. -/
+@[expose] def RemoteOptions.checkMode (r : RemoteOptions) : Except String (Option Nat) :=
+  let unsharded := r.shards.isEmpty && r.shardReplayReports.isNone
+  let independentError := "independentRegistry requires direct pooled evaluation with SQLite admission"
+  if r.plannedRealization && !r.headlessReconciliation then
+    .error "plannedRealization requires headlessReconciliation"
+  else if r.notifications.isSome && !(r.ordinaryCompletion && r.shards.isEmpty) then
+    .error "remote.notifications requires ordinary unscheduled realization"
+  else if r.headlessReconciliation then
+    if r.realizationWorker.isNone then
+      .error "headlessReconciliation requires a native realizationWorker"
+    else if r.evaluationAdmission.isSome && r.reservations.isSome && r.evaluator.isSome &&
+        r.triggerRegistry.isNone && r.independentRegistry.isNone && r.namedQueue.isNone &&
+        r.publication.isNone && unsharded then .ok none
+    else .error "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+  else if r.namedQueue.isSome then
+    if r.independentRegistry.isSome then .error independentError
+    else if unsharded && r.reservations.isNone && r.publication.isNone &&
+        r.evaluationAdmission.isNone && r.realizationWorker.isNone then .ok none
+    else .error "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
+  else if r.realizationWorker.isSome && !(r.reservations.isSome && r.publication.isNone && r.shards.isEmpty) then
+    .error "native realization requires reservations and a dedicated worker route"
+  else if r.independentRegistry.isSome && !(r.evaluationAdmission.isSome && r.triggerRegistry.isNone &&
+      r.notifications.isNone && unsharded && r.realizationWorker.isNone) then .error independentError
+  else .ok (if r.shards.isEmpty then none else r.shardReplayReports)
+
+/-- All fields except the normalized replay limit are exactly the checked
+inputs. The witness is erased; accessing a field never reconstructs a mode. -/
+structure RemoteConfig extends RemoteOptions where
+  checked : ∃ limit, ({ toRemoteOptions with shardReplayReports := limit } : RemoteOptions).checkMode =
+    .ok shardReplayReports
+  /-- Group on first use, sharing across startup checks and fresh registrations.
+  Audit and provisioning need no table. -/
+  private grouped : Thunk (Std.HashMap Scope (List RemoteProfile))
+  private exactProfiles : ∀ k, grouped.get[k]?.getD [] = profiles.toList.filter (·.scope == k)
+
+def RemoteConfig.check (options : RemoteOptions) : Except String RemoteConfig :=
+  match h : options.checkMode with
+  | .error message => .error message
+  | .ok limit =>
+    let profiles := options.profiles
+    .ok ⟨{ options with shardReplayReports := limit }, ⟨options.shardReplayReports, h⟩,
+      Thunk.mk (fun _ => profiles.toList.groupByKey RemoteProfile.scope),
+      List.getElem?_groupByKey profiles.toList RemoteProfile.scope⟩
 
 instance : FromJson RemoteConfig where
-  fromJson? json := Hydra.Config.decodeObj json fun fields =>
-    ((fun evaluator retainedEvaluators profiles shards shardReplayReports reportReconstructionBytes
-        registry notifications triggerRegistry independentRegistry reservations publication
-        evaluationAdmission realizationWorker namedQueue readGrants headlessReconciliation plannedRealization => do
-        let mode ← classifyMode evaluator retainedEvaluators shards shardReplayReports notifications
-          triggerRegistry independentRegistry reservations publication evaluationAdmission
-          realizationWorker namedQueue headlessReconciliation plannedRealization
-        return { profiles, reportReconstructionBytes, registry, readGrants, mode }) <$>
-      Hydra.Config.optField fields "evaluator" <*>
-      Hydra.Config.fieldD fields "retainedEvaluators" #[] <*>
-      Hydra.Config.fieldD fields "profiles" #[] <*>
-      Hydra.Config.fieldD fields "shards" #[] <*>
-      Hydra.Config.optField fields "shardReplayReports" <*>
-      Hydra.Config.optField fields "reportReconstructionBytes" <*>
-      Hydra.Config.field fields "registry" <*>
-      Hydra.Config.optField fields "notifications" <*>
-      Hydra.Config.optField fields "triggerRegistry" <*>
-      Hydra.Config.optField fields "independentRegistry" <*>
-      Hydra.Config.optField fields "reservations" <*>
-      Hydra.Config.optField fields "publication" <*>
-      Hydra.Config.optField fields "evaluationAdmission" <*>
-      Hydra.Config.optField fields "realizationWorker" <*>
-      Hydra.Config.optField fields "namedQueue" <*>
-      Hydra.Config.fieldD fields "readGrants" false <*>
-      Hydra.Config.fieldD fields "headlessReconciliation" false <*>
-      Hydra.Config.fieldD fields "plannedRealization" false).andThen Hydra.Config.Validate.ofExcept
-
-/-- Projection: configured primary evaluator, if any. -/
-@[expose] public def RemoteConfig.evaluator (remote : RemoteConfig) : Option RemoteEvaluator :=
-  match remote.mode with
-  | .ordinary (.single e ..) _ | .ordinary (.independent e ..) _ | .ordinary (.sharded e ..) _
-  | .scheduled e .. => e
-  | .headless e .. => some e
-
-/-- Projection: retained read-only evaluator routes. -/
-@[expose] public def RemoteConfig.retainedEvaluators (remote : RemoteConfig) : Array RemoteEvaluator :=
-  match remote.mode with
-  | .ordinary (.single _ r ..) _ | .ordinary (.independent _ r ..) _ | .ordinary (.sharded _ r ..) _
-  | .headless _ r .. | .scheduled _ r .. => r
-
-/-- Projection: configured static shard policies, if sharded. -/
-@[expose] public def RemoteConfig.shards (remote : RemoteConfig) : Array ShardConfig.Policy :=
-  match remote.mode with | .ordinary (.sharded _ _ s ..) _ => s | _ => #[]
-
-/-- Projection: optional replay report limit for sharded evaluation. -/
-@[expose] public def RemoteConfig.shardReplayReports (remote : RemoteConfig) : Option Nat :=
-  match remote.mode with | .ordinary (.sharded _ _ _ replay ..) _ => replay | _ => none
-
-/-- Projection: configured build notifications, if ordinary realization. -/
-@[expose] public def RemoteConfig.notifications (remote : RemoteConfig) : Option BuildNotifications.Config :=
-  match remote.mode with | .ordinary _ (.ordinary n) => n | _ => none
-
-/-- Projection: colocated trigger registry route, if configured. -/
-@[expose] public def RemoteConfig.triggerRegistry (remote : RemoteConfig) :
-    Option JobsetRunRegistry.ColocatedSQLite.Route :=
-  match remote.mode with
-  | .ordinary (.single _ _ t _) _ | .ordinary (.sharded _ _ _ _ t _) _ | .scheduled _ _ _ t => t
-  | _ => none
-
-/-- Projection: independent trigger registry route, if configured. -/
-@[expose] public def RemoteConfig.independentRegistry (remote : RemoteConfig) :
-    Option EvaluationAdmission.RegistryRoute :=
-  match remote.mode with | .ordinary (.independent _ _ r _) _ => some r | _ => none
-
-/-- Projection: shared realization reservation pool, if configured. -/
-@[expose] public def RemoteConfig.reservations (remote : RemoteConfig) : Option RemoteReservations :=
-  match remote.mode with
-  | .ordinary _ (.shared r) | .ordinary _ (.reservedRetained r _)
-  | .ordinary _ (.nativeWorker r _) | .headless _ _ _ r _ _ => some r
-  | _ => none
-
-/-- Projection: retained publication configuration, if configured. -/
-@[expose] public def RemoteConfig.publication (remote : RemoteConfig) : Option Publication.Config :=
-  match remote.mode with
-  | .ordinary _ (.retained p) | .ordinary _ (.reservedRetained _ p) => some p
-  | _ => none
-
-/-- Projection: evaluator reservation pool configuration, if configured. -/
-@[expose] public def RemoteConfig.evaluationAdmission (remote : RemoteConfig) :
-    Option EvaluationAdmission.Config :=
-  match remote.mode with
-  | .ordinary (.single _ _ _ a) _ | .ordinary (.independent _ _ _ a) _
-  | .ordinary (.sharded _ _ _ _ _ a) _ => a
-  | .headless _ _ a .. => some a
-  | .scheduled .. => none
-
-/-- Projection: dedicated native realization worker configuration, if configured. -/
-@[expose] public def RemoteConfig.realizationWorker (remote : RemoteConfig) :
-    Option NativeWorker.Config :=
-  match remote.mode with
-  | .ordinary _ (.nativeWorker _ w) | .headless _ _ _ _ w _ => some w
-  | _ => none
-
-/-- Projection: scheduled named queue configuration, if configured. -/
-@[expose] public def RemoteConfig.namedQueue (remote : RemoteConfig) : Option NamedQueue.Config :=
-  match remote.mode with | .scheduled _ _ q _ => some q | _ => none
-
-/-- Projection: whether this configuration splits listener and controller roles. -/
-@[expose] public def RemoteConfig.headlessReconciliation (remote : RemoteConfig) : Bool :=
-  match remote.mode with | .headless .. => true | _ => false
-
-/-- Projection: whether this configuration uses advisory realization planning. -/
-@[expose] public def RemoteConfig.plannedRealization (remote : RemoteConfig) : Bool :=
-  match remote.mode with | .headless _ _ _ _ _ true => true | _ => false
+  fromJson? json := fromJson? json >>= RemoteConfig.check
 
 /-- Apply the native reader default to all routes, including relocated shards. -/
 @[expose] public def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
   remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
-/-- Algebraic classification of valid remote gateway execution topologies.
-Derived from `RemoteConfig` so wire JSON format and existing field projections
-remain unchanged while mode invariants are checked in one place. -/
-inductive ExecutionTopology where
-  /-- Direct registration and unscheduled realization (optionally with notifications). -/
-  | ordinary
-  /-- Split listener/controller with reserved evaluation and fixed or evidenced worker. -/
-  | headless (worker : NativeWorker.Config) (evaluationAdmission : EvaluationAdmission.Config)
-      (reservations : RemoteReservations) (planned : Bool)
-  /-- Scheduled evaluation and realization through a named queue authority. -/
-  | scheduled (namedQueue : NamedQueue.Config)
-  /-- Sharded evaluation over a fixed partition plan. -/
-  | sharded (shards : Array ShardConfig.Policy) (replayReports : Option Nat)
-
-/-- Classify and validate `remote`'s mode switches into a single `ExecutionTopology`. -/
-def RemoteConfig.topology (remote : RemoteConfig) : Except String ExecutionTopology := do
-  match remote.mode with
-  | .headless _ _ evalAdm res worker planned =>
-    match remote.registry with
-    | .sqlite .. | .postgres _ (.target _) => pure ()
-    | .postgres _ (.routed route) =>
-      unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone && !planned do
-        throw "routed headlessReconciliation requires an external PostgreSQL authority without a planner or notifications"
-      if let .dynamic _ none := worker.scope then
-        throw "routed headlessReconciliation with dynamicScope requires retained worker publication"
-    | .postgres _ .unspecified =>
-      throw "headlessReconciliation requires one explicit registry authority"
-    let scopeOk := match worker.scope with
-      | .dynamic _ _ => true
-      | .staticProfiles profiles .fixed => !profiles.isEmpty
-      | .staticProfiles _ (.movable _) => false
-    unless scopeOk do
-      throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
-    return .headless worker evalAdm res planned
-  | .scheduled _ _ queue _ =>
-    return .scheduled queue
-  | .ordinary (.sharded _ _ shards replay ..) _ =>
-    return .sharded shards replay
-  | .ordinary .. =>
-    return .ordinary
+/-- Recover the mandatory worker directly from a checked split configuration. -/
+theorem RemoteConfig.hasWorker (remote : RemoteConfig)
+    (h : remote.headlessReconciliation) : remote.realizationWorker.isSome := by
+  obtain ⟨limit, ok⟩ := remote.checked
+  cases w : remote.realizationWorker with
+  | some => rfl
+  | none =>
+    simp only [RemoteOptions.checkMode, h, w, Bool.not_true, Bool.and_false,
+      Bool.false_eq_true, Option.isNone_none, ↓reduceIte] at ok
+    split at ok <;> cases ok
 
 /-- A separate controller needs both reservation authorities. For routed
 writers require an external authority and either fixed profiles or an
@@ -437,8 +267,24 @@ evidenced worker with a retained destination. The PostgreSQL adapter checks
 the launch stores and opens the receiver for both roles. Replicas must
 share the protected receiver and its retention directory. -/
 def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
-  unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
-  discard remote.topology
+  let worker ← if h : remote.headlessReconciliation then
+      pure (remote.realizationWorker.get (remote.hasWorker h))
+    else throw "expected remote.headlessReconciliation = true"
+  match remote.registry with
+  | .sqlite .. | .postgres _ (.target _) => pure ()
+  | .postgres _ (.routed route) =>
+    unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone && !remote.plannedRealization do
+      throw "routed headlessReconciliation requires an external PostgreSQL authority without a planner or notifications"
+    if let .dynamic _ none := worker.scope then
+      throw "routed headlessReconciliation with dynamicScope requires retained worker publication"
+  | .postgres _ .unspecified =>
+    throw "headlessReconciliation requires one explicit registry authority"
+  let scopeOk := match worker.scope with
+    | .dynamic _ _ => true
+    | .staticProfiles profiles .fixed => !profiles.isEmpty
+    | .staticProfiles _ (.movable _) => false
+  unless scopeOk do
+    throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
 
 /-- Pin the split controller and listener to the same external route identity
 and data cluster. Service names and the elected writer may change. The
@@ -459,9 +305,8 @@ may initiate reconciliation. The ordinary gateway keeps both wake paths. -/
     (list : IO (Array Summary)) (read : String → String → IO (Option Detail))
     (wake : DurableReceipt → BaseIO Bool) (poll : IO α → IO α)
     (use : Hydra.Jobset.Service → IO α) : IO α :=
-  match remote.mode with
-  | .headless .. => use (durable.gateway list read (fun _ => pure false))
-  | _ => poll (use (durable.gateway list read wake))
+  if remote.headlessReconciliation then use (durable.gateway list read (fun _ => pure false))
+  else poll (use (durable.gateway list read wake))
 
 inductive Reconciliation where
   | detached
@@ -472,16 +317,12 @@ inductive Reconciliation where
 awaiting retirement eligible for the next recovery pass. -/
 @[expose] public def RemoteConfig.advanceWorker (remote : RemoteConfig) (worker : NativeWorker.Pool)
     (key : Key) (job : Iets.Job) (output : String) : IO Unit := do
-  let advance := match remote.mode with
-    | .headless _ _ _ _ _ true => worker.advanceGranted
-    | _ => worker.advance
+  let advance := if remote.plannedRealization then worker.advanceGranted else worker.advance
   unless ← advance key job output do
     throw (IO.userError "Native worker completion or retirement remains unconfirmed")
 
 @[expose] public def RemoteConfig.listenerRole (remote : RemoteConfig) : Reconciliation :=
-  match remote.mode with
-  | .headless .. => .detached
-  | _ => .active remote.advanceWorker none
+  if remote.headlessReconciliation then .detached else .active remote.advanceWorker none
 
 def pinnedTool (executable : Option System.FilePath) (environment : String) : IO System.FilePath := do
   let path ← match executable with
@@ -509,15 +350,10 @@ def RemoteConfig.auditShardInventory (remote : RemoteConfig) (config : Config)
     remote.shardReplayReports remote.reconstructionBytes
   return Json.mkObj [("runId", toJson run.attempt.invocation.toNat), ("reports", toJson counts)]
 
-def RemoteConfig.checkNotificationMode (remote : RemoteConfig) : IO Unit :=
-  match remote.mode with
-  | .ordinary _ (.ordinary _) => pure ()
-  | _ => throw (IO.userError "remote.notifications requires ordinary unscheduled realization")
-
 /-- Provision only the fixed publisher and its ordered roster. A later
 gateway must present the returned identity before opening any writer. -/
 def RemoteConfig.provisionNotificationSource (remote : RemoteConfig) : IO String := do
-  remote.checkNotificationMode
+  require remote.ordinaryCompletion "remote.notifications requires ordinary unscheduled realization"
   let notifications ← requireSome remote.notifications "expected remote.notifications"
   let .postgres executable (.target target) := remote.registry
     | throw (IO.userError "expected a fixed PostgreSQL registry service")
@@ -527,9 +363,23 @@ def RemoteConfig.provisionNotificationSource (remote : RemoteConfig) : IO String
 @[expose] public def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
 
+/-- A managed lane has just one profile. Skip table construction in that case. -/
+def RemoteConfig.profilesAt (config : RemoteConfig) (scope : Scope) : List RemoteProfile :=
+  if config.profiles.size ≤ 1 then config.profiles.toList.filter (·.scope == scope)
+  else config.grouped.get[scope]?.getD []
+
+/-- Never choose the first of several profiles, even identical ones. -/
+theorem RemoteConfig.profilesAt_eq (config : RemoteConfig) (scope : Scope) :
+    config.profilesAt scope = (config.profiles.filter fun p =>
+      p.project == scope.1 && p.jobset == scope.2).toList := by
+  rw [profilesAt, Array.toList_filter]
+  split
+  · rfl
+  · exact config.exactProfiles scope
+
 def configuredProfile (config : RemoteConfig) (jobset : Jobset) : IO Profiles.Profile := do
-  let offered := config.profiles.filter fun profile => profile.project == jobset.project && profile.jobset == jobset.name
-  let #[profile] := offered | throw (IO.userError s!"expected one remote profile for {jobset.project}/{jobset.name}")
+  let [profile] := config.profilesAt (jobset.project, jobset.name)
+    | throw (IO.userError s!"expected one remote profile for {jobset.project}/{jobset.name}")
   require (Profiles.validKey profile.profile) "invalid configured evaluation profile"
   return {
     key := profile.profile
@@ -547,9 +397,10 @@ def RemoteConfig.evaluationMachines (remote : RemoteConfig)
     | some placements => placements.map (·.authority)
     | none => remote.evaluator.toList.toArray.map (·.authority)
   let mut keys : Std.ExtTreeSet String compare := {}
-  for profile in remote.profiles do
-    if targets.any (fun job => job.project == profile.project && job.name == profile.jobset) then
-      keys := keys.insert profile.profile
+  if !remote.profiles.isEmpty then
+    for job in targets do
+      for profile in remote.profilesAt (job.project, job.name) do
+        keys := keys.insert profile.profile
   let mut profiles : Std.ExtTreeMap String (Std.ExtTreeSet String compare) compare := {}
   if !keys.isEmpty then
     for authority in single do

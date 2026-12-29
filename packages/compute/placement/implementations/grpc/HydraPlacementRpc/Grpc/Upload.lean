@@ -298,10 +298,9 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
   ExceptT.mk (pure (Server.finishReply wire header result))
 
 /-- Decode the original position and distinguish an omitted Read hint from
-a present empty string. The registered method checks singular fields first. -/
-def Server.decodeRead (input : ByteArray) : Except String (UploadPosition × Option Nat) := do
-  let wire ← UploadPosition.decode input
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray input)
+a present empty string. The registered method validates all three tags first. -/
+def Server.decodeRead (fields : Array Proto.Wire.Field) : Except String (UploadPosition × Option Nat) := do
+  let wire ← UploadPosition.iso.interpret fields
   let some value := Proto.Wire.fieldString? fields 3 | return (wire, none)
   if value.utf8ByteSize > (toString Envelope.nativeMaxBytes).utf8ByteSize then
     throw "placement Read reply limit exceeds the native ceiling"
@@ -333,12 +332,12 @@ private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
   edit state (.release wire.upload_id)
 
 private def handleMethod (limits : Limits)
-    (fields : Array Hydra.Transport.Proto.Strict.FieldKind) (decode : ByteArray → Except String Request)
+    (decode : ByteArray → Except String Request)
     (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.UnaryHandler :=
   fun payload => do
     if payload.size > limits.requestBytes then
       return (ByteArray.empty, .resourceExhausted "scheduler upload message is too large")
-    match Grpc.checkFields payload fields *> decode payload with
+    match decode payload with
     | .error cause => return (ByteArray.empty, .invalidArgument cause)
     | .ok request =>
       match ← (handle request payload.size).run with
@@ -352,17 +351,21 @@ private def handleMethod (limits : Limits)
           return (ByteArray.empty, .resourceExhausted "scheduler upload reply is too large")
         return (response, .ok)
 
+private def readRequest (input : ByteArray) : Except String (UploadPosition × Option Nat) :=
+  Hydra.Transport.Proto.Strict.decodeStrict input (denseKinds hydra_scheduler_v1.UploadRead.schema)
+    (fun _ => false) (label := "scheduler") (allowUnknown := true) >>= Server.decodeRead
+
 private def uploadEntries (limits : Limits) (state : State) :
     List (String × String × _root_.Grpc.UnaryHandler) :=
-  [(service, "Begin", handleMethod limits (denseKinds UploadHeader.schema) UploadHeader.decode
+  [(service, "Begin", handleMethod limits (decodeWire UploadHeader.iso ·)
       (begin state limits) UploadAck.encode),
-   (service, "Append", handleMethod limits (denseKinds UploadInputPage.schema) UploadInputPage.decode
+   (service, "Append", handleMethod limits (decodeWire UploadInputPage.iso ·)
       (append state) UploadAck.encode),
-   (service, "Finish", handleMethod limits (denseKinds UploadPosition.schema) UploadPosition.decode
+   (service, "Finish", handleMethod limits (decodeWire UploadPosition.iso ·)
       (fun request _ => finish state request) UploadAck.encode),
-   (service, "Read", handleMethod limits (denseKinds hydra_scheduler_v1.UploadRead.schema) Server.decodeRead
+   (service, "Read", handleMethod limits readRequest
       (fun request _ => read state limits request) UploadOutputPage.encode),
-   (service, "Release", handleMethod limits (denseKinds UploadId.schema) UploadId.decode
+   (service, "Release", handleMethod limits (decodeWire UploadId.iso ·)
       (fun request _ => release state request) UploadAck.encode)]
 
 /-- Add an in-memory positional upload service to an existing native listener.

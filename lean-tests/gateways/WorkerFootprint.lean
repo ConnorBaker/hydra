@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Footprint
@@ -193,6 +194,8 @@ private def stage (policy : Hydra.Store.Nix.Client → LaunchCache)
   let checked ← preflight nix (Std.HashMap.emptyWithCapacity.insert "builder" route) decode handle
   unless checked do throw (IO.userError "preflight refused")
 
+open private targets in Hydra.Controller.Planning.WorkerLocality.Roster.request?
+
 -- Exercise the reader contract independently of the scalar wire protocol.
 -- These rows are synthetic. The pinned resolver still checks real named calls.
 open Hydra.Controller.Planning Hydra.Controller.Planning.WorkerLocality in
@@ -219,6 +222,23 @@ private def roster : IO Unit := do
       ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, grant⟩, rfl⟩]⟩
   let offers ← IO.ofExcept (Offers.capture "same" #[⟨"cpu",5,0⟩] #[← job 3 x, ← job 4 y])
   let plan ← IO.ofExcept offers.snapshot.plan
+  let some resolved := targets ⟨100,4⟩ policy offers plan | throw (IO.userError "missing probe targets")
+  let some target := resolved[0]? | throw (IO.userError "no target")
+  let changed := { target.choice with alternative.charges := #[3] }
+  for later in [some 3, none] do
+    let calls ← IO.mkRef 0
+    let observe : Observe := fun _ _ _ _ => calls.modifyGet fun n =>
+      (if n == 0 then some 7 else later, n+1)
+    let result ← probe (pure 1) observe 2 0 [target, target]
+    unless (← calls.get) == 2 && (match later, result with
+      | some _, some (_, read) => read target.choice == some 7 && (read changed).isNone
+      | none, none => true
+      | _, _ => false) do throw (IO.userError "lost a probe, substituted a charge or ignored failure")
+  let before : Hydra.Scheduler.Locality.Grouped.Reading := ⟨[(x,3),(y,5)], 5⟩
+  let after : Hydra.Scheduler.Locality.Grouped.Reading := ⟨[(x,3)], 3⟩
+  let passes := fun row => Hydra.Scheduler.Locality.Grouped.improves [⟨7,before,row⟩]
+  unless passes after && !passes ⟨[(x,1)],1⟩ && !passes ⟨[(x,3),(x,3)],3⟩ do
+    throw (IO.userError "inconsistent or repeated locality reading")
   let some q := Roster.request? ⟨100,4⟩ policy offers plan "read" "cut"
     | throw (IO.userError "unresolved roster")
   let rows : Array Roster.Reply := q.items.map fun item =>

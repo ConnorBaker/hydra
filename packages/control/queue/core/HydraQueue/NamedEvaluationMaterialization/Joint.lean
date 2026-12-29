@@ -4,7 +4,6 @@ public import HydraFoundation.Config.Derive
 public import HydraQueue.ReportMaterialization
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraFoundation.Hex
-import HydraFoundation.Distinct
 import HydraNixApi.Outputs
 import HydraQueue.DurableQueue.EnrollmentPlacements
 
@@ -67,7 +66,7 @@ invalidates only its own name; siblings need not be unique. -/
 def project (rule : Rule) (job : Iets.Job) : Except String (Projection rule job) := do
   unless Outputs.ordered rule.outputs do
     throw "expected nonempty, strictly ordered output names"
-  let groups := job.outputs.lookupGroup Prod.fst rule.outputs.length
+  let groups := Outputs.prepare job.outputs rule.outputs.length
   let entries := rule.outputs.flatMap groups.get
   if exact : entries.map Prod.fst = rule.outputs ∧ ∀ row ∈ entries, groups.get row.1 = [row] then
     return ⟨entries, exact.1, by simpa only [groups.get_eq] using exact.2⟩

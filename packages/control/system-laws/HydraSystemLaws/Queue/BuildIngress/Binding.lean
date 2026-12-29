@@ -474,12 +474,10 @@ public theorem Compared.successful {S : Storage} {config : S.Config}
     rw [rows, List.getElem?_map, Array.getElem?_toList, atOffer] at atRead; simpa [operation, req] using atRead
   have record := record_of_lookup hit; obtain ⟨earlier, prior, _, found, steps⟩ := issued_of_record reachable record
   have won : ledger.authority key = .terminal g.assignment .succeeded := by rw [state]; cases entry <;> cases success; cases assigned; rfl
-  obtain ⟨n, now, change⟩ := assignment_change steps (by rw [earlier.pending_dispatch_authority key found]; rfl)
-  rw [won] at now; cases Option.some.inj now
-  have chosen : GrantRecovery.State.successfulDispatch ledger key = some d := by
-    simp [successfulDispatch, won, GrantRecovery.State.currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (pending_iff_record.mp found).2.1, record, req, d]
-  obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
-  exact ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)⟩
+  have latest := (issued_at found steps (by rw [won]; rfl)).1
+  refine ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => ?_⟩
+  obtain ⟨done, current, saved⟩ := terminal_grant path won latest record
+  simp [successfulDispatch, done, GrantRecovery.State.currentRecord, current, saved, req, d]
 
 end Grant
 

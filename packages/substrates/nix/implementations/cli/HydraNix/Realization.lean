@@ -2,6 +2,7 @@ module
 
 public import HydraNixApi.DerivationJson
 public import HydraNix.Nix
+public import HydraNixApi.DerivationEvidence
 
 /-! Interpret one successful `nix build --json` report against a version 4
 derivation document. The report supplies a joint path observation for the
@@ -53,8 +54,32 @@ private structure OutputsReport where
   outputs : Json
   deriving FromJson
 
+-- An admission and its terminal build can share their table. The report
+-- can have more probes than the request, so upgrade a scan if necessary.
+private def declarations {storeDir : System.FilePath} {document : Document} {path : String}
+    {d : Derivation} (found : findDerivation? document storeDir path = some d)
+    (prepared : Option (Evaluator.DerivationEvidence.Prepared document path)) (queries : Nat) :
+    Evaluator.Outputs.Table d.outputs :=
+  let table : Evaluator.Outputs.Table d.outputs := match prepared with
+    | none => .scan
+    | some p => by
+      have first : p.entries.head? = some d := by
+        simp only [findDerivation?, storeBasename?, Option.bind_eq_bind, Option.bind_eq_some_iff] at found
+        obtain ⟨name, ⟨base, h, same⟩, doc⟩ := found
+        split at same <;> cases same
+        split at doc
+        · exact (p.first h).trans doc
+        · contradiction
+      have t := p.outputs.get
+      rw [first] at t
+      exact t
+  match table with
+  | .scan => Evaluator.Outputs.prepare d.outputs queries
+  | .index .. => table
+
 private def readOutputPaths (storeDir : System.FilePath) (document : Document)
-    (derivationPath : String) (report : Json) :
+    (derivationPath : String) (report : Json)
+    (prepared : Option (Evaluator.DerivationEvidence.Prepared document derivationPath)) :
     Except String ({ d : Derivation // findDerivation? document storeDir derivationPath = some d } ×
       Array (String × String)) := do
   match found : findDerivation? document storeDir derivationPath with
@@ -64,8 +89,9 @@ private def readOutputPaths (storeDir : System.FilePath) (document : Document)
     let outputs ← parsed.outputs.getObj?
     if outputs.isEmpty then
       throw "expected at least one observed output"
+    let table := declarations found prepared outputs.size
     let paths ← outputs.toArray.mapM fun (name, value) => do
-      let some (_, declared) := derivation.outputs.find? (fun entry => entry.1 == name)
+      let some (_, declared) := table.first? name
         | throw s!"unexpected build output {name} for {derivationPath}"
       let path ← value.getStr?
       let some basename := storeBasename? storeDir path
@@ -77,21 +103,25 @@ private def readOutputPaths (storeDir : System.FilePath) (document : Document)
     return (⟨derivation, found⟩, paths)
 
 private def observeOutputs (client : Nix.Client) (storeDir : System.FilePath)
-    (document : Document) (derivationPath : String) (report : Json) : Except String Bundle :=
+    (document : Document) (derivationPath : String) (report : Json)
+    (prepared : Option (Evaluator.DerivationEvidence.Prepared document derivationPath) := none) :
+    Except String Bundle :=
   (fun checked => Bundle.mk client storeDir derivationPath checked.2 checked.2 checked.1.val) <$>
-    readOutputPaths storeDir document derivationPath report
+    readOutputPaths storeDir document derivationPath report prepared
 
 /-- Interpret the stdout of a successful `nix build --store <client.store> --json`
 with one concrete derivation installable. The caller supplies the v4 document
 observed in the corresponding store directory. Check the exact derivation path,
 declared output names, and any output paths already known in the document. -/
 public def observeBuild (client : Nix.Client) (storeDir : System.FilePath)
-    (document : Document) (derivationPath json : String) : Except String Bundle := do
+    (document : Document) (derivationPath json : String)
+    (prepared : Option (Evaluator.DerivationEvidence.Prepared document derivationPath) := none) :
+    Except String Bundle := do
   let report ← readSingleReport json
   let reportedPath ← report.getObjValAs? String "drvPath"
   unless reportedPath == derivationPath do
     throw s!"expected a build for {derivationPath}, received {reportedPath}"
-  observeOutputs client storeDir document derivationPath report
+  observeOutputs client storeDir document derivationPath report prepared
 
 /-- Look up an output supplied by this build report. -/
 @[expose] public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=

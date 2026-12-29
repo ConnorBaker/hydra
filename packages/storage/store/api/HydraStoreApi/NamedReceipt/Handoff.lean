@@ -9,7 +9,7 @@ open PublicationEvidence
 
 /-- Exact receiving report shape for the selected worker evidence. -/
 public def matchesReport (claim : Claim) (json : Lean.Json) (reference tag : String) : Bool :=
-  !tag.isEmpty && json == report reference tag #[claim.root] claim.table
+  !tag.isEmpty && json == report reference tag claim.roots claim.table
 
 /-- A saved reply fixes the next observation's reference. This is
 historical correlation only. It confers no current retention guarantee. -/

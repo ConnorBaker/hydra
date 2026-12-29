@@ -227,22 +227,17 @@ operator-provisioned replica selectors. Protect the database and retain the stor
 Exit status 1 indicates an execution failure. Exit status 2 indicates a command or input error.
 "#
 
-public inductive RunCommand where
-  | schedule
-  | agent (nix nixStore store storeDir : String)
-  | recordOrigin (nix nixStore origin storeDir sqlite database key : String)
-  | fromReplicas (nix nixStore worker storeDir sqlite database key origin : String) (replicas : List String)
-  | controller (evaluator nix nixStore store storeDir : String) (evalArgs : List String)
-
-public def execute : RunCommand → IO UInt32
-  | .schedule => schedule
-  | .agent nix nixStore store storeDir =>
-    agent fun _ accepted => (Worker.mk nix ⟨nixStore, store⟩ storeDir).realize accepted
-  | .recordOrigin nix nixStore origin storeDir sqlite database key =>
-    recordOrigin ⟨nix, ⟨nixStore, origin⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩
-  | .fromReplicas nix nixStore worker storeDir sqlite database key origin replicas =>
-    replicaAgent ⟨nix, ⟨nixStore, worker⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩ replicas
-  | .controller evaluator nix nixStore store storeDir evalArgs =>
-    controller evaluator ⟨nix, ⟨nixStore, store⟩, storeDir⟩ evalArgs
+public def parseArgs : List String → Except String (IO UInt32)
+  | ["schedule"] => .ok schedule
+  | ["agent", nix, nixStore, store, storeDir] =>
+    .ok (agent fun _ => (Worker.mk nix ⟨nixStore, store⟩ storeDir).realize)
+  | ["agent", "record-origin", nix, nixStore, origin, storeDir, sqlite, database, key] =>
+    .ok (recordOrigin ⟨nix, ⟨nixStore, origin⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩)
+  | "agent" :: "from-replicas" :: nix :: nixStore :: worker :: storeDir :: sqlite :: database ::
+      key :: origin :: replicas =>
+    .ok (replicaAgent ⟨nix, ⟨nixStore, worker⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩ replicas)
+  | "controller" :: evaluator :: nix :: nixStore :: store :: storeDir :: "--" :: evalArgs =>
+    .ok (controller evaluator ⟨nix, ⟨nixStore, store⟩, storeDir⟩ evalArgs)
+  | _ => .error usage
 
 end Hydra.Direct.RunCli

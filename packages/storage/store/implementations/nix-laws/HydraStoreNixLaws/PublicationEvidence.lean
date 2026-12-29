@@ -82,6 +82,7 @@ public theorem checkAdvertisement_calls {table : Table}
       checkClosure advertised roots = true ∧ sameObservation table advertised = true ∧
       Command nix client #["store", "verify", "--no-contents", "--stdin"]
         (some (String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n")) stdout u t := by
+  simp only [Std.TreeMap.map_fst_toList_eq_keys]
   apply Triple.of_ok h
   unfold checkAdvertisement verifyTrust
   vcgen
@@ -89,6 +90,13 @@ public theorem checkAdvertisement_calls {table : Table}
     rename_i advertised u hread hchk stdout _ hran
     obtain ⟨closed, same⟩ := Bool.and_eq_true_iff.mp hchk
     exact ⟨u, advertised, stdout, first_read hread, closed, same, command_returned hran⟩
+
+private theorem verifyArgs_eq (opts : Array String) :
+    verifyArgs opts = #["store", "verify"] ++ opts ++ #["--stdin"] := by
+  unfold verifyArgs
+  split
+  · obtain rfl := Array.isEmpty_iff.mp ‹opts.isEmpty = true›; rfl
+  · rfl
 
 /-- One capture ties the caller's full selection to both recursive reads.
 Between the reads a single verification command received every address in the
@@ -104,8 +112,10 @@ public theorem captureWith_calls {opts : Array String}
       Command nix client (#["store", "verify"] ++ opts ++ #["--stdin"])
         (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
       Query nix client scope roots after v t ∧ sameObservation receipt.table after = true := by
+  simp only [Std.TreeMap.map_fst_toList_eq_keys]
   apply Triple.of_ok h
-  unfold captureWithVerifyOptions verifyCapturedWith
+  unfold captureWithVerifyOptions verifyCaptured
+  rw [← verifyArgs_eq]
   vcgen
   all_goals subst_vars
   all_goals try rfl

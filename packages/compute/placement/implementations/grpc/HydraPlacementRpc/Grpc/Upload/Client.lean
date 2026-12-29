@@ -20,8 +20,7 @@ def service := "hydra.scheduler.v1.SnapshotUpload"
 namespace Client
 
 def decodeAck (payload : ByteArray) : Except CallError UploadAck :=
-  (Grpc.checkFields payload (Hydra.Transport.Proto.ProtoSchema.denseKinds UploadAck.schema) *>
-    UploadAck.decode payload).mapError .invalidReply
+  (Grpc.decodeWire UploadAck.iso payload).mapError .invalidReply
 
 def ack (method : String) (bytes : ByteArray) : Read.UploadM UploadAck := do
   let payload ← Read.callMethod method bytes

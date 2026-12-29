@@ -36,11 +36,11 @@ private def build (target : Local) (owner : Subject) (id : Recovery.ExecutionIde
   let first :: _ := work.names | throw (IO.userError "empty joint demand")
   let request ← IO.ofExcept (Evaluator.DerivationEvidence.request "/nix/store" work.job first)
   let doc ← Agent.observeDerivation config.nix target.client request
-  let mode ← IO.ofExcept (work.mode doc.document)
+  let ready ← IO.ofExcept (work.prepare doc.document)
   let link ← OutputRoot.reserve config.directory id
-  let command ← config.joinBuild id work.installable mode (some link)
+  let command ← config.joinBuild id work.installable ready.mode (some link)
   unless command.exitCode == 0 do throw (IO.userError "joint build command failed")
-  let chain ← IO.ofExcept (work.interpret target.client doc.json command.report)
+  let chain ← IO.ofExcept (ready.finish target.client command.report)
   let names := work.names
   let terminal := chain.terminal.paths names.length
   let paths ← names.mapM fun name => do

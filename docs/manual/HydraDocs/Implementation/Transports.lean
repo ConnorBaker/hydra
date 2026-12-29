@@ -1,5 +1,6 @@
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraTransportLaws.Grpc.Unary
+import HydraTransportLaws.Proto.ProtoSchema.DecodeStrict
 import VersoBlueprint
 import VersoManual
 
@@ -61,6 +62,10 @@ Clients that open their own connections use literal IPs or system DNS, preservin
 Trigger registry, evaluator journal reads and protected writes, scheduler and worker control share a fragmented unary receive loop whose step budget allows one per wire byte plus a completion check. `Endpoint.callBefore` sets an 8 MiB receive budget including handshake, HTTP/2 framing and control traffic; callers of `Endpoint.withConnectionBefore` choose whether to set a wire limit. Worker (`Hydra.Agent.Grpc.callOn`, `Hydra.Controller.WorkerDispatch.Client.onChannel`) and planner (`Hydra.Scheduler.Grpc.planOn`) callers can also reuse an h2c `UnaryChannel` one call at a time, supplying the HTTP authority and checking the whole response before selecting a payload.
 
 Listeners bind numeric IPv4 or IPv6 addresses subject to application restrictions. All routes must preserve the intended authority and history.
+:::
+
+:::theorem "strict-field-projection" (parent := "service-transport") (uses := "native-grpc-endpoints") (lean := "Hydra.Transport.Proto.ProtoSchema.decodeStrict_fields, Hydra.Transport.Proto.ProtoSchema.MessageIso.interpret_strict, Hydra.Transport.Proto.ProtoSchema.MessageIso.decodeDense_eq")
+For dense singular schemas, decoding once gives the same result, including the first error, as checking the wire and then decoding the original bytes. A successful strict pass retains the generic parser’s fields in order within the checked range. Interpreting those fields agrees with the generated decoder when that range covers every schema tag. Journal envelopes defer text checks until framing succeeds and distinguish an explicitly empty boundary from omission. The scheduler permits well-formed extensions; worker control does not. Neither equivalence implies canonical bytes or replaces nested message checks.
 :::
 
 :::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, authority-call-retry") (lean := "Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_answered")

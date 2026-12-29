@@ -373,9 +373,8 @@ public theorem Winner.replay {cut later h r} (won : Winner cut h r)
     (steps : Relation.ReflTransGen GrantRecovery.State.Step cut later) :
     Winner later h r ∧ later.pendingDispatch h.key = none := by
   obtain ⟨terminal, latest, expected, stored⟩ := won
-  obtain ⟨fixed, operation⟩ := GrantRecovery.State.terminal_and_latest terminal steps
-  exact ⟨⟨fixed, operation.trans latest, expected, GrantRecovery.State.records_survive_steps steps stored⟩,
-    by simp [GrantRecovery.State.pendingDispatch, fixed]⟩
+  obtain ⟨fixed, operation, kept⟩ := GrantRecovery.State.terminal_grant steps terminal latest stored
+  exact ⟨⟨fixed, operation, expected, kept⟩, by simp [GrantRecovery.State.pendingDispatch, fixed]⟩
 
 /-- A stopped polling loop can return normally to the process. No grant,
 completion, or receiver evidence is among the returned observations. -/

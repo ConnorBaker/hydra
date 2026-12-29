@@ -81,12 +81,12 @@ private def lookupManaged {id : Controller.NamedRealizationConsumer.Identity}
     (authority : Controller.NamedRealizationConsumer.Ledger id)
     (sqlite database ingress : System.FilePath) (lineage : LedgerLineage) (claimant : UInt64)
     (target : Controller.NamedDelivery.Issue.Target) (query : Agent.NamedAuthority.Managed.Query) :
-    IO Agent.NamedAuthority.Managed.Answer := do
-  match query with
+    IO (Agent.NamedAuthority.Managed.Answer query) := do
+  match (dependent := true) query with
   | .dispatch request generation =>
-    let some d ← ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope ⟨request, generation⟩ | return .absent
-    unless d.claimant == claimant do return .absent
-    return .dispatch d.operation d.assignment d.descriptor
+    let some d ← ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope ⟨request, generation⟩ | return none
+    unless d.claimant == claimant do return none
+    return some (d.operation, d.assignment, d.descriptor)
   | .retired r =>
     let key : Key := ⟨r.request, r.generation⟩
     let some d ← ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope key
@@ -95,7 +95,7 @@ private def lookupManaged {id : Controller.NamedRealizationConsumer.Identity}
       throw (IO.userError "managed dispatch differs from the requested winner")
     let retired ← Controller.NamedRetention.readRetired authority ⟨key, r.operation, ⟨claimant, none, d.descriptor⟩⟩
     unless retired.target.assignment == d.assignment do throw (IO.userError "managed terminal assignment changed")
-    return .retired d.descriptor d.assignment retired.quiet.identity.boundary retired.quiet.identity.occurrence retired.quiet.evidence
+    return (d.descriptor, d.assignment, retired.quiet)
   | .approved r name token build receiver directory =>
     unless receiver == target.receiver && directory == target.directory do throw (IO.userError "managed publication route changed")
     let config ← Hydra.Cli.parseJsonFile ingress
@@ -103,7 +103,7 @@ private def lookupManaged {id : Controller.NamedRealizationConsumer.Identity}
       ⟨name, id.history, id.scope, token, r.request, r.generation, r.operation, r.assignment, ← IO.ofExcept (Json.parse build), "", receiver, directory⟩
     unless q.grant.operation == r.operation && toString q.grant.assignment == r.assignment do
       throw (IO.userError "direct registration differs from requested grant")
-    return .approved q.grant.assignment q.grant.chargeHeld (offers.map fun o => (o.operation, o.claimant, o.descriptor)) evidence.compress
+    return (q.grant.assignment, q.grant.chargeHeld, offers.map fun o => (o.operation, o.claimant, o.descriptor), evidence.compress)
 
 private def attachNamedAuthority (sqlite database : System.FilePath) (pool : String)
     (limits : Array ResourceReservation.Limit) (history scope : String) (inspect : IO (String × Option String)) :
@@ -166,12 +166,11 @@ private def remoteNamedResult (remote : RemoteConfig) (managed : ManagedOptions)
   let registry ← openLocalRetention nix nixStore directory "local"
   let retain := fun (r : RetentionRequest) (reference : Option String) => do
     unless r.history == route.history && r.scope == route.scope do throw (IO.userError "remote reservation route changed")
-    let .retired descriptor assignment boundary occurrence evidence ← query (.retired ⟨r.request, r.generation, r.operation, r.assignment⟩)
-      | throw (IO.userError "missing remote retirement")
+    let (descriptor, assignment, quiet) ← query (.retired ⟨r.request, r.generation, r.operation, r.assignment⟩)
     unless toString assignment == r.assignment do throw (IO.userError "remote terminal assignment changed")
     let target : Controller.NamedRetention.Target :=
       ⟨⟨"hydra_resource_reserved", route.history, route.scope⟩, ⟨⟨r.request, r.generation⟩, r.operation, ⟨route.claimant, none, descriptor⟩⟩, assignment⟩
-    let retained ← Controller.NamedRetention.retainRemote target ⟨target, ⟨⟨boundary, occurrence⟩, evidence⟩⟩ lineage execution registry
+    let retained ← Controller.NamedRetention.retainRemote target ⟨target, quiet⟩ lineage execution registry
       managed.directory (reference.map String.toUTF8)
     return (descriptor, assignment, ← IO.ofExcept (Store.NamedReceipt.encode retained))
   match action with
@@ -184,8 +183,7 @@ private def remoteNamedResult (remote : RemoteConfig) (managed : ManagedOptions)
     unless selected.receiver == target.receiver && selected.directory == target.directory do throw (IO.userError "unexpected managed delivery destination")
     runDirect file selected receipt {
       registration := fun r => do
-        let .approved assignment held offers evidence ← query (.approved ⟨r.request, r.generation, r.operation, r.assignment⟩ r.authority r.token r.build.compress r.receiver r.directory)
-          | throw (IO.userError "missing approved remote registration")
+        let (assignment, held, offers, evidence) ← query (.approved ⟨r.request, r.generation, r.operation, r.assignment⟩ r.authority r.token r.build.compress r.receiver r.directory)
         let build ← IO.ofExcept (Controller.NamedDelivery.SQLite.Direct.approvedBuild r.build)
         let some path := build.expectedPath | throw (IO.userError "missing expected delivery output")
         return (⟨⟨⟨r.authority, r.history, r.scope⟩, r.token⟩, ⟨r.request, r.generation⟩, build, ⟨r.operation, assignment, held⟩, path⟩,
@@ -308,9 +306,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
           let (host, port) ← listenAddress bind
           let winner := fun (sc : String) (k : Key) => OptionT.run do
             unless sc == route.scope do OptionT.lift <| throw (IO.userError "remote worker scope changed")
-            match ← OptionT.lift <| Agent.NamedAuthority.Managed.winner endpoint route (.dispatch k.request k.generation) with
-            | .absent => failure | .dispatch op a d => return GrantRecovery.Dispatch.mk op route.claimant a d
-            | _ => OptionT.lift <| throw (IO.userError "unexpected remote dispatch reply")
+            let (op, a, d) ← OptionT.mk (Agent.NamedAuthority.Managed.winner endpoint route (.dispatch k.request k.generation))
+            return GrantRecovery.Dispatch.mk op route.claimant a d
           return ← serveRemote host port true (← Agent.NamedAuthority.Managed.openWorker endpoint route execution)
             fun w a => Agent.Grpc.registerScopedControl base w.ledgerIdentity (Agent.Grpc.managedControl w winner) accepts (some a)
       let .serve bind := action | throw (IO.userError "retention requires a managed named-sqlite worker")

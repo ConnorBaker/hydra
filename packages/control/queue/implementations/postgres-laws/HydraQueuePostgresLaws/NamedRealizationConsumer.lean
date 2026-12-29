@@ -584,7 +584,7 @@ public def Observed (read : String → IO String) (c : Identity.Config) (history
     PostgresEnrollment.lookup (Identity.read tx c) k none u = .ok (some (.realization expected)) a ∧
     PlacementSet.discover rule c.limits expected expected = .ok d ∧
     statement c s w history scope expected k (Array.ofFn inputs) none a = .ok sql b ∧
-    read sql b = .ok text z ∧ parse (r := rule) w inputs text z = .ok views v ∧
+    read sql b = .ok text z ∧ parseReply (r := rule) w inputs text z = .ok views v ∧
     classify d inputs formed views = .ok o
 
 /-- Successful observation checked the supplied intent at the original

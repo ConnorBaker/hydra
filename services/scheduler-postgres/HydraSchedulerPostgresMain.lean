@@ -41,69 +41,82 @@ private def parseLostTail : List String → Except String (Option Hydra.Agent.Te
   | [fb] => (none, ·) <$> (some <$> parseClaimant "fallback" fb)
   | _ => Hydra.Cli.failUsage usage
 
-private def parseArgs : List String → Except String SchedulerPostgresCommand
-  | psql :: nix :: nixStore :: cmd :: rest =>
+private def parseFallback : List String → Except String (Option UInt64)
+  | [] => .ok none
+  | [fb] => some <$> parseClaimant "fallback" fb
+  | _ => Hydra.Cli.failUsage usage
+
+open Hydra.Controller.SchedulerPostgresHost
+
+private def parseArgs : List String → Except String (IO Unit)
+  | psql :: nix :: nixStore :: cmd :: file :: args =>
     let optOnce := Hydra.Cli.parseOptionalFlag usage "--once"
-    match cmd, rest with
-    | "install-managed-host", [file] => .ok (.installHost file)
-    | "inspect-managed-host", [file] => .ok (.inspectHost file)
-    | "inspect-managed-host-group", [file] => .ok (.inspectHostGroup psql file)
-    | "reconcile-managed-host-group", [file, "--once"] => .ok (.reconcileHostGroup psql file)
-    | "register-managed-host-group", file :: claimant :: actor :: "--no-advertise" :: tail => do
+    match cmd, args with
+    | "install-managed-host", [] => .ok (installHost file)
+    | "inspect-managed-host", [] => .ok (inspectHost file)
+    | "inspect-managed-host-group", [] => .ok (reportHostGroup file (Group.inspectGroup psql))
+    | "reconcile-managed-host-group", ["--once"] => .ok (reportHostGroup file (Group.runGroupElection psql))
+    | "register-managed-host-group", claimant :: actor :: tail => do
+      let (advertise, tail) := match tail with
+        | "--no-advertise" :: rest => (false, rest)
+        | rest => (true, rest)
       discard <| optOnce tail
-      (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
-    | "register-managed-host-group", file :: claimant :: actor :: tail => do
+      return registerHostGroup psql file (← parseClaimant "member" claimant) actor advertise
+    | "activate-managed-host-group", "--binding" :: bindingFile :: tail => do
       discard <| optOnce tail
-      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
-    | "activate-managed-host-group", file :: "--binding" :: bindingFile :: tail => do
-      discard <| optOnce tail; return .activateHostGroupFile psql file bindingFile
-    | "activate-managed-host-group", file :: claimant :: actor :: host :: port :: gen :: rev :: tok :: tail => do
+      return activateHostGroupFile psql file bindingFile
+    | "activate-managed-host-group", claimant :: actor :: host :: port :: gen :: rev :: tok :: tail => do
       discard <| optOnce tail
-      return .activateHostGroupInline psql file (← parseClaimant "member" claimant) actor host
+      return activateHostGroupInline psql file (← parseClaimant "member" claimant) actor host
         (← parseStrictNat "port" port) (← parseStrictNat "generation" gen)
         (← parseStrictNat "directoryRevision" rev) tok
-    | "drain-managed-host-group", file :: claimant :: tail => do
-      discard <| optOnce tail; (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
-    | "recover-prejoin-managed-host", file :: claimant :: "--never-admitted" :: tail => do
+    | "drain-managed-host-group", claimant :: tail => do
+      discard <| optOnce tail
       let c ← parseClaimant "member" claimant
-      match tail with
-      | [] => return .recoverPrejoinHost psql file c "never-admitted" "never-admitted" true none
-      | [fb] => return .recoverPrejoinHost psql file c "never-admitted" "never-admitted" true (some (← parseClaimant "fallback" fb))
-      | _ => Hydra.Cli.failUsage usage
-    | "recover-prejoin-managed-host", file :: claimant :: "--host-termination" :: p :: i :: pr :: tail => do
+      return reportHostGroup file (Group.drainGroupMember psql · c)
+    | "recover-prejoin-managed-host", claimant :: "--never-admitted" :: tail => do
       let c ← parseClaimant "member" claimant
-      let fb ← match tail with | [] => pure none | [f] => some <$> parseClaimant "fallback" f | _ => Hydra.Cli.failUsage usage
+      let fb ← parseFallback tail
+      return reportHostGroup file (Group.recoverPrejoinHost psql · c "never-admitted" "never-admitted" true fb)
+    | "recover-prejoin-managed-host", claimant :: "--host-termination" :: p :: i :: pr :: tail => do
+      let c ← parseClaimant "member" claimant
+      let fb ← parseFallback tail
       unless Hydra.Agent.validProvider p && Hydra.Agent.validInstanceId i && Hydra.Agent.validProof pr do
         throw "invalid or non-termination host termination evidence"
-      return .recoverPrejoinHost psql file c "host-termination" s!"host-terminated:{p}:{i}:claimant-{c}:{pr}" false fb
-    | "transfer-managed-host", [file, expected, holder] => .ok (.transferHost psql file expected holder false)
-    | "confirm-managed-host", [file, expected, holder] => .ok (.transferHost psql file expected holder true)
-    | "reconcile-managed-host", [file, expected, "--once"] => .ok (.reconcileHost psql nixStore file expected)
-    | "advertise-managed-warm", file :: tail => (.advertiseWarm psql file ·) <$> optOnce tail
-    | "refresh-managed-warm", [file, revision, actor] => .ok (.refreshWarm psql file revision actor)
-    | "reconcile", [file, "--once"] => .ok (.reconcile psql file)
-    | "visit-managed-warm", [file, "--once"] => .ok (.visitWarm psql nixStore file)
-    | "advertise-managed-warm-group", file :: tail => (.advertiseGroup psql file ·) <$> optOnce tail
-    | "schedule-managed-warm-group", file :: tail => (.scheduleGroup psql nixStore file ·) <$> optOnce tail
-    | "schedule-managed-warm-shared-group", file :: tail => (.scheduleSharedGroup psql nixStore file ·) <$> optOnce tail
-    | "schedule-managed-warm", file :: tail => (.scheduleWarm psql nix nixStore file ·) <$> optOnce tail
-    | "execute-realizations", [file, "--once"] => .ok (.executeRealizations psql nix nixStore file)
-    | "inspect-assignment-managed-warm-group", [file, t] => .ok (.inspectAssignment psql file t)
-    | "inspect-assignment-managed-warm-group", [file, t, "--single-selection"] => .ok (.inspectSingleAssignment psql file t)
-    | "replan-unused-managed-warm-group", file :: t :: c :: tail => do
+      let evidence := s!"host-terminated:{p}:{i}:claimant-{c}:{pr}"
+      return reportHostGroup file (Group.recoverPrejoinHost psql · c "host-termination" evidence false fb)
+    | "transfer-managed-host", [expected, holder] => .ok (handoffFile psql file expected holder false)
+    | "confirm-managed-host", [expected, holder] => .ok (handoffFile psql file expected holder true)
+    | "reconcile-managed-host", [expected, "--once"] => .ok (reconcileHost psql nixStore file expected)
+    | "advertise-managed-warm", tail => advertiseWarm psql file <$> optOnce tail
+    | "refresh-managed-warm", [revision, actor] => .ok (refreshWarmFile psql file revision actor)
+    | "reconcile", ["--once"] => .ok (reconcileFile psql file)
+    | "visit-managed-warm", ["--once"] => .ok (visitWarm psql nixStore file)
+    | "advertise-managed-warm-group", tail => advertiseGroup psql file <$> optOnce tail
+    | "schedule-managed-warm-group", tail => scheduleGroup psql nixStore file <$> optOnce tail
+    | "schedule-managed-warm-shared-group", tail => scheduleSharedGroup psql nixStore file <$> optOnce tail
+    | "schedule-managed-warm", tail => scheduleWarm psql nix nixStore file <$> optOnce tail
+    | "execute-realizations", ["--once"] => .ok (executeRealizations psql nix nixStore file)
+    | "inspect-assignment-managed-warm-group", t :: tail => do
+      let single ← Hydra.Cli.parseOptionalFlag usage "--single-selection" tail
+      return withGroup psql file (inspectAssignmentGroupM t single)
+    | "replan-unused-managed-warm-group", t :: c :: tail => do
       let target ← parseClaimant "target" c
+      let replan := replanUnusedGroupConditionalM t target
       match tail with
-      | [] => return .replanUnused psql file t target none false
-      | [fb] => if fb.startsWith "--" then Hydra.Cli.failUsage usage else return .replanUnused psql file t target (some (← parseClaimant "fallback" fb)) false
-      | [fb, "--require-replacement"] => if fb.startsWith "--" then Hydra.Cli.failUsage usage else return .replanUnused psql file t target (some (← parseClaimant "fallback" fb)) true
-      | _ => Hydra.Cli.failUsage usage
-    | "replan-quiesced-managed-warm-group", [file, t, c, fb] =>
-      .replanQuiesced psql file t <$> parseClaimant "target" c <*> parseClaimant "fallback" fb
-    | "replan-lost-managed-warm-group", file :: t :: c :: a :: tail => do
+      | [] => return withGroup psql file (replan none false)
+      | fb :: flags =>
+        let required ← Hydra.Cli.parseOptionalFlag usage "--require-replacement" flags
+        if fb.startsWith "--" then Hydra.Cli.failUsage usage
+        return withGroup psql file (replan (some (← parseClaimant "fallback" fb)) required)
+    | "replan-quiesced-managed-warm-group", [t, c, fb] => do
+      let target ← parseClaimant "target" c
+      return withGroup psql file (replanQuiescedGroupM t target (← parseClaimant "fallback" fb))
+    | "replan-lost-managed-warm-group", t :: c :: a :: tail => do
       let (spec, fb) ← parseLostTail tail
-      return .replanLost psql file t (← parseClaimant "target" c) a spec fb
+      return withGroup psql file (replanLostGroupM t (← parseClaimant "target" c) a spec fb)
     | _, _ => Hydra.Cli.failUsage usage
   | _ => Hydra.Cli.failUsage usage
 
-public def main (args : List String) : IO UInt32 :=
-  runMainWith usage parseArgs args
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs runCommand

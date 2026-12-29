@@ -161,10 +161,10 @@ copying the selected path. A successful copy may reuse every local path. -/
 private theorem cacheTransfer_iff {nix : System.FilePath} {destination : Nix.Client}
     {scope : PublicationEvidence.Scope} {root : PublicationEvidence.Artifact}
     {expected : PublicationEvidence.Table} :
-    cacheTransfer nix origin destination scope root expected s = .ok () t ↔
+    cacheTransfer nix origin destination scope #[root] expected s = .ok () t ↔
       ∃ u, PublicationEvidence.checkAdvertisement nix origin scope #[root] expected s = .ok () u ∧
         origin.copyTo nix destination root.path u = .ok () t := by
-  unfold cacheTransfer cacheTransferRoots; simp only [← Array.forIn_toList, List.forIn_cons, List.forIn_nil, bind_assoc, pure_bind]
+  unfold cacheTransfer; simp only [← Array.forIn_toList, List.forIn_cons, List.forIn_nil, bind_assoc, pure_bind]
   refine ⟨fun ok => ?_, fun ⟨u, adv, cop⟩ => (EIO.bind_of_ok _ adv).trans <| (EIO.bind_of_ok _ cop).trans (EIO.pure_eq _ _)⟩
   obtain ⟨_, u, adv, rest⟩ := EIO.bind_ok ok; obtain ⟨_, _, cop, done⟩ := EIO.bind_ok rest; obtain ⟨_, rfl⟩ := EIO.pure_ok done; exact ⟨u, adv, cop⟩
 
@@ -177,7 +177,7 @@ private def Installation (order : Order) (claim : Claim) (registry : Registry)
     ∃ a b c d tag evidence,
       localStep order claim registry none none s = .ok none a ∧
       Handoff.Tagged a tag b ∧
-      transfer ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table b = .ok () c ∧
+      transfer ⟨claim.reference, tag, registry.storeDir⟩ #[claim.root] claim.table b = .ok () c ∧
       PublicationEvidence.capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ #[claim.root] (some claim.table) c =
           .ok evidence d ∧
@@ -195,7 +195,7 @@ private theorem openCallWith_install
       registry.directory.toString = order.directory ∧
       Installation order claim registry transfer report s t := by
   obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
-  refine ⟨echo, agreed, valid, claim, selected, dest, dir, ?_⟩; rw [action] at ran; apply Triple.of_ok ran; unfold run stage stageRoots; simp only [Claim.toRoots_reference, Claim.toRoots_roots, Claim.toRoots_table]; set_option experimental.vcgen true in vcgen
+  refine ⟨echo, agreed, valid, claim, selected, dest, dir, ?_⟩; rw [action] at ran; apply Triple.of_ok ran; unfold run stage; simp only [Claim.toRoots_roots]; set_option experimental.vcgen true in vcgen
   · cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; cases ‹_ = t›; exact .inl (by rw [action] at *; exact ‹_›)
   all_goals try (rw [action] at *; cases ‹Outcome.refused = _›)
   · cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; cases ‹_ = t›
@@ -258,7 +258,7 @@ public theorem openCallWith_confirmed
           #[claim.root] (some result.retained.original) x = .ok result.retained.observation y := by
   obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
   obtain ⟨result, encoded, directory, source⟩ := run_report ran
-  refine ⟨echo, agreed, valid, claim, selected, dest, dir, result, encoded, directory, source, ?_⟩; rw [← result.roots]
+  refine ⟨echo, agreed, valid, claim, selected, dest, dir, result, encoded, directory, source, ?_⟩; rw [← result.singleton]
   rcases source with ⟨_, _, _, observed⟩ | ⟨_, _, _, installed⟩
   · obtain ⟨_, _, _, _, _, seen, tag⟩ := Handoff.observe_active observed; rw [tag]; exact (Handoff.active_capture seen).2
   · obtain ⟨x, y, capture⟩ := Handoff.ensure_capture installed
@@ -286,7 +286,7 @@ public theorem openCallWith_agree {remote : Registry} {x y : World}
   obtain ⟨eq, _, _, claim, selected, _, dir, left, l, ld, _⟩ := openCallWith_confirmed opened accepted
   obtain ⟨eq', _, _, alt, checked, _, loc, right, r, rd, _⟩ := openCallWith_confirmed also returned
   cases Except.ok.inj (selected.symm.trans checked); refine ⟨eq, eq', claim, selected, left, right, l, r, ?_, fun path => ?_⟩
-  · simp only [Handoff.answer, Handoff.answerRoots, Confirmed.toRoots, left.key, right.key,
+  · simp only [Handoff.answer, left.key, right.key,
       left.destination, right.destination, left.roots, right.roots, ld, rd, dir, loc,
       Handoff.Subject.mk.injEq, true_and]
     exact funext fun path => (left.metadata_eq path).symm.trans (right.metadata_eq path)
@@ -470,7 +470,7 @@ public theorem observed_read {registry : Retention.Registry} {transfer : Transfe
   obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, _, _, cited, checked, decoded, _, _, path, rootEq, rows⟩ := Issue.attributed issued
   rw [reader_apply, observation found bound] at ok; cases h : observe order reference call u <;> rw [h] at ok <;> cases ok
   obtain ⟨claim, valid, rfl, dest, dir, x, y, result, read, verified⟩ := active opened h; rw [checked] at valid; cases valid
-  exact ⟨winner, pin, path, by rwa [path], held, original, decoded, checked, rootEq, rfl, dir, dest, x, y, result, read, result.roots, fun p => (rows p).symm.trans (result.metadata_eq p), verified⟩
+  exact ⟨winner, pin, path, by rwa [path], held, original, decoded, checked, rootEq, rfl, dir, dest, x, y, result, read, result.singleton, fun p => (rows p).symm.trans (result.metadata_eq p), verified⟩
 
 /-- The caller read both protected documents under one shared ACK lock.
 The saved worker and registration came from the event. The checked report

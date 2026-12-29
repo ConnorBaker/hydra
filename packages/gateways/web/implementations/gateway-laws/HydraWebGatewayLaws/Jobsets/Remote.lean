@@ -26,6 +26,32 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
 open DurableEvaluator (Accounting reportConflictMessage)
 
+/-- Every checked configuration separates scheduled, split and direct work.
+The registry and worker may still fail their runtime checks. -/
+public theorem RemoteConfig.mode_constraints (c : RemoteConfig) :
+    (c.shards.isEmpty → c.shardReplayReports.isNone) ∧
+    (c.plannedRealization → c.headlessReconciliation) ∧
+    (c.notifications.isSome → c.headlessReconciliation = false ∧ c.namedQueue.isNone ∧
+      c.reservations.isNone ∧ c.publication.isNone ∧ c.realizationWorker.isNone ∧
+      c.shards.isEmpty ∧ c.independentRegistry.isNone) ∧
+    (c.headlessReconciliation → c.evaluator.isSome ∧ c.realizationWorker.isSome ∧
+      c.evaluationAdmission.isSome ∧ c.reservations.isSome ∧ c.triggerRegistry.isNone ∧
+      c.independentRegistry.isNone ∧ c.namedQueue.isNone ∧ c.publication.isNone ∧
+      c.shards.isEmpty ∧ c.shardReplayReports.isNone) ∧
+    (c.namedQueue.isSome → c.independentRegistry.isNone ∧ c.reservations.isNone ∧
+      c.publication.isNone ∧ c.evaluationAdmission.isNone ∧ c.realizationWorker.isNone ∧
+      c.shards.isEmpty ∧ c.shardReplayReports.isNone) ∧
+    (c.realizationWorker.isSome → c.reservations.isSome ∧ c.publication.isNone ∧ c.shards.isEmpty) ∧
+    (c.independentRegistry.isSome → c.triggerRegistry.isNone ∧ c.notifications.isNone ∧
+      c.realizationWorker.isNone ∧ c.evaluationAdmission.isSome ∧ c.shards.isEmpty ∧
+      c.shardReplayReports.isNone) := by
+  obtain ⟨limit, mode⟩ := c.checked
+  simp only [RemoteOptions.checkMode, RemoteOptions.ordinaryCompletion, Bool.and_eq_true,
+    Bool.not_eq_true', Bool.and_eq_false_imp, Option.isNone_iff_eq_none, Option.isSome_iff_ne_none,
+    Option.isNone_eq_false_iff] at mode ⊢
+  repeat' (split at mode <;> try contradiction)
+  all_goals grind only
+
 /-- In the separated role neither a trigger nor startup uses the supplied
 reconciliation callback. Registration and both observations are unchanged. -/
 public theorem RemoteConfig.headless_gateway {remote : RemoteConfig}
@@ -35,7 +61,7 @@ public theorem RemoteConfig.headless_gateway {remote : RemoteConfig}
     (use : Hydra.Jobset.Service → IO α) :
     remote.withGateway durable list read wake poll use =
       use (durable.gateway list read (fun _ => pure false)) := by
-  cases h : remote.mode <;> simp_all [withGateway, headlessReconciliation]
+  rw [withGateway, ite_eq_left separate]
 
 /-- Without an external result source the completion read contributes
 only status. The local observation is selected by the same work key. -/

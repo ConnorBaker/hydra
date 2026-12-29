@@ -17,9 +17,7 @@ open Hydra.Transport.Grpc
 
 private def service := "hydra.authority.v1.ManagedAuthority"
 
-private def mismatch := IO.userError "unexpected managed authority reply"
-
-private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO Result :=
+private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO (Response command) :=
   ChallengeEchoSpec.call
     { endpoint := ⟨service, "Invoke", "managed authority", maxReply, 2 * maxReply⟩
       maxRequestBytes := maxRequest
@@ -29,37 +27,22 @@ private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO 
     endpoint
 
 /-- Load the protected grant, retirement and any requested registration. -/
-def winner (endpoint : Endpoint) (route : Route) (request : Query) : IO Answer := do
-  let .winner result ← call endpoint route (.winner request) | throw mismatch
-  return result
+def winner (endpoint : Endpoint) (route : Route) (request : Query) : IO (Answer request) :=
+  call endpoint route (.winner request)
 
 /-- The detached process reads the original managed launch identity. -/
-def read (endpoint : Endpoint) (route : Route) (h : DispatchHandle) : IO (Option ManagedPermission) := do
-  let .read claim ← call endpoint route (.read h) | throw mismatch
-  return claim.map fun (b, o, q) => ⟨⟨b, o⟩, q⟩
+def read (endpoint : Endpoint) (route : Route) (h : DispatchHandle) : IO (Option ManagedPermission) :=
+  call endpoint route (.read h)
 
 private def managed (endpoint : Endpoint) (route : Route) :
     ManagedJournal UInt64 UInt64 String where
   read := read endpoint route
-  claim h i := do
-    match ← call endpoint route (.claim h i.boundary i.occurrence) with
-    | .acquired => return .acquired
-    | .alreadyClaimed => return .alreadyClaimed
-    | .refused => return .refused
-    | _ => throw mismatch
-  recordQuiet h q := do
-    let .quiet ok ← call endpoint route (.quiet h q.identity.boundary
-      q.identity.occurrence q.evidence) | throw mismatch
-    return ok
-  retireUnsettled h i := do
-    let .retire ok ← call endpoint route (.retire h i.boundary i.occurrence)
-      | throw mismatch
-    return ok
+  claim h i := call endpoint route (.claim h i.boundary i.occurrence)
+  recordQuiet h q := call endpoint route (.quiet h q.identity.boundary q.identity.occurrence q.evidence)
+  retireUnsettled h i := call endpoint route (.retire h i.boundary i.occurrence)
   unsettled b scan := do
     let some size := scan.limit | throw (IO.userError "managed remote inventory requires a bounded page")
-    let .scan rows ← call endpoint route (.scan b scan.after size) | throw mismatch
-    unless rows.size ≤ size && rows.all (·.claimant == route.claimant) do throw mismatch
-    return rows
+    call endpoint route (.scan b scan.after size)
 
 /-- Managed claim and retirement share the same lineage as completion. -/
 def openWorker (endpoint : Endpoint) (route : Route)
@@ -68,44 +51,38 @@ def openWorker (endpoint : Endpoint) (route : Route)
   let common := Grpc.client endpoint
   let journal := { route.journal common with managed := some (managed endpoint route) }
   ExecutionAuthority.openManagedWorkerAt journal.lineage (route.execution common)
-    (fun h => do
-      let .release ok ← common route (.release h) | throw mismatch
-      return ok) journal boundary
+    (fun h => common route (.release h)) journal boundary
 
 private def invoke (route : Route) (journal : ManagedJournal UInt64 UInt64 String)
-    (lookup : Query → IO Answer) (command : Command) : IO Result := do
+    (lookup : (q : Query) → IO (Answer q)) (command : Command) : IO (Response command) := do
   let check := fun (d : DispatchHandle) => do
     unless d.claimant == route.claimant do throw (IO.userError "unexpected managed claimant")
-  match command with
+  match (dependent := true) command with
   | .read h =>
     check h
-    return .read ((← journal.read h).map fun p =>
-      (p.identity.boundary, p.identity.occurrence, p.quiescence))
+    journal.read h
   | .claim h b o =>
     check h
-    match ← journal.claim h ⟨b, o⟩ with
-    | .acquired => return .acquired
-    | .alreadyClaimed => return .alreadyClaimed
-    | .refused => return .refused
+    journal.claim h ⟨b, o⟩
   | .quiet h b o e =>
     check h
-    return .quiet (← journal.recordQuiet h ⟨⟨b, o⟩, e⟩)
+    journal.recordQuiet h ⟨⟨b, o⟩, e⟩
   | .retire h b o =>
     check h
-    return .retire (← journal.retireUnsettled h ⟨b, o⟩)
+    journal.retireUnsettled h ⟨b, o⟩
   | .scan b cursor size =>
     unless 0 < size && size ≤ 32 do throw (IO.userError "invalid managed page size")
     let rows ← journal.unsettled b { after := cursor, limit := some size }
     unless rows.all (·.dispatch.claimant == route.claimant) do
       throw (IO.userError "execution boundary shared by multiple claimants")
-    return .scan rows
-  | .winner request => return .winner (← lookup request)
+    return rows
+  | .winner request => lookup request
 
 /-- Register common control operations separately from managed journal
 operations. The authority checks a retired, drained claim before projecting
 a release to a key and assignment. -/
 def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
-    (store : ReservedStore) (launches : Journal UInt64 UInt64 String) (lookup : Query → IO Answer) :
+    (store : ReservedStore) (launches : Journal UInt64 UInt64 String) (lookup : (q : Query) → IO (Answer q)) :
     IO Unit := do
   let some journal := launches.managed | throw (IO.userError "missing managed authority journal")
   let common : Call := fun submitted command => do
@@ -113,21 +90,21 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
     verify
     let check := fun (h : DispatchHandle) => do
       unless h.dispatch.claimant == route.claimant do throw (IO.userError "unexpected claimant")
-    match command with
-    | .verify => return .verified
+    match (dependent := true) command with
+    | .verify => pure ()
     | .permission h =>
       check h
-      return .permission (← launches.read h)
+      launches.read h
     | .current h =>
       check h
-      return .current (decide ((← store.dispatch h.key) = some h.dispatch))
+      return decide ((← store.dispatch h.key) = some h.dispatch)
     | .retire h =>
       check h
-      return .retire (← launches.retire h)
+      launches.retire h
     | .resolve h outcome =>
       check h
       unless (← journal.read h).isSome do throw (IO.userError "missing managed claim")
-      return .resolve (← store.resolve h.key route.claimant h.dispatch.assignment outcome)
+      store.resolve h.key route.claimant h.dispatch.assignment outcome
     | .release h =>
       check h
       match ← launches.read h with
@@ -136,8 +113,8 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
         unless (← journal.read h).any (·.quiescence.isSome) do
           throw (IO.userError "managed execution has not drained")
       | _ => throw (IO.userError "launch has not retired")
-      return .release (← store.release h.key h.dispatch.assignment)
-    | .claim .. | .claimAt .. => throw (IO.userError "direct launch disabled")
+      store.release h.key h.dispatch.assignment
+    | .claim .. => throw (IO.userError "direct launch disabled")
   let server := Grpc.register { _root_.Grpc.Server.empty with maxMsgSize := maxRequest } common
   let managedSpec : UnaryHandlerSpec (ByteArray × Command) ByteArray := {
     decode bytes :=
@@ -147,7 +124,7 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
         | return .error (.unavailable "managed authority outcome unconfirmed")
       unless command.accepts route result do
         return .error (.unavailable "unexpected managed result")
-      let response := encodeReply bytes result
+      let response := encodeReply bytes command result
       unless response.size ≤ maxReply do return .error (.unavailable "oversized managed result")
       return .ok response
     encode := id

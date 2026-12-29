@@ -3,6 +3,7 @@ module
 public import HydraPlacementRpcLaws.Grpc.Upload.Core
 public import HydraFoundationProof.Mutex
 import Std.Data.ExtTreeMap.Lemmas
+import HydraTransportLaws.Proto.ProtoSchema.DecodeStrict
 import all HydraPlacementLaws.Protocol.PlacementUpload
 import all HydraPlacementRpc.Grpc.Upload
 import all HydraPlacementRpc.Grpc.Upload.Lifetime
@@ -23,7 +24,6 @@ provenance, and cleanup/release ownership. -/
 namespace Hydra.Scheduler.Grpc.Upload
 
 open Hydra.Protocol
-open Hydra.Transport.Proto.ProtoSchema (denseKinds)
 open Hydra.Protocol.Placement.Upload (Header Page assemble positioned positioned_unique)
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadInputPage UploadPosition UploadAck UploadOutputPage)
@@ -261,19 +261,19 @@ public theorem published {policy : Policy} {started completed : Nat}
 
 private theorem server_method_receipt {α β : Type} {server : _root_.Grpc.Server}
     {policy : Policy} {limits : Limits} {planner : Planner} {u v : World}
-    (name : String) (fields : Array Hydra.Transport.Proto.Strict.FieldKind)
+    (name : String)
     (decode : ByteArray → Except String α) (handle : State → α → Nat → Transfer β)
     (encode : β → ByteArray) {messages : Array ByteArray} {payload : ByteArray} {status : Status}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (mem : ∀ table : Registration, (Upload.service, name,
-      handleMethod limits fields decode (handle ⟨policy, table, planner⟩) encode) ∈
+      handleMethod limits decode (handle ⟨policy, table, planner⟩) encode) ∈
       uploadEntries limits ⟨policy, table, planner⟩)
     (ran : Ran server s!"/{Upload.service}/{name}" messages payload status before after)
     (good : status.code = .ok) :
     ∃ table : Registration, ∃ input request reply,
       (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
-      (Grpc.checkFields input fields *> decode input) = .ok request ∧
+      decode input = .ok request ∧
       (handle ⟨policy, table, planner⟩ request input.size).run before = .ok (.ok reply) after ∧
       payload = encode reply := by
   obtain ⟨table, created, _⟩ := Routes.upload_register_ok registered
@@ -329,11 +329,11 @@ private theorem finish_receipt {server : _root_.Grpc.Server} {policy : Policy} {
     ∃ table : Registration, ∃ input wire header rows,
       (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
-      (Grpc.checkFields input (denseKinds UploadPosition.schema) *> UploadPosition.decode input) = .ok wire ∧
+      decodeWire UploadPosition.iso input = .ok wire ∧
       FinishReceipt table policy planner wire header rows before after ∧
       payload = (ack wire.upload_id header 0 rows.size).encode := by
   obtain ⟨table, input, wire, reply, created, single, decoded, ok, rfl⟩ :=
-    server_method_receipt "Finish" (denseKinds UploadPosition.schema) UploadPosition.decode (fun st req _ => finish st req)
+    server_method_receipt "Finish" (decodeWire UploadPosition.iso ·) (fun st req _ => finish st req)
       UploadAck.encode registered (fun _ => by simp only [uploadEntries, List.mem_cons]; tauto) ran good
   obtain ⟨header, rows, rfl, branch⟩ := Routes.finish_ok ok
   refine ⟨table, input, wire, header, rows, created, single, decoded, ?_, rfl⟩
@@ -521,10 +521,13 @@ public theorem registered_correspondence {server : _root_.Grpc.Server} {table : 
   have countEq : extent = (Delivery.encodeRows retained).size := by
     rcases extentEvidence with eq | ⟨fu, fv, pay, status, fran, good, reqDec, hist, ackDec⟩
     · exact eq
-    · obtain ⟨_, input, wire, _, _, created, single, parsed, receipt, _⟩ := Server.finish_receipt registered fran good
+    · obtain ⟨_, input, wire, _, _, created, single, parsed, receipt, encoded⟩ := Server.finish_receipt registered fran good
       rw [allocated] at created; cases created; cases (by simpa using single : UploadPosition.encode _ = input)
-      cases fields : Grpc.checkFields (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) (denseKinds UploadPosition.schema) <;> simp_all [SeqRight.seqRight, Except.bind]
-      subst wire; obtain ⟨rfl, okEq, _⟩ := receipt.replay stored hist; cases okEq; rw [roundtrip] at ackDec
+      unfold decodeWire at parsed
+      rw [Hydra.Transport.Proto.ProtoSchema.MessageIso.decodeDense_eq] at parsed
+      obtain ⟨_, _, request⟩ := Hydra.WP.Except.bind_ok parsed
+      cases request.symm.trans reqDec
+      obtain ⟨rfl, okEq, _⟩ := receipt.replay stored hist; cases okEq; rw [encoded, roundtrip] at ackDec
       exact Nat.repr_injective (congrArg UploadAck.total (Except.ok.inj ackDec)).symm
   obtain ⟨aligned, ordered, sizeEq, idEq, validPlan⟩ := Response.reconstruct_exact reconstructed
   have served : Server.Served call token snapshot startRead extent ⟨Server.common snapshot, completedAt, .finished (.ok (Delivery.encodeRows retained))⟩ :=

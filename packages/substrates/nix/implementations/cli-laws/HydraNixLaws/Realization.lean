@@ -22,6 +22,16 @@ private theorem observeOutputs_scope {client : Nix.Client} {storeDir : System.Fi
   simp only [observeOutputs, except_map_iff] at observed
   obtain ⟨_, _, rfl⟩ := observed; exact ⟨rfl, rfl, rfl⟩
 
+/-- Reuse of an admission table preserves the complete result. The CLI
+accepts the first declaration even where evidence would reject a duplicate. -/
+public theorem observeBuild_prepared {document path} {client : Nix.Client} {dir : System.FilePath} {report}
+    (p : Hydra.Evaluator.DerivationEvidence.Prepared document path) :
+    observeBuild client dir document path report (some p) = observeBuild client dir document path report := by
+  have paths : ∀ rep, readOutputPaths dir document path rep (some p) = readOutputPaths dir document path rep none := by
+    intro rep
+    simp only [readOutputPaths, Hydra.Evaluator.Outputs.Table.first?_eq]
+  simp only [observeBuild, observeOutputs, paths]
+
 /-- Before projecting a worker selection the usable paths are all
 the named paths in the checked build report. -/
 private theorem observeBuild_checked {client : Nix.Client} {storeDir : System.FilePath}

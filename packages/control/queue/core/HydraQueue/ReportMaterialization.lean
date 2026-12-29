@@ -3,6 +3,7 @@ module
 public import HydraQueue.ReportMaterialization.Core
 public import HydraEvaluationApi.Terminal
 public import HydraNixApi.Report
+import HydraFoundation.Distinct
 
 /-! The Iets interpretation of the report journal and registration loop. -/
 
@@ -40,7 +41,7 @@ paths. Preserve the original job for citation and registration evidence. The
 JSON decoder supplies unique output names. Leave malformed typed input with
 repeated output names in its original order. -/
 def observeJob (job : Iets.Job) : Iets.Job :=
-  if (job.outputs.map Prod.fst).toList.Nodup then
+  if job.outputs.allDistinctBy Prod.fst then
     { job with outputs := job.outputs.qsort (fun left right => left.1 < right.1) }
   else job
 

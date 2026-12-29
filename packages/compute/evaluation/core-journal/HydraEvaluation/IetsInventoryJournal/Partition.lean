@@ -4,6 +4,7 @@ public import HydraEvaluation.IetsInventoryJournal.Reader
 import all HydraEvaluation.IetsInventoryJournal.Reader
 import all HydraEvaluation.IetsInventory
 import HydraNixApi.Partition
+import HydraFoundation.Distinct
 
 /-! Check a static partition of complete mixed journals using their existing
 segmented path indices. No coverage is recorded on a live parent. -/
@@ -54,7 +55,7 @@ public def partitionTree (expected : List Producer) (journals : List (Sealed g))
   let views ← journals.mapM fun journal => journal.project.toOption
   if views.map (·.replay.invocation.chunk) == g.chunks.toList &&
       views.map (·.replay.invocation.producer) == expected &&
-      decide (expected.map fun p => (p.authority, p.attempt)).Nodup &&
+      expected.allDistinctBy (fun p => (p.authority, p.attempt)) &&
       complete views then some views else none
 
 variable {views : List (Projection g)} {expected : List Producer} {journals : List (Sealed g)}
@@ -66,7 +67,7 @@ public theorem partitionTree_roster (ok : partitionTree expected journals = some
     views.map (·.replay.invocation.chunk) = g.chunks.toList ∧
     views.map (·.replay.invocation.producer) = expected ∧
     (expected.map fun p => (p.authority, p.attempt)).Nodup := by
-  simp [partitionTree, Option.bind_eq_some_iff] at ok
+  simp [partitionTree, Option.bind_eq_some_iff, List.allDistinctBy_eq_true_iff_nodup] at ok
   obtain ⟨parsed, ⟨⟨chunks, producers⟩, distinct⟩, closed⟩ := ok
   refine ⟨?_, chunks, producers, distinct⟩
   clear chunks producers distinct closed
@@ -133,7 +134,7 @@ public theorem partitionTree_sound (ok : partitionTree expected journals = some 
   have retained : ∀ p ∈ views, p.replay ∈ journals := by
     rw [← (partitionTree_roster ok).1]
     exact fun _ h => List.mem_map_of_mem h
-  simp [partitionTree, Option.bind_eq_some_iff] at ok
+  simp [partitionTree, Option.bind_eq_some_iff, List.allDistinctBy_eq_true_iff_nodup] at ok
   have closed := ok.2.2
   refine projections_sound actual children (Bool.and_eq_true_iff.mp closed).1
     (fun p member => report _ (retained p member))

@@ -60,12 +60,11 @@ public theorem complete_resolve {classify : Except IO.Error Output → IO (Optio
     {decision : Outcome} {receipt : Authorized.ResolveResult}
     (uses : worker.UsesExecutionAt h (route.execution call h))
     (completed : worker.complete h classify s = .ok (.proposed decision (.ok receipt)) t) :
-    ∃ u, call route (.resolve h decision) u = .ok (.resolve receipt) t := by
+    ∃ u, call route (.resolve h decision) u = .ok receipt t := by
   obtain ⟨_, _, _, u, _, _, _, _, guard⟩ := Worker.complete_proposed completed
   have called := guard.call_at uses
-  change id _; apply Triple.of_ok called; simp only [Route.execution, and_self, ↓reduceIte]
-  set_option experimental.vcgen true in (vcgen; simp_all)
-  exact ⟨_, ‹_›⟩
+  simp only [Route.execution, and_self, ↓reduceIte] at called
+  exact ⟨u, called⟩
 end Hydra.Agent.NamedAuthority
 
 namespace Hydra.Protocol.NamedAuthority
@@ -78,34 +77,20 @@ open Hydra.WP Std.WP
 /-- Both the audience and the complete command are retained across the exchange. -/
 public abbrev Request := Route × Command
 
-@[expose] public def answers (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
-  call q.1 q.2 s = .ok r t ∧ q.2.accepts r
+@[expose] public def answers (call : Call) (s t : World) (q : Request) (r : Response q.2) : Prop :=
+  call q.1 q.2 s = .ok r t
 
-variable {call : Call} {s t : World} {q : Request} {r : Reply}
+variable {call : Call} {s t : World} {q : Request} {r : Response q.2}
 
 /-- Both roles terminate and the worker sees this reply, independently of
 the previous service cell. -/
-public def Delivered (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
+public def Delivered (call : Call) (s t : World) (q : Request) (r : Response q.2) : Prop :=
   AuthorityCall.Delivered (answers call s t) q r
 
 /-- A delivered answer is exactly a normal return of this operation with
-the matching reply constructor. -/
-public theorem exchange_iff : Delivered call s t q r ↔ call q.1 q.2 s = .ok r t ∧ q.2.accepts r :=
+the reply type determined by the submitted command. -/
+public theorem exchange_iff : Delivered call s t q r ↔ call q.1 q.2 s = .ok r t :=
   AuthorityCall.delivered_iff
-
-/-- The worker's launch journal returns each claim outcome exactly when
-the corresponding response can be delivered for this dispatch and claim source. -/
-private theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim)
-    (source : ClaimSource := .direct) :
-    (route.journal call source).claim handle s = .ok result t ↔
-      Delivered call s t (route, source.command handle) (.claim result) := by
-  rw [exchange_iff]; simp only [Route.journal, EIO.bind_ok_iff]
-  constructor
-  · rintro ⟨reply, _, hcall, hres⟩
-    cases reply
-    case claim => obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres; exact ⟨hcall, by cases source <;> rfl⟩
-    all_goals exact (EIO.throw_ok_absurd hres).elim
-  · rintro ⟨hcall, _⟩; exact ⟨.claim result, t, hcall, EIO.pure_eq _ _⟩
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 
@@ -114,11 +99,11 @@ between the locked read and the handoff for this exact dispatch. -/
 public theorem start_claim {route : Route} {source : ClaimSource} {handle : DispatchHandle}
     {worker : Worker UInt64 UInt64 String Output}
     (uses : UsesJournal worker route call source) (ok : worker.start handle s = .ok .started t) :
-    ∃ u v, Delivered call u v (route, source.command handle) (.claim .acquired) ∧ worker.Handoff handle s u v t := by
+    ∃ u v, Delivered call u v (route, .claim handle source) .acquired ∧ worker.Handoff handle s u v t := by
   obtain ⟨journal, ordinary⟩ := uses
   obtain ⟨u, v, acquired, post⟩ := Worker.start_handoff ok (by simp [Worker.Journaled, journal])
   simp [Worker.Acquired, ordinary, journal] at acquired
-  exact ⟨u, v, (claim_iff route handle _ source).mp acquired, post⟩
+  exact ⟨u, v, exchange_iff.mpr acquired, post⟩
 
 section
 set_option experimental.vcgen true
@@ -128,13 +113,13 @@ checks, then used the exact dispatch and any supplied instance. -/
 public theorem served_claim {route submitted : Route} {observe : IO (String × Option String)}
     {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal}
     {handle : DispatchHandle} {result : Agent.Recovery.Claim} (source : ClaimSource)
-    (delivered : Delivered (serve route observe ledger direct) s t (submitted, source.command handle) (.claim result)) :
+    (delivered : Delivered (serve route observe ledger direct) s t (submitted, .claim handle source) result) :
     submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
     ∃ u, observe s = .ok (route.history, some route.scope) u ∧
       (match source with | .direct => direct.journal.claim handle | .bound i => direct.claimAt i handle) u = .ok result t := by
   cases source <;>
-    { apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve ClaimSource.command Command.handle?; vcgen
-      all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.claim.injEq] at *; grind) }
+    { apply Triple.of_ok (exchange_iff.mp delivered); unfold serve Command.handle?; vcgen
+      all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq] at *; grind) }
 
 variable {route submitted : Route} {observe : IO (String × Option String)}
   {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal} {handle : DispatchHandle}
@@ -142,21 +127,23 @@ variable {route submitted : Route} {observe : IO (String × Option String)}
 /-- Even a stale decision receipt requires a claim for this full dispatch.
 The ledger sees the original decision and assignment immediately after the read. -/
 public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveResult}
-    (delivered : Delivered (serve route observe ledger direct) s t (submitted, .resolve handle decision) (.resolve result)) :
+    (delivered : Delivered (serve route observe ledger direct) s t (submitted, .resolve handle decision) result) :
     submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
     ∃ u v p, observe s = .ok (route.history, some route.scope) u ∧
       direct.journal.read handle u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v = .ok result t := by
-  apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve Command.handle? checkAttempt; vcgen
-  all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.resolve.injEq] at *; grind)
+  apply Triple.of_ok (exchange_iff.mp delivered); unfold serve Command.handle? checkAttempt; vcgen
+  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, EIO.bind_ok_iff] at *
+  all_goals try grind
+  rename_i action
+  obtain ⟨_, _, ⟨p, _, _, checked⟩, _⟩ := action
+  cases p <;> first | exact (EIO.throw_ok_absurd checked).elim | (obtain ⟨_, rfl⟩ := EIO.pure_ok checked; grind)
 
 end
 
 section
 variable {worker : Worker UInt64 UInt64 String Output} {h : DispatchHandle}
   {route : Route} {call : Call} {source : ClaimSource} {a b c : World}
-section
-set_option experimental.vcgen true
 
 /-- In contrast to a fresh worker, this worker already has the exact
 dispatch in its cache at the locked read. -/
@@ -167,7 +154,7 @@ public def Cached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHan
 /-- A direct worker settles through this named authority without a managed
 terminal sweep. Launch and completion credentials alone leave release unspecified. -/
 public def UsesRelease (worker : Worker UInt64 UInt64 String Output) (route : Route) (call : Call) : Prop :=
-  worker.release = route.release call ∧ worker.terminalFailure = none
+  worker.release = (fun h => call route (.release h)) ∧ worker.terminalFailure = none
 
 /-- The fresh launch check leaves settlement unchanged. -/
 public theorem UsesRelease.withLaunchCheck (uses : UsesRelease worker route call) (check : DispatchHandle → IO Bool) :
@@ -187,7 +174,6 @@ public theorem SettlementWrite.quiescent {t} (write : SettlementWrite worker h s
   obtain ⟨_, _, _, _, _, checked, read, found, phase, _⟩ := write
   exact ⟨_, _, _, _, _, checked, read, found, phase⟩
 
-end
 end
 end Hydra.Protocol.NamedAuthority
 

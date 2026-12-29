@@ -130,16 +130,26 @@ def main (args : List String) : IO Unit := do
     GRANT SELECT ON ALL TABLES IN SCHEMA {schemas} TO placement_observer" false
   let read := fun sql => tx ("SET LOCAL ROLE placement_observer; " ++ sql) true
   let observe := NamedRealizationConsumer.Postgres.ManagedObservation.observe read
+  -- Compare only quiescent histories. Never combine point reads into an observation.
+  let comparePoints := fun {item key} (o : Observation rule c.limits item key) => do
+    for i in List.finRange rule.placements.size do
+      let point ← ResourceReservedPostgres.Decision.read
+        (Sql.Postgres.readOnlyTx "write during comparison" read) pin c.pool limits
+        (o.inputs i).call .managedWarm
+      check (decide (point = o.views i)) s!"changed comparison at {i.val}"
   let seen := observe c fleet.wireHistory fleet.scope rule
   let register : UInt64 → IO (SelectedIntent × Key) := fun n => do
     let item ← selected n
     let .registered key ← registry.ensure item | throw (IO.userError "missing child key")
-    reject (seen item key)
+    let .error (.userError err) ← (seen item key).toBaseIO
+      | throw (IO.userError "expected fresh unenrolled child")
+    check (err.contains "fresh unenrolled child") "lost fresh child diagnostic"
     discard <| Enrollment.retainRegistered tx c rule item key
     return (item, key)
   let (item, key) ← register 1
   let inspect := seen item key
   let fresh ← inspect
+  comparePoints fresh
   let a := (fresh.inputs ⟨0, by decide⟩).call
   let b := (fresh.inputs ⟨1, by decide⟩).call
   let result := fun expected bytes =>
@@ -161,15 +171,18 @@ def main (args : List String) : IO Unit := do
   withheld .unknown
   let .grant (.recorded .rejected) ← submit a | throw (IO.userError "missing early refusal")
   let early ← inspect
+  comparePoints early
   check (early.winner.isNone && decide (early.entry = .unknown) &&
     (early.views ⟨0, by decide⟩).receipt == some (.recorded .rejected)) "lost early refusal"
   withheld .unknown
   pool.store.reserve key
   let pending ← inspect
+  comparePoints pending
   check (pending.winner.isNone && decide (pending.entry = .pending none)) "invented winner"
   withheld (.pending none)
   let .grant (.recorded (.granted 0)) ← submit b | throw (IO.userError "missing second grant")
   let live ← inspect
+  comparePoints live
   let some (i, g) := live.winner | throw (IO.userError "missing winner")
   check (i.val == 1 && g.held && g.row.call == b && decide (live.entry = .pending (some 0)))
     "wrong assigned alternative"
@@ -178,6 +191,7 @@ def main (args : List String) : IO Unit := do
   let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded payload)
     | throw (IO.userError "missing terminal decision")
   let decided ← inspect
+  comparePoints decided
   check (decide (decided.entry = .terminal 0 .succeeded) && decided.winner.any (·.2.held))
     "terminal decision lost charge"
   successful true
@@ -194,6 +208,7 @@ def main (args : List String) : IO Unit := do
   settle
   successful false
   let historical ← inspect
+  comparePoints historical
   let some (j, old) := historical.winner | throw (IO.userError "lost historical winner")
   check (j == i && !old.held && old.row.call == b && decide (historical.entry = decided.entry))
     "settlement changed attribution"
@@ -217,6 +232,7 @@ def main (args : List String) : IO Unit := do
   let .committed ← pool.store.resolve next winner.request.claimant 0 .failed
     | throw (IO.userError "missing failed assignment")
   let failed ← seen other next
+  comparePoints failed
   check (decide (failed.entry = .terminal 0 .failed) &&
     failed.winner.any (fun pair => pair.2.row.call == winner)) "changed racing winner"
   let ⟨_, none⟩ ← result (winner.handle 0) payload other next
@@ -225,6 +241,28 @@ def main (args : List String) : IO Unit := do
   let .grant (.recorded .rejected) ← submit {winner with operation := 99}
     | throw (IO.userError "missing unrostered refusal")
   reject (seen other next)
+  -- Supersede a held grant on an enrolled alternative. The original call
+  -- for the replacement operation conflicts with its new predecessor stamp.
+  let (replanned, replacement) ← register 4
+  pool.store.reserve replacement
+  let offers ← seen replanned replacement
+  let prev := (offers.inputs ⟨0, by decide⟩).call
+  let newer := callAt (offers.inputs ⟨1, by decide⟩).call 1
+  let .grant (.recorded (.granted 0)) ← submit prev | throw (IO.userError "missing predecessor")
+  let .grant (.recorded (.granted 1)) ← submit newer | throw (IO.userError "missing replacement")
+  let replaced ← seen replanned replacement
+  comparePoints replaced
+  check (replaced.winner.any (fun pair => pair.2.row.call == newer && pair.2.held) &&
+    (replaced.views ⟨0, by decide⟩).charged == some true &&
+    (replaced.views ⟨1, by decide⟩).receipt == some .conflict &&
+    (replaced.views ⟨1, by decide⟩).charged.isNone) "changed replacement comparison"
+  check ((← pool.journal.retire (newer.handle 1)) == .unused && (← pool.store.release replacement 1))
+    "missing replacement settlement"
+  let settled ← seen replanned replacement
+  comparePoints settled
+  check (settled.winner.any (fun pair => !pair.2.held) &&
+    (settled.views ⟨0, by decide⟩).charged == some true) "release dropped a superseded charge"
+  retire prev
   -- Interpose a new winner between lookup and the final decision read.
   let (moving, child) ← register 3
   pool.store.reserve child
@@ -239,8 +277,10 @@ def main (args : List String) : IO Unit := do
     return result
   let cut ← NamedRealizationConsumer.Postgres.ManagedObservation.observe interpose c
     fleet.wireHistory fleet.scope rule moving child
+  check (← switched.get) "winner interposition did not run"
   check (cut.winner.any (fun pair => pair.1.val == 1 && pair.2.row.call == right))
     "decision did not use the final statement"
+  comparePoints cut
   let .grant (.recorded (.granted 1)) ← pool.store.grant child 99 {a.request with expected := some 0}
     | throw (IO.userError "missing superseding grant")
   reject (seen moving child)
@@ -251,6 +291,11 @@ def main (args : List String) : IO Unit := do
   let whereKey := s!"WHERE request_id = {key.request} AND generation = 0"
   let patch := fun change => discard (tx change false)
   patch s!"UPDATE {slots} SET charges = ARRAY[0,NULL]::bigint[] {whereKey} AND operation = 81"
+  reject inspect
+  patch s!"UPDATE {slots} SET charges = ARRAY[1,0]::bigint[] {whereKey} AND operation = 81"
+  reject inspect
+  let shifted := "'[0:1]={1,NULL}'::bigint[]"
+  patch s!"UPDATE {slots} SET charges = {shifted} {whereKey} AND operation = 81"
   reject inspect
   patch s!"UPDATE {slots} SET charges = ARRAY[1,NULL]::bigint[] {whereKey} AND operation = 81"
   discard inspect
@@ -263,18 +308,28 @@ def main (args : List String) : IO Unit := do
   reject inspect
   patch s!"UPDATE {grants} SET claimant = 19 {whereKey} AND operation = 81"
   discard inspect
+  let requests := "hydra_resource_reserved.recoverable_requests"
+  -- A winning pointer need not satisfy a foreign key. It must still
+  -- identify an assignment, not an absent row or an enrolled refusal.
+  for invalid in [99, 81] do
+    patch s!"UPDATE {requests} SET winning_operation = {invalid} {whereKey}"
+    reject inspect
+  patch s!"UPDATE {requests} SET winning_operation = 82 {whereKey}"
+  comparePoints (← inspect)
   -- Simulate a history that violates terminal immutability between
   -- the grouped decision and the independent receipt recovery.
-  let requests := "hydra_resource_reserved.recoverable_requests"
+  let regressions ← IO.mkRef 0
   let regress := fun sql => do
     let response ← read sql
     if sql.contains "WITH expected(idx, operation, evidence, charges, decision)" then
+      regressions.modify (· + 1)
       patch s!"UPDATE {requests} SET state = 'failed', success_reference = NULL {whereKey}"
     return response
   let .error (.userError "missing successful placement receipt") ←
       (readPlacementResult (Evidence := fun h => { found // found = h })
         (decode (b.handle 0) payload) regress c fleet.wireHistory fleet.scope rule item key).toBaseIO
     | throw (IO.userError "lost a confirmed success without rejecting the receipt read")
+  check ((← regressions.get) == 1) "expected exactly one decision/receipt interposition"
   patch s!"UPDATE {requests} SET state = 'succeeded',
     success_reference = decode('{Sql.encodeBlob payload}', 'hex') {whereKey}"
   successful false

@@ -33,8 +33,8 @@ def encodeRequest (token : ByteArray) (route : Route) (command : Command) : Byte
     | .verify => { base with operation := 1 }
     | .permission h => { base with operation := 2, dispatch := encodeHandle h }
     | .current h => { base with operation := 3, dispatch := encodeHandle h }
-    | .claim h => { base with operation := 4, dispatch := encodeHandle h }
-    | .claimAt h i => { base with operation := 8, dispatch := encodeHandle h, «instance» := i.text }
+    | .claim h .direct => { base with operation := 4, dispatch := encodeHandle h }
+    | .claim h (.bound i) => { base with operation := 8, dispatch := encodeHandle h, «instance» := i.text }
     | .retire h => { base with operation := 5, dispatch := encodeHandle h }
     | .resolve h decision =>
       let tag : UInt32 := match decision with
@@ -62,7 +62,7 @@ def decodeRequest (bytes : ByteArray) : Except String (Route × Command) := do
     match wire.operation with
     | 2 => pure (.permission h)
     | 3 => pure (.current h)
-    | 4 => pure (.claim h)
+    | 4 => pure (.claim h .direct)
     | 5 => pure (.retire h)
     | 6 => match wire.decision with
       | 1 => pure (.resolve h .succeeded)
@@ -70,37 +70,29 @@ def decodeRequest (bytes : ByteArray) : Except String (Route × Command) := do
       | 3 => pure (.resolve h .cancelled)
       | _ => throw "invalid named authority decision"
     | 7 => pure (.release h)
-    | 8 => pure (.claimAt h (← WorkerInstance.parse wire.instance))
+    | 8 => pure (.claim h (.bound (← WorkerInstance.parse wire.instance)))
     | _ => throw "invalid named authority operation"
   unless bytes == encodeRequest wire.invocation route command do
     throw "noncanonical named authority request"
   return (route, command)
 
--- One-based Result numbers from authority.proto. Zero supplies no observation.
-private def results : Array Reply := #[
-  .verified,
-  .permission .unknown, .permission .unrecorded, .permission .claimed,
-  .permission .retiredUnused, .permission .retiredClaimed,
-  .current true, .current false,
-  .claim .acquired, .claim .alreadyClaimed, .claim .refused,
-  .retire .unused, .retire .claimed, .retire .unavailable,
-  .resolve .committed, .resolve .alreadyCommitted, .resolve .conflict,
-  .resolve .unknown, .resolve .stale, .release true, .release false]
+-- First Result tag and its consecutive observations in authority.proto.
+private def results : (command : Command) → Nat × Array (Response command)
+  | .verify => (1, #[()])
+  | .permission _ => (2, #[.unknown, .unrecorded, .claimed, .retiredUnused, .retiredClaimed])
+  | .current _ => (7, #[true, false])
+  | .claim .. => (9, #[.acquired, .alreadyClaimed, .refused])
+  | .retire _ => (12, #[.unused, .claimed, .unavailable])
+  | .resolve .. => (15, #[.committed, .alreadyCommitted, .conflict, .unknown, .stale])
+  | .release _ => (20, #[true, false])
 
-def encodeReply (request : ByteArray) (reply : Reply) : ByteArray :=
-  AuthorityReply.encode ⟨request, (results.findIdx (· == reply) + 1).toUInt32⟩
-
-private def candidate (bytes : ByteArray) : Except String Reply := do
-  unless bytes.size ≤ maxReply do throw "oversized named authority reply"
-  let wire ← AuthorityReply.decode bytes
-  let some reply := results[wire.result.toNat - 1]? | throw "unknown named authority reply"
-  return reply
+def encodeReply (request : ByteArray) (command : Command) (reply : Response command) : ByteArray :=
+  let (base, values) := results command
+  AuthorityReply.encode ⟨request, (base + values.findIdx (· = reply)).toUInt32⟩
 
 private def validCommand (claimant : UInt64) : Command → Bool
   | .verify => true
-  | .permission h | .current h | .claim h | .retire h | .resolve h _ | .release h =>
-    h.dispatch.claimant == claimant && Hydra.Agent.Grpc.validHandle h
-  | .claimAt h _ =>
+  | .permission h | .current h | .claim h _ | .retire h | .resolve h _ | .release h =>
     h.dispatch.claimant == claimant && Hydra.Agent.Grpc.validHandle h
 
 /-- Pure domain check guaranteeing `decodeRequest (encodeRequest token route command) = .ok (route, command)`
@@ -111,17 +103,23 @@ def validRequest (route : Route) (command : Command) : Bool :=
 
 /-- Check a reply against a caller-supplied command and exact encoded request bytes
 without re-decoding the request. -/
-def decodeReplyFor (command : Command) (request bytes : ByteArray) : Except String Reply :=
-  match candidate bytes with
-  | .ok reply =>
-    if command.accepts reply = true ∧ bytes = encodeReply request reply then .ok reply
-    else .error "named authority receipt did not match invocation or operation"
-  | .error _ => .error "invalid named authority exchange"
+def decodeReplyFor (command : Command) (request bytes : ByteArray) : Except String (Response command) := do
+  let invalid := "invalid named authority exchange"
+  let mismatch := "named authority receipt did not match invocation or operation"
+  unless bytes.size ≤ maxReply do throw invalid
+  let .ok wire := AuthorityReply.decode bytes | throw invalid
+  let tag := wire.result.toNat
+  unless tag ≤ 21 do throw invalid
+  let (base, values) := results command
+  unless base ≤ tag do throw mismatch
+  let some reply := values[tag - base]? | throw mismatch
+  unless bytes = encodeReply request command reply do throw mismatch
+  return reply
 
 /-- A delayed claim receipt must never satisfy a new physical invocation. -/
-def decodeReply (request bytes : ByteArray) : Except String Reply :=
+def decodeReply (request bytes : ByteArray) : Except String (Σ c, Response c) :=
   match decodeRequest request with
-  | .ok (_, command) => decodeReplyFor command request bytes
+  | .ok (_, command) => (decodeReplyFor command request bytes).map (⟨command, ·⟩)
   | .error _ => .error "invalid named authority exchange"
 
 private def handlerSpec (call : Call) :
@@ -131,9 +129,7 @@ private def handlerSpec (call : Call) :
   action | (bytes, route, command) => do
     let .ok reply ← (call route command).toBaseIO
       | return .error (.unavailable "named authority outcome unconfirmed")
-    unless command.accepts reply do
-      return .error (.unavailable "unexpected named authority result")
-    return .ok (encodeReply bytes reply)
+    return .ok (encodeReply bytes command reply)
   encode := id
 
 /-- Interpret only validated calls. An authority error may follow a commit. -/

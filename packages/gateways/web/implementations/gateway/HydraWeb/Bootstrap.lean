@@ -768,41 +768,22 @@ private def withService (gateway : Gateway) (serve : Hydra.Jobset.Service → IO
 
 public def usageText : String := usage
 
-public inductive GatewayCommand where
-  | auditShardInventory (file project jobset trigger : String)
-  | reconcile (file : String)
-  | provisionNotifications (database : System.FilePath)
-  | provisionPostgresNotifications (serviceFile service : String)
-  | provisionPostgresNotificationSource (file : String)
-  | listen (args : List String)
-
-public def parseArgs : List String → Except String GatewayCommand
-  | ["--audit-shard-inventory", file, project, jobset, trigger] =>
-    .ok (.auditShardInventory file project jobset trigger)
-  | ["--reconcile", file] => .ok (.reconcile file)
-  | ["--provision-notifications", database] => .ok (.provisionNotifications database)
-  | ["--provision-postgres-notifications", serviceFile, service] =>
-    .ok (.provisionPostgresNotifications serviceFile service)
-  | ["--provision-postgres-notification-source", file] =>
-    .ok (.provisionPostgresNotificationSource file)
-  | args => .ok (.listen args)
-
-public def execute : GatewayCommand → IO Unit
-  | .auditShardInventory file project jobset trigger => do
+public def parseArgs : List String → Except String (IO Unit)
+  | ["--audit-shard-inventory", file, project, jobset, trigger] => .ok do
     let .direct config (some remote) ← readConfig (← Hydra.Cli.parseJsonFile file)
       | throw (IO.userError "expected a direct remote gateway configuration")
     let some result ← remote.auditShardInventory config (project, jobset) trigger
       | throw (IO.userError "static shard report coverage unavailable")
     IO.println result.compress
-  | .reconcile file => Command.run usage readConfig reconcile file
-  | .provisionNotifications database => Hydra.Web.Runtime.Notifications.provisionSQLite database
-  | .provisionPostgresNotifications serviceFile service =>
-    Hydra.Web.Runtime.Notifications.provisionPostgres serviceFile service
-  | .provisionPostgresNotificationSource file =>
-    Hydra.Web.Runtime.Notifications.provisionPostgresSource file
-  | .listen args =>
-    Command.listen usage readConfig withService args (routes := fun
+  | ["--reconcile", file] => .ok (Command.run usage readConfig reconcile file)
+  | ["--provision-notifications", database] => .ok (Hydra.Web.Runtime.Notifications.provisionSQLite database)
+  | ["--provision-postgres-notifications", serviceFile, service] =>
+    .ok (Hydra.Web.Runtime.Notifications.provisionPostgres serviceFile service)
+  | ["--provision-postgres-notification-source", file] =>
+    .ok (Hydra.Web.Runtime.Notifications.provisionPostgresSource file)
+  | args =>
+    .ok (Command.listen usage readConfig withService args (routes := fun
       | .portfolio _ routes => some routes
-      | _ => none)
+      | _ => none))
 
 end Hydra.Web.Bootstrap

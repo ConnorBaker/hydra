@@ -23,26 +23,6 @@ public structure Route where
   claimant : UInt64
   deriving DecidableEq, Repr
 
-/-- Keep the original dispatch through retirement and capacity release. -/
-public inductive Command where
-  /-- Check the configured history, reservation scope and claimant. -/
-  | verify
-  /-- Read the direct launch permission for the original dispatch. -/
-  | permission (handle : DispatchHandle)
-  /-- Ask whether this dispatch is current and still holds capacity. -/
-  | current (handle : DispatchHandle)
-  /-- Attempt to consume this dispatch's single launch permission. -/
-  | claim (handle : DispatchHandle)
-  /-- Attempt to consume permission as the admitted worker instance. -/
-  | claimAt (handle : DispatchHandle) (worker : WorkerInstance)
-  /-- Fence fresh claims and classify any earlier claim. -/
-  | retire (handle : DispatchHandle)
-  /-- Propose a terminal decision for this exact claimed dispatch. -/
-  | resolve (handle : DispatchHandle) (decision : Outcome)
-  /-- Settle the exact hold after quiescence or an unused retirement. -/
-  | release (handle : DispatchHandle)
-  deriving DecidableEq
-
 /-- The worker selects a claim form when it opens the journal. Neither
 refusal nor a missing reply triggers a retry under another identity. -/
 public inductive ClaimSource where
@@ -52,48 +32,46 @@ public inductive ClaimSource where
   | bound (worker : WorkerInstance)
   deriving DecidableEq, Repr
 
-/-- Preserve the original dispatch when supplying the worker's identity. -/
-@[expose] public def ClaimSource.command (source : ClaimSource) (h : DispatchHandle) : Command :=
-  match source with
-  | .direct => .claim h
-  | .bound i => .claimAt h i
-
-/-- Only a fresh claim can return launch permission. An ambiguous outcome
-is an IO error, including for settlement. -/
-public inductive Reply where
-  /-- The route matched the authority observed for this call. -/
-  | verified
-  /-- The direct journal's observation for the supplied dispatch. -/
-  | permission (result : Recovery.Permission)
-  /-- Whether this exact dispatch was current and held at observation. -/
-  | current (result : Bool)
-  /-- Only a fresh acquisition authorizes the caller to launch. -/
-  | claim (result : Recovery.Claim)
-  /-- Whether retirement ruled out a claim, found a claim or was unavailable. -/
-  | retire (result : Recovery.Retirement)
-  /-- The guarded decision receipt, including a stale or conflicting proposal. -/
-  | resolve (result : Authorized.ResolveResult)
-  /-- True when this call released the hold. False means it was already absent. -/
-  | release (result : Bool)
+/-- Keep the original dispatch through retirement and capacity release. -/
+public inductive Command where
+  /-- Check the configured history, reservation scope and claimant. -/
+  | verify
+  /-- Read the direct launch permission for the original dispatch. -/
+  | permission (handle : DispatchHandle)
+  /-- Ask whether this dispatch is current and still holds capacity. -/
+  | current (handle : DispatchHandle)
+  /-- Attempt to consume this dispatch's single launch permission. -/
+  | claim (handle : DispatchHandle) (source : ClaimSource)
+  /-- Fence fresh claims and classify any earlier claim. -/
+  | retire (handle : DispatchHandle)
+  /-- Propose a terminal decision for this exact claimed dispatch. -/
+  | resolve (handle : DispatchHandle) (decision : Outcome)
+  /-- Settle the exact hold after quiescence or an unused retirement. -/
+  | release (handle : DispatchHandle)
   deriving DecidableEq
+
+/-- A normal return has the observation selected by this command. Only a
+fresh claim permits launch. Release reports whether this call removed the
+hold. Ambiguity, including in settlement, remains an IO error. -/
+@[expose, reducible] public def Response : Command → Type
+  | .verify => Unit
+  | .permission _ => Recovery.Permission
+  | .current _ | .release _ => Bool
+  | .claim .. => Recovery.Claim
+  | .retire _ => Recovery.Retirement
+  | .resolve .. => Authorized.ResolveResult
+
+public instance (command : Command) : DecidableEq (Response command) := by
+  cases command <;> infer_instance
 
 /-- A transport must correlate the exact command on this route and may
 never deliver a previous claim's success to a new invocation. -/
-public abbrev Call := Route → Command → IO Reply
-
-/-- Check which observations can answer this operation. -/
-@[expose] public def Command.accepts : Command → Reply → Bool
-  | .verify, .verified | .permission _, .permission _ | .current _, .current _
-  | .claim _, .claim _ | .claimAt .., .claim _ | .retire _, .retire _ | .resolve .., .resolve _
-  | .release _, .release _ => true
-  | _, _ => false
-
-private def mismatch : IO.Error := IO.userError "unexpected named authority reply"
+public abbrev Call := Route → (command : Command) → IO (Response command)
 
 private def Route.verify (route : Route) (call : Call) : IO Unit := do
   unless ReservationScope.valid route.history && ReservationScope.valid route.scope do
     throw (IO.userError "invalid named authority route")
-  let .verified ← call route .verify | throw mismatch
+  call route .verify
 
 /-- Recheck the pinned route before interpreting worker control messages. -/
 public def Route.observe (route : Route) (call : Call) : IO (String × Option String) := do
@@ -105,19 +83,13 @@ confers no authority, even when the claim committed. -/
 public def Route.journal (route : Route) (call : Call) (source : ClaimSource := .direct) :
     Recovery.Journal UInt64 UInt64 String where
   lineage := some ⟨"hydra_resource_reserved", route.history, route.verify call⟩
-  read h := do
-    let .permission p ← call route (.permission h) | throw mismatch
-    return p
-  claim h := do
-    let .claim c ← call route (source.command h) | throw mismatch
-    return c
-  retire h := do
-    let .retire r ← call route (.retire h) | throw mismatch
-    return r
+  read h := call route (.permission h)
+  claim h := call route (.claim h source)
+  retire h := call route (.retire h)
 
 private def Command.handle? : Command → Option DispatchHandle
   | .verify => none
-  | .permission h | .current h | .claim h | .claimAt h _
+  | .permission h | .current h | .claim h _
   | .retire h | .resolve h _ | .release h => some h
 
 -- A committed launch record permanently identifies this assignment. Check
@@ -147,18 +119,18 @@ public def serve (route : Route) (observe : IO (String × Option String))
     if let some h := command.handle? then
       unless h.dispatch.claimant == route.claimant do
         throw (IO.userError "unexpected named authority claimant")
-    match command with
-    | .verify => return .verified
-    | .permission h => return .permission (← journal.read h)
-    | .current h => return .current (decide ((← ledger.dispatch h.key) = some h.dispatch))
-    | .claim h => return .claim (← journal.claim h)
-    | .claimAt h i => return .claim (← direct.claimAt i h)
-    | .retire h => return .retire (← journal.retire h)
+    match (dependent := true) command with
+    | .verify => pure ()
+    | .permission h => journal.read h
+    | .current h => return decide ((← ledger.dispatch h.key) = some h.dispatch)
+    | .claim h .direct => journal.claim h
+    | .claim h (.bound i) => direct.claimAt i h
+    | .retire h => journal.retire h
     | .resolve h decision =>
       checkAttempt journal h false
-      return .resolve (← ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision)
+      ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision
     | .release h =>
       checkAttempt journal h true
-      return .release (← ledger.release h.key h.dispatch.assignment)
+      ledger.release h.key h.dispatch.assignment
 
 end Hydra.Agent.NamedAuthority

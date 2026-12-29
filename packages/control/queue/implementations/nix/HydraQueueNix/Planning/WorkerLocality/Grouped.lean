@@ -27,7 +27,7 @@ open Hydra.Scheduler.Locality.Grouped (Reading Change improves)
 /-- The checked route table already has distinct claimants and endpoints.
 The operator must also assign distinct pins to distinct physical receivers. -/
 public def validate (policy : Policy) : Except String Unit := do
-  unless (policy.routes.toList.map Prod.snd).Nodup do
+  unless policy.routes.allDistinctBy Prod.snd do
     throw "grouped worker locality requires distinct receiving store scopes"
 
 variable {offers : Capture} {policy : Policy}
@@ -78,9 +78,13 @@ public def costs (clock : IO Nat) (observe : ObserveGroup) (deadline last : Nat)
   let some new := proposed.selected.mapM targets.get | return none
   let mut changes := []
   let mut cut := last
-  for store in ((old ++ new).toList.map (·.route.claimant)).distinct do
-    let a := old.filter (·.route.claimant == store)
-    let b := new.filter (·.route.claimant == store)
+  let stores := ((old ++ new).toList.map (·.route.claimant)).distinct
+  let byStore := fun (rows : Batch offers policy) => rows.groupByKey (·.route.claimant)
+  let prior := byStore old
+  let proposed := byStore new
+  for store in stores do
+    let a := prior[store]?.getD #[]
+    let b := proposed[store]?.getD #[]
     let both := a ++ b
     let some first := both[0]? | return none
     unless both.all (·.selection.expected.profile == first.selection.expected.profile) do return none

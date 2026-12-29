@@ -196,7 +196,7 @@ private def readCapture (nix : System.FilePath) (client : Nix.Client) (scope : S
   readPaths nix client scope paths
 
 private def verifyTrust (nix : System.FilePath) (client : Nix.Client) (advertised : Table) : IO Unit := do
-  let paths := String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n"
+  let paths := String.intercalate "\n" advertised.keys ++ "\n"
   discard <| invoke nix client #["store", "verify", "--no-contents", "--stdin"] (some paths)
 
 /-- Check the supplying store's advertised closure and trust against
@@ -224,11 +224,16 @@ public def advertiseAt (nix : System.FilePath) (client : Nix.Client) (scope : Sc
     throw (IO.userError "Nix closure metadata changed during advertisement")
   return (root, table)
 
+-- Keep the default verify arguments constant; only custom policies need an append.
+private def verifyArgs (options : Array String) : Array String :=
+  if options.isEmpty then #["store", "verify", "--stdin"]
+  else #["store", "verify"] ++ options ++ #["--stdin"]
+
 private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
-    (roots : Array Artifact) (before : Table) : IO Receipt := do
+    (roots : Array Artifact) (before : Table) (verifyOptions : Array String := #[]) : IO Receipt := do
   if checked : checkClosure before roots = true then
-    let verifyPaths := String.intercalate "\n" (before.toList.map Prod.fst) ++ "\n"
-    let _ ← invoke nix client #["store", "verify", "--stdin"] (some verifyPaths)
+    let verifyPaths := String.intercalate "\n" before.keys ++ "\n"
+    let _ ← invoke nix client (verifyArgs verifyOptions) (some verifyPaths)
     let after ← readPaths nix client scope (roots.map Artifact.path)
     unless sameObservation before after do
       throw (IO.userError "Nix closure metadata changed during publication observation")
@@ -237,42 +242,26 @@ private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope 
     throw (IO.userError "Nix publication observation has missing references or changed root identities")
 
 /-- Collect a finite publication certificate at a configured Nix store.
-Check that the expected roots match its registration metadata, ask Nix to
-verify the NAR bytes and configured trust of each returned path, then compare
-the closure metadata again. A caller can additionally require the metadata
+Check the expected roots against its registration metadata. Ask Nix to verify
+every returned path with the supplied trust options, then compare the closure
+metadata again. A caller can additionally require the metadata
 of an exact previously observed closure. In that case retain its original
 reference presentation in the receipt. The checks report these command
 observations. The store can change and restore the same metadata between
 reads. Correspondence to an atomic or retained destination observation
 requires a guarantee from the deployment. -/
-public def capture (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
-    (roots : Array Artifact) (expectedClosure : Option Table := none) : IO Receipt := do
-  let before ← readCapture nix client scope (roots.map Artifact.path)
-  unless expectedClosure.all (sameObservation before) do
-    throw (IO.userError "Nix publication metadata differs from the expected exact closure")
-  verifyCaptured nix client scope roots (expectedClosure.getD before)
-
-private def verifyCapturedWith (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
-    (roots : Array Artifact) (before : Table) (verifyOptions : Array String) : IO Receipt := do
-  if checked : checkClosure before roots = true then
-    let verifyPaths := String.intercalate "\n" (before.toList.map Prod.fst) ++ "\n"
-    let _ ← invoke nix client (#["store", "verify"] ++ verifyOptions ++ #["--stdin"]) (some verifyPaths)
-    let after ← readPaths nix client scope (roots.map Artifact.path)
-    unless sameObservation before after do
-      throw (IO.userError "Nix closure metadata changed during publication observation")
-    return ⟨scope, client.store, before, roots, checked⟩
-  else
-    throw (IO.userError "Nix publication observation has missing references or changed root identities")
-
-/-- Like `capture`, passing explicit verification options (such as pinned
-`--option require-sigs true --option trusted-public-keys ...`) to `nix store verify`. -/
 public def captureWithVerifyOptions (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (roots : Array Artifact) (expectedClosure : Option Table := none)
     (verifyOptions : Array String := #[]) : IO Receipt := do
   let before ← readCapture nix client scope (roots.map Artifact.path)
   unless expectedClosure.all (sameObservation before) do
     throw (IO.userError "Nix publication metadata differs from the expected exact closure")
-  verifyCapturedWith nix client scope roots (expectedClosure.getD before) verifyOptions
+  verifyCaptured nix client scope roots (expectedClosure.getD before) verifyOptions
+
+/-- Use the configured store's default verification policy. -/
+public def capture (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
+    (roots : Array Artifact) (expectedClosure : Option Table := none) : IO Receipt :=
+  captureWithVerifyOptions nix client scope roots expectedClosure #[]
 
 /-- Observe the exact artifact registered at an already accepted address.
 The configured store supplies its NAR identity. The caller establishes the
@@ -291,10 +280,8 @@ coherence across the command, the metadata reads and verification. -/
 public def capturePaths (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (paths : Array String) : IO Receipt := do
   let before ← readCapture nix client scope paths
-  let roots ← paths.mapM fun path => do
-    let some root := resolve before path
-      | throw (IO.userError "missing selected Nix output registration")
-    return root
+  let some roots := paths.mapM (resolve before)
+    | throw (IO.userError "missing selected Nix output registration")
   verifyCaptured nix client scope roots before
 
 end Hydra.Store.PublicationEvidence

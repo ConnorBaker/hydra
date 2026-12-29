@@ -167,7 +167,7 @@ public theorem MessageIso.decode_encode {s : ProtoSchema} {α : Type}
     (hsize : (iso.encode m).size < UInt64.size) :
     iso.decode (iso.encode m) = .ok m := by
   unfold MessageIso.encode at hsize ⊢
-  unfold MessageIso.decode
+  unfold MessageIso.decode MessageIso.interpret MessageIso.project
   rw [decodeFields_encodeSchema s (iso.toValues m) hv.1 (fits64_all s (iso.toValues m) hsize)]
   simp only [bind, Except.bind, pure, Except.pure,
     validateSchemaFields_rawFields s (iso.toValues m) hv.2,

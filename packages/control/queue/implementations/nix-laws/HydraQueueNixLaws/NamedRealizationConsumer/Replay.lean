@@ -96,7 +96,7 @@ public theorem terminal {first last : State}
     (steps : ReflTransGen GrantRecovery.State.Step
       (first.resolve h.key h.dispatch.claimant h.dispatch.assignment .succeeded).2 last) :
     last.authority h.key = .terminal h.dispatch.assignment .succeeded :=
-  (retained committed steps).1
+  (GrantRecovery.State.terminal_and_latest (GrantRecovery.State.positive_terminal (.inl committed.guarded)) steps).1
 
 end Service
 

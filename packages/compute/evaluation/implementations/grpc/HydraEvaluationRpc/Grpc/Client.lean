@@ -111,8 +111,7 @@ private def encodeRequest (attempt : Attempt) (start limit : Nat) : ByteArray :=
   PageRequest.encode ⟨toString attempt.invocation, toString attempt.number, toString start, limit.toUInt32⟩
 
 def decodeRequest (bytes : ByteArray) : Except String (Attempt × Nat × Nat) := do
-  discard <| singularFields bytes (denseKinds PageRequest.schema)
-  let wire ← PageRequest.decode bytes
+  let wire ← singularFields bytes (denseKinds PageRequest.schema) >>= PageRequest.iso.interpret
   let invocation ← uint64 "invocation" wire.invocation
   let attempt ← uint64 "attempt" wire.attempt
   let start ← natural "start" wire.start
@@ -132,8 +131,7 @@ private def decodeReports (bytes : ByteArray) (limit : Nat) : Except String (Arr
   let reports := Proto.Wire.fieldBytesMany fields 1
   unless reports.size ≤ limit do throw "page exceeds the requested report limit"
   reports.mapM fun entry => do
-    discard <| singularFields entry (denseKinds hydra_evaluator_v1.ReportAt.schema)
-    let wire ← hydra_evaluator_v1.ReportAt.decode entry
+    let wire ← singularFields entry (denseKinds ReportAt.schema) >>= ReportAt.iso.interpret
     return ⟨← natural "report ordinal" wire.ordinal, wire.payload⟩
 
 private def encodeTerminal (t : Journal.Terminal ByteArray) : ByteArray :=
@@ -141,8 +139,7 @@ private def encodeTerminal (t : Journal.Terminal ByteArray) : ByteArray :=
 
 private def decodeTerminal (present : Bool) (bytes : ByteArray) : Except String (Option (Journal.Terminal ByteArray)) := do
   unless present do return none
-  discard <| singularFields bytes (denseKinds hydra_evaluator_v1.Terminal.schema)
-  let wire ← hydra_evaluator_v1.Terminal.decode bytes
+  let wire ← singularFields bytes (denseKinds Terminal.schema) >>= Terminal.iso.interpret
   return some ⟨← natural "terminal report count" wire.report_count, wire.outcome⟩
 
 def encodeReply (attempt : Attempt) (start : Nat) (result : BytesResult) : ByteArray :=
@@ -175,7 +172,7 @@ def sourcePageBytes (attempt : Attempt) (start sourceBytes : Nat) : Nat :=
 
 private def decodeReply (attempt : Attempt) (start limit : Nat) (bytes : ByteArray) : Except String BytesResult := do
   let fields ← singularFields bytes (denseKinds PageReply.schema)
-  let reply ← PageReply.decode bytes
+  let reply ← PageReply.iso.interpret fields
   unless reply.invocation == toString attempt.invocation && reply.attempt == toString attempt.number &&
       reply.start == toString start do
     throw "reply identity or start differs from request"
@@ -392,7 +389,7 @@ def BlobQuery.payload : (q : BlobQuery) → q.Chunk → BlobPayload
 
 private def parseChunk (query : BlobQuery) (bytes : ByteArray) : Except String query.Chunk := do
   let fields ← singularFields bytes (denseKinds BlobChunkReply.schema)
-  let wire ← BlobChunkReply.decode bytes
+  let wire ← BlobChunkReply.iso.interpret fields
   unless wire.kind == query.wireKind do throw "blob chunk kind differs from request"
   let actual : Attempt := ⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩
   let ordinal ← natural "blob ordinal" wire.ordinal

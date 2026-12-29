@@ -113,6 +113,7 @@ private theorem advertised {root : Artifact} {table : Table} {path : String}
   all_goals try grind
   · rename_i hEq
     cases hEq
+    simp only [Observed, Std.TreeMap.map_fst_toList_eq_keys]
     iterate 5 apply Exists.intro
     refine ⟨?_, sameObservation_self _, ?_, ?_, ?_⟩ <;> assumption
 
@@ -121,12 +122,13 @@ private theorem captured {root : Artifact} {table : Table} {result : Publication
     result.scope = target.scope ∧
       Observed nix target root.path result.table #["store", "verify", "--stdin"] s t := by
   apply Triple.of_ok ok
-  unfold capture verifyCaptured
+  unfold capture captureWithVerifyOptions verifyCaptured
   vcgen
   all_goals subst_vars
   all_goals try grind
   · simp only [Option.all, Option.getD,
       show Array.map Artifact.path { toList := [root] } = #[root.path] by simp] at *
+    simp only [Observed, Std.TreeMap.map_fst_toList_eq_keys]
     iterate 5 apply Exists.intro
     refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> assumption
 

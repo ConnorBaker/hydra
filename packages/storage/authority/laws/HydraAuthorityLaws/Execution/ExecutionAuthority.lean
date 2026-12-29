@@ -186,34 +186,34 @@ public theorem start_guarded {s t : State Context} (step : Step p s t) (a : Atte
       cases event <;> first | exact guard | cases h : s.phase a <;> simp_all [Phase.advance]
     · simp [State.advance, same, before] at after
 
-private def epoch (entry : Authorized.Entry) : ℕ := entry.assignment.elim 0 Nat.succ
-
-private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key) :
-    epoch (s.authority key) ≤ epoch (t.authority key) := by
-  apply Authorized.State.assignmentCount_le_of_steps (before := s.authority) (after := t.authority) _ key
-  cases step with
-  | reserve k => exact .single (.reserve _ k) | grant a e _ _ => exact .single (.assign _ a.1 e)
-  | resolve a o => exact .single (.resolve _ a.1 a.2 o) | worker | change => exact .refl
+open Authorized.State (assignmentCount)
 
 private theorem steps_epoch {s t : State Context} (path : Relation.ReflTransGen (Step p) s t) (key : Key) :
-    epoch (s.authority key) ≤ epoch (t.authority key) := by
-  induction path with | refl => exact le_rfl | tail _ step ih => exact ih.trans (step_epoch p step _)
+    assignmentCount s.authority key ≤ assignmentCount t.authority key := by
+  apply Authorized.State.assignmentCount_le_of_steps _ key
+  refine Relation.ReflTransGen.lift' (r := Step p) (p := Authorized.State.Step)
+    State.authority ?_ s t path
+  intro _ _ step
+  cases step with
+  | reserve k => exact .single (.reserve _ k)
+  | grant a e _ _ => exact .single (.assign _ a.1 e)
+  | resolve a o => exact .single (.resolve _ a.1 a.2 o)
+  | worker | change => exact .refl
 
 private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attempt)
-    (issued : a.2 < epoch (s.authority a.1)) (gone : a ∉ s.reservation.held) :
+    (issued : a.2 < assignmentCount s.authority a.1) (gone : a ∉ s.reservation.held) :
     a ∉ t.reservation.held := by
   cases step with
   | reserve | resolve | change => exact gone
   | worker => simp only [State.advance]; split <;> simp [gone]
   | grant b _ assign _ =>
     have ne : a ≠ b := by
-      rintro rfl; cases h : s.authority a.1 with
-      | unknown | terminal => simp [Authorized.State.assign, h] at assign
-      | pending _ => simp [Authorized.State.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.Entry.assignment]
+      rintro rfl
+      exact (Nat.ne_of_lt issued) (Authorized.State.fresh_stamp assign).1.symm
     simpa [State.install, ne] using gone
 
 private theorem settled_after {s t : State Context} (path : Relation.ReflTransGen (Step p) s t)
-    (a : Attempt) (issued : a.2 < epoch (s.authority a.1)) (gone : a ∉ s.reservation.held) :
+    (a : Attempt) (issued : a.2 < assignmentCount s.authority a.1) (gone : a ∉ s.reservation.held) :
     a ∉ t.reservation.held := by
   induction path with
   | refl => exact gone
@@ -225,7 +225,7 @@ public theorem no_regrant {s t u : State Context} (a : Attempt)
     (issued : (s.authority a.1).assignment = some a.2)
     (before : Relation.ReflTransGen (Step p) s t) (gone : a ∉ t.reservation.held)
     (after : Relation.ReflTransGen (Step p) t u) : a ∉ u.reservation.held :=
-  settled_after p after a (lt_of_lt_of_le (by simp [epoch, issued]) (steps_epoch p before _)) gone
+  settled_after p after a (lt_of_lt_of_le (by simp [assignmentCount, issued]) (steps_epoch p before _)) gone
 
 end Hydra.ExecutionAuthority
 
@@ -279,12 +279,9 @@ variable {O C D : Type*}
 /-- The original dispatch of the winning assignment. A pending, failed
 or cancelled generation supplies no successful dispatch. -/
 public def successfulDispatch (s : State O C D) (key : Key) : Option (Dispatch O C D) :=
-  match s.authority key, s.currentRecord key with
-  | .terminal assignment .succeeded, some (operation, record) =>
-    if record.receipt = .granted assignment then
-      some ⟨operation, record.request.claimant, assignment, record.request.descriptor⟩
-    else none
-  | _, _ => none
+  match s.authority key with
+  | .terminal a .succeeded => dispatchAt a (s.currentRecord key)
+  | _ => none
 
 /-- Read optional evidence at that exact dispatch in a fixed history.
 A decision alone contributes no evidence. -/
@@ -305,22 +302,7 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
         State.successfulDispatch t key = some ⟨op, request.claimant, a, request.descriptor⟩ := by
   obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.Entry.assignment])
   refine ⟨op, request, receipt, fun t steps => ?_⟩
-  obtain ⟨kept, same⟩ := terminal_and_latest won steps
-  simp [successfulDispatch, kept,
-    State.currentRecord, same, latest, records_survive_steps steps receipt]
-
-/-- Across any finite grant-authority history, an assigned key either keeps its
-current assignment and latest operation or advances to a strictly larger assignment. -/
-public theorem assignment_change (steps : Relation.ReflTransGen Step s t)
-    (assigned : (s.authority key).assignment = some a) :
-    ∃ b, (t.authority key).assignment = some b ∧
-      (a < b ∨ (a = b ∧ t.latest key = s.latest key)) := by
-  have bound := Authorized.State.assignmentCount_le_of_steps (authority_steps steps) key
-  cases current : (t.authority key).assignment with
-  | none => simp [Authorized.State.assignmentCount, assigned, current] at bound
-  | some b =>
-    simp [Authorized.State.assignmentCount, assigned, current] at bound
-    refine ⟨b, rfl, (Nat.lt_or_eq_of_le bound).imp_right fun eq => ⟨eq, same_latest steps ?_⟩⟩
-    simp [Authorized.State.assignmentCount, assigned, current, eq]
+  obtain ⟨kept, fixed, stored⟩ := terminal_grant steps won latest receipt
+  simp [successfulDispatch, kept, State.currentRecord, fixed, stored]
 
 end Hydra.Completion.GrantRecovery.State

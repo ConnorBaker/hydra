@@ -288,27 +288,17 @@ private theorem lookupField_cons_match (num : Nat) (k : Strict.FieldKind) (v : k
   | bytes => exact fieldBytes?_cons_match _ rest num rfl rfl
   | nonEmptyMessage => exact fieldBytes?_cons_match _ rest num rfl rfl
 
-private theorem mem_rawFields_spec {s : ProtoSchema} {vs : HValues s} {fld : Field}
-    (hmem : fld ∈ rawFields s vs) : ∃ g ∈ s, fld.number = g.num := by
+/-- Omission only removes entries. In particular it cannot create a new
+number, increase the field count, or destroy distinctness. -/
+private theorem rawFields_nums (s : ProtoSchema) (vs : HValues s) :
+    List.Sublist ((rawFields s vs).map Field.number) (s.map FieldSpec.num) := by
   induction s with
-  | nil => cases hmem
+  | nil => exact .slnil
   | cons f fs ih =>
     rcases vs with ⟨v, vs⟩
-    change fld ∈ (if shouldEmit f v then
-        ⟨f.num, f.kind.wireType, f.kind.fieldPayload v⟩ :: rawFields fs vs
-      else rawFields fs vs) at hmem
-    split at hmem
-    · rcases List.mem_cons.mp hmem with rfl | htail
-      · exact ⟨f, List.mem_cons_self .., rfl⟩
-      · obtain ⟨g, hg, heq⟩ := ih htail
-        exact ⟨g, List.mem_cons_of_mem f hg, heq⟩
-    · obtain ⟨g, hg, heq⟩ := ih hmem
-      exact ⟨g, List.mem_cons_of_mem f hg, heq⟩
-
-private theorem mem_rawFields_num {s : ProtoSchema} {vs : HValues s} {fld : Field}
-    (hmem : fld ∈ rawFields s vs) : fld.number ∈ s.map FieldSpec.num :=
-  let ⟨g, hg, heq⟩ := mem_rawFields_spec hmem
-  List.mem_map.mpr ⟨g, hg, heq.symm⟩
+    rw [rawFields, List.map_cons]; split
+    · exact (ih vs).cons_cons f.num
+    · exact (ih vs).cons f.num
 
 private theorem lookupField_not_mem (fields : List Field) (num : Nat) (k : Strict.FieldKind)
     (hnot : ∀ fld ∈ fields, fld.number ≠ num) :
@@ -355,7 +345,7 @@ public theorem projectSchema_rawFields (s : ProtoSchema) (vs : HValues s)
         exact hemit.2
       have hnone : f.kind.lookupField (rawFields fs vs).toArray f.num = none :=
         lookupField_not_mem (rawFields fs vs) f.num f.kind fun fld hmem heq =>
-          hhead fld.number (mem_rawFields_num hmem) heq.symm
+          hhead fld.number ((rawFields_nums fs vs).subset (List.mem_map.mpr ⟨_, hmem, rfl⟩)) heq.symm
       simp only [Bool.false_eq_true, ↓reduceIte, hnone, Option.getD_none,
         isDefault_eq_default f.kind v hdef, ih vs htail]
     | true =>

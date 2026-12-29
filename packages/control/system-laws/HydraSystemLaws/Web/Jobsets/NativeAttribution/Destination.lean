@@ -464,12 +464,13 @@ public def RetryProjection (cut : Ledger) (reader : Reader) (key : Key) (a : Wor
 private theorem session_read {h : Control.DispatchHandle} {cut : Ledger} {bytes : ByteArray}
     (session : completed cut h.key = some (.completed h (.succeeded bytes))) :
     cut.read h.key = .terminal (.succeeded bytes) := by
-  unfold ExecutionAuthority.CompletionHistory.completed at session; split at session
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at session; obtain ⟨_, _, _, _, session⟩ := session
-    split at session
-    · simp only [Option.bind_eq_some_iff] at session; obtain ⟨_, _, eq⟩ := session; injection Option.some.inj eq with _ same; rwa [← same]
-    · cases session
-  · cases session
+  unfold ExecutionAuthority.CompletionHistory.completed at session
+  split at session; swap; contradiction
+  rename_i entry
+  obtain ⟨_, _, eq⟩ := Option.bind_eq_some_iff.mp session
+  injection Option.some.inj eq with _ same
+  rw [← same]; exact congrArg Authorized.Entry.observe entry
+
 /-- A positive handler answer obtained after the completed session can
 only replay the stored receipt. Its final world is the read's final world.
 The handler itself supplies the successful decoding. -/

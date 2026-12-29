@@ -104,14 +104,14 @@ private theorem Target.Measured.staged_start
     Store.DerivationFootprint.estimate nix cache scope.target scope.storeDir
       x.selection.expected.derivationPath s = .ok (some bytes) t ∧
     ∃ a b c u v, worker.Probed h start a b ∧
-      Delivered call a b (route, .current h) (.current true) ∧
+      Delivered call a b (route, .current h) true ∧
       Staged nix scope cache x.selection.work h b c ∧
       (∃ root table j k, Store.PublicationEvidence.advertiseAt nix cache
         (endpoints scope cache h).1.scope x.selection.expected.derivationPath b =
           .ok (root, table) j ∧
         cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k) ∧
       worker.Rechecked h c u ∧
-      Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧
+      Delivered call u v (route, .claim h (.bound i)) .acquired ∧
       configured.Handoff h start u v finish := by
   obtain ⟨a, b, c, u, v, probe, current, staged, pending, claim, handoff⟩ :=
     Hydra.Protocol.NamedAuthority.staged_start created checked (Target.selected_work assigned) measured.1 started

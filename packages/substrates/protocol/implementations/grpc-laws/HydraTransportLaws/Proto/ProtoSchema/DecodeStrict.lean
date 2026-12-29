@@ -5,20 +5,349 @@ public import HydraTransport.Proto.Strict
 public import Proto.Wire
 public import HydraTransportLaws.Proto.WireRoundtrip
 public import HydraTransportLaws.Proto.ProtoSchema
+import HydraFoundationProof.WP.Tactic
 import all HydraTransport.Proto.Schema
 import all HydraTransport.Proto.Strict
 import all Proto.Wire
 import all HydraTransportLaws.Proto.ProtoSchema
 import all Init.Data.String.Basic
 
-/-! Strict singular-field validation round-trip laws (`decodeStrict_encodeSchema`,
-`decodeStrict64_encodeSchema`) for `Hydra.Transport.Proto.ProtoSchema`. -/
+/-! Strict singular-field parsing: agreement with the standard decoder on all
+inputs (including well-formed extensions), then round trips for emitted schemas. -/
 
 namespace Hydra.Transport.Proto.ProtoSchema
 
-open Proto.Wire (Field WireType decodeFields decodeFieldsAux encodeBool encodeBytes
-  encodeKey encodeString encodeUInt32 encodeVarint fieldBytes? fieldString? fieldUInt32?)
+open Proto.Wire (Field WireType decodeFields decodeFieldsAux decodeVarint encodeKey encodeVarint)
 open Hydra.Transport.Proto.WireRoundtrip
+
+open Hydra.WP (Except.bind_ok)
+
+/-! ### Arbitrary strict input, including extensions -/
+
+private theorem read32_ok {s : Bytes.Slice} {start len next : Nat} {label : String}
+    (ok : Strict.readUInt32 s start label = .ok (len, next)) :
+    decodeVarint s start = .ok (len.toUInt64, next) ∧ len.toUInt64.toNat = len := by
+  obtain ⟨⟨v, pos⟩, h, good⟩ := Except.bind_ok ok
+  dsimp only at good; split at good <;> cases good
+  rw [show v.toNat.toUInt64 = v from UInt64.ofNat_toNat]; exact ⟨h, rfl⟩
+
+private theorem readLength_ok {s : Bytes.Slice} {start len next : Nat} {label : String} {wide : Bool}
+    (ok : Strict.readLength s start label wide = .ok (len, next)) :
+    decodeVarint s start = .ok (len.toUInt64, next) ∧ len.toUInt64.toNat = len := by
+  cases wide
+  · exact read32_ok ok
+  · obtain ⟨⟨v, pos⟩, h, good⟩ := Except.bind_ok ok
+    cases good
+    obtain ⟨⟨w, j⟩, read, accepted⟩ := Except.bind_ok h
+    dsimp only at accepted; split at accepted <;> cases accepted
+    rw [show v.toNat.toUInt64 = v from UInt64.ofNat_toNat]; exact ⟨read, rfl⟩
+
+private theorem wire_length {bytes : ByteArray} {pos key start len next : Nat}
+    {label : String} {wide : Bool}
+    (hk : decodeVarint (Bytes.Slice.ofByteArray bytes) pos = .ok (key.toUInt64, start))
+    (n : key.toUInt64.toNat = key) (wire : key % 8 = 2)
+    (hl : Strict.readLength (Bytes.Slice.ofByteArray bytes) start label wide = .ok (len, next))
+    (fits : next + len ≤ bytes.size) (out : Array Field) :
+    decodeFieldsAux (Bytes.Slice.ofByteArray bytes) pos out =
+      decodeFieldsAux (Bytes.Slice.ofByteArray bytes) (next + len)
+        (out.push ⟨key / 8, .lengthDelimited, bytes.extract next (next + len)⟩) := by
+  obtain ⟨hr, hn⟩ := readLength_ok hl
+  rw [decodeFieldsAux_lengthDelimited hk (by rwa [n]) hr (by rwa [hn, slice_size_ofByteArray]), n, hn]
+  rw [slice_sub_extract fits]
+
+private theorem wire_known {bytes : ByteArray} {pos key start next : Nat} {kind : Strict.FieldKind}
+    {label : String} {wide : Bool} {payload : ByteArray}
+    (hk : decodeVarint (Bytes.Slice.ofByteArray bytes) pos = .ok (key.toUInt64, start))
+    (n : key.toUInt64.toNat = key) (wire : key % 8 = kind.wireType.toNat)
+    (ok : Strict.readPayload bytes start label wide kind = .ok (payload, next)) (out : Array Field) :
+    decodeFieldsAux (Bytes.Slice.ofByteArray bytes) pos out =
+      decodeFieldsAux (Bytes.Slice.ofByteArray bytes) next (out.push ⟨key / 8, kind.wireType, payload⟩) := by
+  cases kind with
+  | uint32 =>
+    obtain ⟨⟨v, j⟩, hv, e⟩ := Except.bind_ok ok; cases e
+    rw [decodeFieldsAux_varint hk (by rw [n]; exact wire) (read32_ok hv).1, n]; rfl
+  | uint64 | bool =>
+    obtain ⟨⟨v, j⟩, hv, e⟩ := Except.bind_ok ok; cases e
+    obtain ⟨⟨w, k⟩, h, good⟩ := Except.bind_ok hv
+    dsimp only at good; split at good <;> cases good
+    rw [decodeFieldsAux_varint hk (by rw [n]; exact wire) h, n]; rfl
+  | bytes | text | nonEmptyMessage =>
+    obtain ⟨⟨len, j⟩, hl, good⟩ := Except.bind_ok ok
+    dsimp only at good; split at good
+    · rename_i fits
+      repeat' first | (split at good) | (cases good)
+      all_goals exact wire_length hk n wire hl fits out
+    · cases good
+
+private theorem wire_skip {bytes : ByteArray} {pos key start next : Nat}
+    {label : String} {wide : Bool}
+    (hk : decodeVarint (Bytes.Slice.ofByteArray bytes) pos = .ok (key.toUInt64, start))
+    (n : key.toUInt64.toNat = key)
+    (ok : Strict.skipField (Bytes.Slice.ofByteArray bytes) (key % 8) start label wide = .ok next)
+    (out : Array Field) : ∃ f : Field, f.number = key / 8 ∧
+    decodeFieldsAux (Bytes.Slice.ofByteArray bytes) pos out =
+      decodeFieldsAux (Bytes.Slice.ofByteArray bytes) next (out.push f) := by
+  unfold Strict.skipField at ok
+  split at ok
+  · rename_i wire
+    obtain ⟨⟨v, j⟩, h, e⟩ := Except.bind_ok ok; cases e
+    rw [decodeFieldsAux_varint hk (by rwa [n]) h, n]; exact ⟨_, rfl, rfl⟩
+  · dsimp only at ok; split at ok <;> cases ok
+    rw [← n]; exact decodeFieldsAux_fixed hk (.inl ⟨by rwa [n], rfl⟩) ‹_› out
+  · rename_i wire
+    obtain ⟨⟨len, j⟩, hl, good⟩ := Except.bind_ok ok
+    dsimp only at good; split at good <;> cases good
+    exact ⟨_, rfl, wire_length hk n wire hl ‹_› out⟩
+  · dsimp only at ok; split at ok <;> cases ok
+    rw [← n]; exact decodeFieldsAux_fixed hk (.inr ⟨by rwa [n], rfl⟩) ‹_› out
+  · cases ok
+
+/-! In addition to agreeing on bytes, a successful strict step for a matching
+schema must discharge the generated decoder's validation. `ValidPrefix` relates
+its list of visited tags to the strict decoder's bitset for any continuation. -/
+
+private theorem valid_payload {bytes payload : ByteArray} {start next : Nat} {label : String} {wide : Bool}
+    {f : FieldSpec} {s : ProtoSchema} {seen : List Nat} {rest : List Field}
+    (read : Strict.readPayload bytes start label wide f.kind = .ok (payload, next))
+    (found : s.find? (·.num == f.num) = some f) (fresh : f.num ∉ seen) :
+    validateSchemaFieldsGo s seen (⟨f.num, f.kind.wireType, payload⟩ :: rest) =
+      validateSchemaFieldsGo s (f.num :: seen) rest := by
+  have absent : seen.contains f.num = false := by rw [List.contains_eq_mem]; exact decide_eq_false fresh
+  rw [validateSchemaFieldsGo, found]; dsimp only; rw [ite_eq_right (by rw [absent]; decide)]
+  rcases f with ⟨num, kind, ed⟩
+  cases kind with
+  | uint64 | bool | bytes | nonEmptyMessage => rfl
+  | uint32 =>
+    obtain ⟨⟨v, j⟩, hv, e⟩ := Except.bind_ok read; cases e
+    obtain ⟨⟨x, k⟩, _, good⟩ := Except.bind_ok hv
+    dsimp only at good; split at good <;> cases good
+    rename_i valid
+    have lt := (Bool.and_eq_true_iff.mp valid).1
+    have hdec := decodeVarint_encodeVarint_empty x
+    rw [ByteArray.append_empty] at hdec
+    rw [show x.toNat.toUInt64 = x from UInt64.ofNat_toNat,
+      ite_eq_right (by dsimp only; decide), hdec]; dsimp only; simp only [lt]; rfl
+  | text =>
+    obtain ⟨⟨len, j⟩, _, good⟩ := Except.bind_ok read
+    dsimp only at good
+    rw [ite_eq_right (by dsimp only; decide)]
+    split at good <;> try contradiction
+    rw [ite_eq_left (by decide)] at good
+    split at good <;> try contradiction
+    rename_i valid
+    split at good <;> cases good
+    cases h : String.fromUTF8? _ <;> rw [h] at valid <;> first | rfl | cases valid
+
+private def ValidPrefix (spec : Array Strict.FieldKind) (seen : Array Bool) (fs : Array Field) : Prop :=
+  ∀ s : ProtoSchema, s.map (·.num) = List.range' 1 s.length → s.map (·.kind) = spec.toList →
+    ∃ nums : List Nat, (∀ n ∈ nums, seen.getD (n - 1) false = true) ∧
+      ∀ rest, validateSchemaFieldsGo s [] (fs.toList ++ rest) = validateSchemaFieldsGo s nums rest
+
+private theorem ValidPrefix.push {spec : Array Strict.FieldKind} {seen : Array Bool} {fs : Array Field}
+    {bytes payload : ByteArray} {start next i : Nat} {label : String} {wide : Bool} {kind : Strict.FieldKind}
+    (inv : ValidPrefix spec seen fs) (size : seen.size = spec.size)
+    (known : spec[i]? = some kind) (fresh : seen.getD i false = false)
+    (read : Strict.readPayload bytes start label wide kind = .ok (payload, next)) :
+    ValidPrefix spec (seen.setIfInBounds i true) (fs.push ⟨i + 1, kind.wireType, payload⟩) := by
+  intro s dense kinds
+  obtain ⟨nums, marked, valid⟩ := inv s dense kinds
+  have h := known
+  rw [← Array.getElem?_toList, ← kinds, List.getElem?_map, Option.map_eq_some_iff] at h
+  obtain ⟨f, hf, rfl⟩ := h
+  have eq : f.num = i + 1 := by
+    have get := List.getElem?_range' (s := 1) (step := 1) (List.getElem?_eq_some_iff.mp hf).choose
+    rw [← dense, List.getElem?_map, hf, Option.map_some, Option.some.injEq, Nat.one_mul, Nat.add_comm] at get
+    exact get
+  have found := find?_of_pairwise (s := s) (by rw [dense]; exact List.nodup_range') (List.mem_of_getElem? hf)
+  have absent : f.num ∉ nums := by
+    intro hn; have := marked _ hn; rw [eq, Nat.add_sub_cancel, fresh] at this; cases this
+  refine ⟨f.num :: nums, ?_, ?_⟩
+  · intro n hn
+    rw [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds]
+    split
+    · rw [ite_eq_left (size ▸ (Array.getElem?_eq_some_iff.mp known).choose)]; rfl
+    · rw [← Array.getD_eq_getD_getElem?]; apply marked
+      exact (List.mem_cons.mp hn).resolve_left (by omega)
+  · intro rest
+    rw [Array.toList_push, List.append_assoc, valid, ← eq]
+    exact valid_payload read found absent
+
+private theorem wire_loop (bytes : ByteArray) (spec : Array Strict.FieldKind) (label : String)
+    (allow wide : Bool) (steps : List Nat) (seen : Array Bool) (out : Array Field) (pos : Nat)
+    {seen' kept} (size : seen.size = spec.size)
+    (inv : ValidPrefix spec seen (out.filter (·.number ≤ spec.size)))
+    (ok : forIn steps (seen, out.filter (·.number ≤ spec.size), pos)
+      (fun _ => Strict.decodeStep allow bytes spec label wide) = .ok (seen', kept, bytes.size)) :
+    ValidPrefix spec seen' kept ∧ ∃ all, decodeFieldsAux (Bytes.Slice.ofByteArray bytes) pos out = .ok all ∧
+      kept = all.filter (·.number ≤ spec.size) := by
+  induction steps generalizing seen pos out with
+  | nil => cases ok; exact ⟨inv, _, decodeFieldsAux_end _ _, rfl⟩
+  | cons _ _ ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨step, read, more⟩ := Except.bind_ok ok
+    unfold Strict.decodeStep at read
+    dsimp only at read
+    split at read
+    · cases read; cases more
+      exact ⟨inv, _, decodeFieldsAux_end _ _, rfl⟩
+    obtain ⟨⟨key, start⟩, hk, good⟩ := Except.bind_ok read
+    obtain ⟨hv, n⟩ := read32_ok hk
+    dsimp only at good
+    split at good
+    · cases good
+    rename_i positive
+    have num : key / 8 - 1 + 1 = key / 8 := by simp only [beq_iff_eq] at positive; omega
+    split at good
+    · rename_i unknown
+      have skip := Array.getElem?_eq_none_iff.mp unknown
+      split at good
+      · obtain ⟨next, hs, e⟩ := Except.bind_ok good; cases e
+        obtain ⟨f, hf, same⟩ := wire_skip hv n hs out
+        rw [same]; apply ih seen _ _ size <;>
+          rw [Array.filter_push_of_neg (by simp only [decide_eq_true_eq]; omega) (by simp)]
+        · exact inv
+        · exact more
+      · cases good
+    · rename_i k known
+      obtain ⟨isLt, _⟩ := Array.getElem?_eq_some_iff.mp known
+      split at good
+      · rename_i wire
+        obtain ⟨⟨payload, next⟩, hs, e⟩ := Except.bind_ok good; cases e
+        rw [wire_known hv n (beq_iff_eq.mp (Bool.and_eq_true_iff.mp wire).1) hs out]
+        apply ih (seen.setIfInBounds (key / 8 - 1) true)
+        · rw [Array.size_setIfInBounds, size]
+        · rw [Array.filter_push_of_pos (by simp only [decide_eq_true_eq]; omega) (by simp)]
+          have step := inv.push size known
+            (by simpa only [Bool.not_eq_true'] using (Bool.and_eq_true_iff.mp wire).2) hs
+          rw [num] at step; exact step
+        · rw [Array.filter_push_of_pos (by simp only [decide_eq_true_eq]; omega) (by simp)]
+          dsimp only at more; rw [num] at more; exact more
+      · cases good
+
+/-- On arbitrary input, strict success returns exactly the ordered subsequence of
+known tags from the pinned parser, not necessarily its entire result. With
+matching kinds it also discharges the generated schema validation. -/
+public theorem decodeStrict_fields {bytes : ByteArray} {spec : Array Strict.FieldKind}
+    {required : Nat → Bool} {maxBytes : Option Nat} {label : String} {allow wide : Bool} {kept}
+    (ok : Strict.decodeStrict bytes spec required maxBytes label allow wide = .ok kept) :
+    (∃ all, decodeFields (Bytes.Slice.ofByteArray bytes) = .ok all ∧ kept = all.filter (·.number ≤ spec.size)) ∧
+    ∀ s : ProtoSchema, s.map (·.num) = List.range' 1 s.length → s.map (·.kind) = spec.toList →
+      validateSchemaFields kept s = .ok () := by
+  unfold Strict.decodeStrict at ok
+  dsimp only at ok
+  cases maxBytes <;> dsimp only at ok
+  case' some => split at ok <;> try contradiction
+  all_goals
+    obtain ⟨⟨seen, out, pos⟩, steps, done⟩ := Except.bind_ok ok
+    dsimp only at done
+    split at done
+    · rename_i he
+      split at done <;> cases done
+      rw [Std.Legacy.Range.forIn_eq_forIn_range', beq_iff_eq.mp he] at steps
+      obtain ⟨valid, parsed⟩ := wire_loop bytes spec label allow wide _ _ #[] 0
+        (Array.size_replicate ..) (fun _ _ _ => ⟨[], by simp, fun _ => rfl⟩) steps
+      refine ⟨parsed, fun s dense kinds => ?_⟩
+      obtain ⟨nums, _, h⟩ := valid s dense kinds
+      simpa only [validateSchemaFields, List.append_nil, validateSchemaFieldsGo] using h []
+    · cases done
+
+private theorem validate_filter (s : ProtoSchema) (n : Nat) (h : ∀ f ∈ s, f.num ≤ n)
+    (fs : List Field) (seen : List Nat) :
+    validateSchemaFieldsGo s seen (fs.filter (·.number ≤ n)) = validateSchemaFieldsGo s seen fs := by
+  induction fs generalizing seen with
+  | nil => rfl
+  | cons f fs ih =>
+    rw [List.filter_cons]; split
+    · simp only [validateSchemaFieldsGo, ih]
+    · rename_i gt
+      have none : s.find? (·.num == f.number) = none := List.find?_eq_none.mpr fun g hg eq =>
+        gt (decide_eq_true ((beq_iff_eq.mp eq : g.num = f.number) ▸ h g hg))
+      simp only [validateSchemaFieldsGo, none, ih]
+
+private theorem forIn_filter {β : Type} (fs : List Field) (n : Nat) (st : β)
+    (step : Field → β → Id (ForInStep β))
+    (skip : ∀ (f : Field), n < f.number → step f st = .yield st)
+    (reset : ∀ f b, step f st = .yield b → b = st) :
+    forIn (fs.filter (·.number ≤ n)) st step = forIn fs st step := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih =>
+    rw [List.filter_cons]; split
+    · rw [List.forIn_cons, List.forIn_cons]
+      cases eq : step f st with
+      | done b => rfl
+      | yield b => rw [reset f b eq]; exact ih
+    · rename_i gt
+      rw [List.forIn_cons, skip f (by simp only [decide_eq_true_eq] at gt; omega)]
+      exact ih
+
+/-- An extension cannot change the presence or value of a covered text field,
+even when the field is omitted or carries an explicit empty string. -/
+public theorem fieldString?_strict {bytes : ByteArray} {spec : Array Strict.FieldKind}
+    {required : Nat → Bool} {maxBytes : Option Nat} {label : String} {allow wide : Bool} {kept}
+    (ok : Strict.decodeStrict bytes spec required maxBytes label allow wide = .ok kept)
+    {i : Nat} (hi : i ≤ spec.size) :
+    Except.ok (Proto.Wire.fieldString? kept i) =
+      ((Proto.Wire.fieldString? · i) <$> decodeFields (Bytes.Slice.ofByteArray bytes)) := by
+  obtain ⟨⟨fs⟩, read, rfl⟩ := (decodeStrict_fields ok).1
+  rw [read]
+  change Except.ok (Proto.Wire.fieldString? (fs.toArray.filter _) i) = Except.ok (Proto.Wire.fieldString? fs.toArray i)
+  simp only [Proto.Wire.fieldString?, ← Array.forIn_toList, Array.toList_filter]
+  rw [forIn_filter fs spec.size _ _ (by intro f gt; simp only [beq_false_of_ne (show f.number ≠ i by omega),
+    Bool.false_and, Bool.false_eq_true, ↓reduceIte]; rfl)
+    (by intro f b hv; split at hv <;> cases hv; rfl)]
+
+private theorem lookup_filter (k : Strict.FieldKind) (i n : Nat) (h : i ≤ n) (fs : List Field) :
+    k.lookupField (fs.filter (·.number ≤ n)).toArray i = k.lookupField fs.toArray i := by
+  cases k <;>
+    simp only [Strict.FieldKind.lookupField, Proto.Wire.fieldBytes?, Proto.Wire.fieldUInt32?,
+      fieldUInt64?, ← Array.forIn_toList] <;>
+    rw [forIn_filter fs n _ _ (by intro f gt; simp only [beq_false_of_ne (show f.number ≠ i by omega),
+      Bool.false_and, Bool.false_eq_true, ↓reduceIte]; rfl)
+      (by intro f b hv; repeat' first | split at hv | cases hv | rfl)]
+
+private theorem project_filter (s : ProtoSchema) (n : Nat) (h : ∀ f ∈ s, f.num ≤ n) (fs : List Field) :
+    projectSchema (fs.filter (·.number ≤ n)).toArray s = projectSchema fs.toArray s := by
+  induction s with
+  | nil => rfl
+  | cons f s ih =>
+    rw [projectSchema, projectSchema, lookup_filter _ _ _ (h f List.mem_cons_self),
+      ih fun g hg => h g (List.mem_cons_of_mem _ hg)]
+
+/-- No canonicality premise. Even a schema-level error (e.g. deferred UTF-8)
+is unchanged, provided all the projected tags fall inside the strict spec. -/
+public theorem MessageIso.interpret_strict {s : ProtoSchema} {α : Type} (iso : MessageIso s α)
+    {bytes : ByteArray} {spec : Array Strict.FieldKind} {required : Nat → Bool}
+    {maxBytes : Option Nat} {label : String} {allow wide : Bool} {kept}
+    (ok : Strict.decodeStrict bytes spec required maxBytes label allow wide = .ok kept)
+    (covers : ∀ f ∈ s, f.num ≤ spec.size) :
+    iso.interpret kept = iso.decode bytes := by
+  obtain ⟨⟨fs⟩, read, rfl⟩ := (decodeStrict_fields ok).1
+  rw [MessageIso.decode, read]
+  change iso.interpret (fs.toArray.filter _) = iso.interpret fs.toArray
+  simp only [MessageIso.interpret, MessageIso.project, validateSchemaFields, List.filter_toArray,
+    validate_filter s spec.size covers, project_filter s spec.size covers]
+
+/-- Fusing the positional wire check and generated decoding preserves the
+entire result, including the first diagnostic, with either extension policy. -/
+public theorem MessageIso.decodeDense_eq {s : ProtoSchema} {α : Type} (iso : MessageIso s α)
+    (bytes : ByteArray) (label : String) (required : Nat → Bool) (maxBytes : Option Nat)
+    (allow wide : Bool) (dense : s.map (·.num) = List.range' 1 s.length) :
+    iso.decodeDense bytes label required maxBytes allow wide dense =
+      (Strict.decodeStrict bytes (denseKinds s dense) required maxBytes label allow wide *> iso.decode bytes) := by
+  unfold MessageIso.decodeDense
+  cases h : Strict.decodeStrict bytes (denseKinds s dense) required maxBytes label allow wide with
+  | error => rfl
+  | ok fs =>
+    have covers : ∀ f ∈ s, f.num ≤ (denseKinds s dense).size := by
+      intro f hf
+      have hmem : f.num ∈ s.map FieldSpec.num := List.mem_map.mpr ⟨f, hf, rfl⟩
+      rw [dense, List.mem_range'_1] at hmem
+      simp only [denseKinds, List.size_toArray, List.length_map]; omega
+    rw [← iso.interpret_strict h covers, MessageIso.interpret,
+      (decodeStrict_fields h).2 s dense (by simp only [denseKinds, List.toList_toArray])]; rfl
+
+/-! ### Strict round trips -/
 
 private theorem key_nat_parts (field : Nat) (hf : field < 2 ^ 29) (wt : WireType) :
     let key := (field <<< 3) + wt.toNat
@@ -64,152 +393,68 @@ private theorem strictStep_dispatch (fieldsSpec : Array Strict.FieldKind) (index
   simp only [Bool.false_eq_true, ↓reduceIte, hspec, hwt_beq, hseen, Bool.not_false, Bool.and_self]
   rfl
 
-private theorem strictStep_bytes (fieldsSpec : Array Strict.FieldKind) (index : Nat)
-    (expected : Strict.FieldKind) (hspec : fieldsSpec[index]? = some expected)
-    (b : ByteArray) (maxLen64 : Bool)
-    (hkind : expected = .bytes ∨
-      (expected = .text ∧ (String.fromUTF8? b).isSome = true) ∨
-      (expected = .nonEmptyMessage ∧ 0 < b.size))
-    (hidx : index + 1 < 2 ^ 29) (hb : b.size < if maxLen64 then UInt64.size else UInt32.size)
-    (pre post : ByteArray) (seen : Array Bool) (hseen : seen.getD index false = false)
-    (out : Array Field) (label : String) :
-    Strict.decodeStep false (pre ++ encodeBytes ByteArray.empty (index + 1) b ++ post) fieldsSpec label maxLen64
-      (seen, out, pre.size) =
-      .ok (.yield (seen.setIfInBounds index true, out.push ⟨index + 1, .lengthDelimited, b⟩,
-        pre.size + (encodeBytes ByteArray.empty (index + 1) b).size)) := by
-  let field := index + 1
-  let keyBytes := encodeKey ByteArray.empty field .lengthDelimited
-  let lenBytes := encodeVarint ByteArray.empty b.size.toUInt64
-  have henc : encodeBytes ByteArray.empty field b = keyBytes ++ lenBytes ++ b := by
-    unfold encodeBytes Bytes.Pool.pushBytes; dsimp only
-    exact congrArg (· ++ b) (encodeVarint_eq_append keyBytes _)
-  have hwt : expected.wireType = .lengthDelimited := by
-    rcases hkind with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl
-  have hbytes1 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      pre ++ encodeKey ByteArray.empty field expected.wireType ++ (lenBytes ++ b ++ post) := by
-    rw [henc, hwt]; simp only [ByteArray.append_assoc]; rfl
-  have hbytes2 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) := by rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes3 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      (pre ++ keyBytes ++ lenBytes) ++ b ++ post := by rw [henc]; simp only [ByteArray.append_assoc]
-  have hfin : pre.size + keyBytes.size + lenBytes.size + b.size ≤
-      (pre ++ encodeBytes ByteArray.empty field b ++ post).size := by
-    rw [hbytes3]; simp only [ByteArray.size_append]; omega
-  have hextract : (pre ++ encodeBytes ByteArray.empty field b ++ post).extract
-      (pre.size + keyBytes.size + lenBytes.size)
-      (pre.size + keyBytes.size + lenBytes.size + b.size) = b := by
-    rw [hbytes3]; simpa only [ByteArray.size_append] using extract_mid (pre ++ keyBytes ++ lenBytes) b post
-  have hsz : pre.size + (encodeBytes ByteArray.empty field b).size =
-      pre.size + keyBytes.size + lenBytes.size + b.size := by
-    rw [henc, ByteArray.size_append, ByteArray.size_append]; omega
-  rw [hbytes1, strictStep_dispatch fieldsSpec index expected hspec hidx pre (lenBytes ++ b ++ post)
-    seen hseen out label maxLen64, ← hbytes1]
-  have hlen : Strict.readLength (Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post))
-      (pre.size + keyBytes.size) label maxLen64 = .ok (b.size, pre.size + keyBytes.size + lenBytes.size) := by
-    rw [hbytes2]
-    cases maxLen64 <;> simp only [Bool.false_eq_true, ↓reduceIte] at hb
-    · simpa only [Strict.readLength, Bool.false_eq_true, ↓reduceIte, lenBytes, ByteArray.size_append] using
-        readUInt32_encodeVarint b.size hb (pre ++ keyBytes) (b ++ post) label
-    · have hr := readUInt64_encodeVarint b.size.toUInt64 (pre ++ keyBytes) (b ++ post) label
-      simp only [ByteArray.size_append] at hr
-      simp only [Strict.readLength, lenBytes, ↓reduceIte, hr, bind, Except.bind, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb]
-      rfl
-  have hpayload : Strict.readPayload (pre ++ encodeBytes ByteArray.empty field b ++ post)
-      (pre.size + keyBytes.size) label maxLen64 expected =
-      .ok (b, pre.size + keyBytes.size + lenBytes.size + b.size) := by
-    rcases hkind with rfl | ⟨rfl, hutf8⟩ | ⟨rfl, hpos⟩ <;>
-      simp only [Strict.readPayload, hlen, hfin, hextract, bind, Except.bind, ↓reduceIte]
-    · rfl
-    · rw [ite_eq_left hutf8]; rfl
-    · rw [ite_eq_right (by decide), ite_eq_right (by simp [Nat.ne_of_gt hpos])]; rfl
-  rw [hwt, hsz]
-  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .lengthDelimited).size =
-    pre.size + keyBytes.size from rfl, hpayload]; rfl
+private def payloadBytes (k : Strict.FieldKind) (v : k.TypeOf) : ByteArray :=
+  let b := k.fieldPayload v
+  if k.wireType == .varint then b else encodeVarint ByteArray.empty b.size.toUInt64 ++ b
 
-private theorem strictStep_uint32 (fieldsSpec : Array Strict.FieldKind) (index : Nat)
-    (hspec : fieldsSpec[index]? = some .uint32)
-    (hidx : index + 1 < 2 ^ 29) (v : UInt32) (maxLen64 : Bool)
-    (pre post : ByteArray) (seen : Array Bool) (hseen : seen.getD index false = false)
-    (out : Array Field) (label : String) :
-    Strict.decodeStep false (pre ++ encodeUInt32 ByteArray.empty (index + 1) v ++ post) fieldsSpec label maxLen64
-      (seen, out, pre.size) =
-      .ok (.yield (seen.setIfInBounds index true,
-        out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty v.toUInt64⟩,
-        pre.size + (encodeUInt32 ByteArray.empty (index + 1) v).size)) := by
-  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
-  let valBytes := encodeVarint ByteArray.empty v.toUInt64
-  have henc : encodeUInt32 ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
-    encodeVarint_eq_append keyBytes v.toUInt64
-  have hto : v.toNat.toUInt64 = v.toUInt64 := UInt64.toNat_inj.mp <| by
-    rw [UInt64.toNat_ofNat', UInt32.toNat_toUInt64, Nat.mod_eq_of_lt (Nat.lt_trans v.toNat_lt (by decide))]
-  rw [show pre ++ encodeUInt32 ByteArray.empty (index + 1) v ++ post =
-      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
-  have hd := strictStep_dispatch fieldsSpec index .uint32 hspec hidx pre (valBytes ++ post)
-    seen hseen out label maxLen64
-  dsimp only [Strict.FieldKind.wireType, Strict.readPayload] at hd; rw [hd]
-  have hr : Strict.readUInt32 (Bytes.Slice.ofByteArray ((pre ++ keyBytes) ++ valBytes ++ post))
-      (pre.size + keyBytes.size) label = .ok (v.toNat, pre.size + keyBytes.size + valBytes.size) := by
-    have h := readUInt32_encodeVarint v.toNat v.toNat_lt (pre ++ keyBytes) post label
-    simpa only [ByteArray.size_append, hto] using h
-  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
-    simp only [ByteArray.append_assoc]]
-  dsimp only [bind, Except.bind, pure, Except.pure]
-  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
-  simp only [hto, henc, ByteArray.size_append, Nat.add_assoc]
+private theorem encodeOne_parts (num : Nat) (k : Strict.FieldKind) (v : k.TypeOf) :
+    k.encodeOne ByteArray.empty num v = encodeKey ByteArray.empty num k.wireType ++ payloadBytes k v := by
+  cases k with
+  | uint32 | uint64 | bool => exact encodeVarint_eq_append _ _
+  | text | bytes | nonEmptyMessage =>
+    change encodeVarint _ _ ++ _ = _ ++ (_ ++ _)
+    rw [encodeVarint_eq_append, ByteArray.append_assoc]; rfl
 
-private theorem strictStep_uint64 (fieldsSpec : Array Strict.FieldKind) (index : Nat)
-    (hspec : fieldsSpec[index]? = some .uint64) (hidx : index + 1 < 2 ^ 29) (v : UInt64)
-    (maxLen64 : Bool)
-    (pre post : ByteArray) (seen : Array Bool) (hseen : seen.getD index false = false)
-    (out : Array Field) (label : String) :
-    Strict.decodeStep false (pre ++ encodeUInt64 ByteArray.empty (index + 1) v ++ post) fieldsSpec label maxLen64
-      (seen, out, pre.size) =
-      .ok (.yield (seen.setIfInBounds index true,
-        out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty v⟩,
-        pre.size + (encodeUInt64 ByteArray.empty (index + 1) v).size)) := by
-  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
-  let valBytes := encodeVarint ByteArray.empty v
-  have henc : encodeUInt64 ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
-    encodeVarint_eq_append keyBytes v
-  rw [show pre ++ encodeUInt64 ByteArray.empty (index + 1) v ++ post =
-      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
-  have hd := strictStep_dispatch fieldsSpec index .uint64 hspec hidx pre (valBytes ++ post)
-    seen hseen out label maxLen64
-  dsimp only [Strict.FieldKind.wireType, Strict.readPayload] at hd; rw [hd]
-  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
-    simp only [ByteArray.append_assoc]]
-  have hr := readUInt64_encodeVarint v (pre ++ keyBytes) post label
-  simp only [ByteArray.size_append] at hr
-  dsimp only [bind, Except.bind, pure, Except.pure]
-  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
-  simp only [henc, ByteArray.size_append, Nat.add_assoc]; rfl
+private theorem readBytes_payload (b pre post : ByteArray) (label : String) (wide : Bool)
+    (hb : b.size < if wide then UInt64.size else UInt32.size) :
+    let len := encodeVarint ByteArray.empty b.size.toUInt64
+    Strict.readLength (Bytes.Slice.ofByteArray (pre ++ (len ++ b) ++ post)) pre.size label wide =
+      .ok (b.size, pre.size + len.size) := by
+  dsimp only; rw [← ByteArray.append_assoc, ByteArray.append_assoc]
+  cases wide <;> simp only [Bool.false_eq_true, ↓reduceIte] at hb
+  · exact readUInt32_encodeVarint _ hb pre (b ++ post) label
+  · simp only [Strict.readLength, readUInt64_encodeVarint, bind, Except.bind, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb]
+    rfl
 
-private theorem strictStep_bool (fieldsSpec : Array Strict.FieldKind) (index : Nat)
-    (hspec : fieldsSpec[index]? = some .bool) (hidx : index + 1 < 2 ^ 29) (v : Bool)
-    (maxLen64 : Bool)
-    (pre post : ByteArray) (seen : Array Bool) (hseen : seen.getD index false = false)
-    (out : Array Field) (label : String) :
-    Strict.decodeStep false (pre ++ encodeBool ByteArray.empty (index + 1) v ++ post) fieldsSpec label maxLen64
-      (seen, out, pre.size) =
-      .ok (.yield (seen.setIfInBounds index true,
-        out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64⟩,
-        pre.size + (encodeBool ByteArray.empty (index + 1) v).size)) := by
-  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
-  let valBytes := encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64
-  have henc : encodeBool ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
-    encodeVarint_eq_append keyBytes _
-  rw [show pre ++ encodeBool ByteArray.empty (index + 1) v ++ post =
-      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
-  have hd := strictStep_dispatch fieldsSpec index .bool hspec hidx pre (valBytes ++ post)
-    seen hseen out label maxLen64
-  dsimp only [Strict.FieldKind.wireType, Strict.readPayload] at hd; rw [hd]
-  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
-    simp only [ByteArray.append_assoc]]
-  have hr := readBool_encodeVarint v (pre ++ keyBytes) post label
-  simp only [ByteArray.size_append] at hr
-  dsimp only [bind, Except.bind, pure, Except.pure]
-  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
-  simp only [henc, ByteArray.size_append, Nat.add_assoc]; rfl
+private theorem readPayload_one (f : FieldSpec) (v : f.kind.TypeOf) (pre post : ByteArray) (label : String)
+    (wide : Bool) (fit : FitsStrictFieldWith wide f v) (emit : shouldEmit f v = true) :
+    let payload := payloadBytes f.kind v
+    Strict.readPayload (pre ++ payload ++ post) pre.size label wide f.kind =
+      .ok (f.kind.fieldPayload v, pre.size + payload.size) := by
+  rcases f with ⟨num, k, ed⟩
+  cases k with
+  | uint32 =>
+    have nto : v.toNat.toUInt64 = v.toUInt64 := UInt64.toNat_inj.mp (by
+      rw [UInt64.toNat_ofNat', UInt32.toNat_toUInt64, Nat.mod_eq_of_lt (Nat.lt_trans v.toNat_lt (by decide))])
+    have hv := readUInt32_encodeVarint _ v.toNat_lt pre post label
+    rw [nto] at hv
+    simp only [Strict.readPayload, payloadBytes, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload,
+      show (WireType.varint == .varint) = true from rfl, ↓reduceIte, hv, bind, Except.bind, nto]; rfl
+  | uint64 | bool =>
+    simp only [Strict.readPayload, payloadBytes, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload,
+      show (WireType.varint == .varint) = true from rfl, ↓reduceIte, readUInt64_encodeVarint,
+      readBool_encodeVarint, bind, Except.bind]; rfl
+  | text | bytes | nonEmptyMessage =>
+    let b := Strict.FieldKind.fieldPayload _ v
+    have hb : b.size < if wide then UInt64.size else UInt32.size := by first | exact fit | exact fit.2
+    have hl := readBytes_payload b pre post label wide hb
+    dsimp only [b] at hl
+    let len := encodeVarint ByteArray.empty b.size.toUInt64
+    have bound : pre.size + len.size + b.size ≤ (pre ++ (len ++ b) ++ post).size := by
+      simp only [ByteArray.size_append]; omega
+    have get : (pre ++ (len ++ b) ++ post).extract (pre.size + len.size)
+        (pre.size + len.size + b.size) = b := by
+      rw [← ByteArray.append_assoc, ← ByteArray.size_append]; exact extract_mid _ _ _
+    dsimp only [len, b] at bound get
+    simp only [Strict.readPayload, payloadBytes, Strict.FieldKind.wireType,
+      show (WireType.lengthDelimited == .varint) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+      hl, bind, Except.bind, bound, get]
+    simp only [ByteArray.size_append, Nat.add_assoc, Strict.FieldKind.fieldPayload]
+    first
+    | rfl
+    | rw [ite_eq_left (by decide), fromUTF8?_toUTF8]; rfl
+    | rw [ite_eq_right (by decide), ite_eq_right (by
+        intro h; exact (Nat.ne_of_gt (fit.1 emit)) (beq_iff_eq.mp (Bool.and_eq_true_iff.mp h).2))]; rfl
 
 private theorem strictStep_one (fieldsSpec : Array Strict.FieldKind) (f : FieldSpec)
     (v : f.kind.TypeOf) (hpos : 0 < f.num) (hlt : f.num < 2 ^ 29) (maxLen64 : Bool)
@@ -223,49 +468,13 @@ private theorem strictStep_one (fieldsSpec : Array Strict.FieldKind) (f : FieldS
       .ok (.yield (seen.setIfInBounds (f.num - 1) true,
         out.push ⟨f.num, f.kind.wireType, f.kind.fieldPayload v⟩,
         pre.size + (f.kind.encodeOne ByteArray.empty f.num v).size)) := by
-  have hsucc : f.num - 1 + 1 = f.num := by omega
-  have hidx : f.num - 1 + 1 < 2 ^ 29 := by omega
-  rcases f with ⟨num, kind, emitDefault⟩
-  cases kind with
-  | uint32 =>
-    simpa [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload] using
-      strictStep_uint32 fieldsSpec (num - 1) hspec hidx v maxLen64 pre post seen hseen out label
-  | uint64 =>
-    simpa [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload] using
-      strictStep_uint64 fieldsSpec (num - 1) hspec hidx v maxLen64 pre post seen hseen out label
-  | bool =>
-    simpa [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload] using
-      strictStep_bool fieldsSpec (num - 1) hspec hidx v maxLen64 pre post seen hseen out label
-  | text =>
-    have hs : v.toUTF8.size < if maxLen64 then UInt64.size else UInt32.size := hfit
-    have heq : encodeString ByteArray.empty num v = encodeBytes ByteArray.empty num v.toUTF8 := rfl
-    have hstep := strictStep_bytes fieldsSpec (num - 1) .text hspec v.toUTF8 maxLen64
-      (.inr (.inl ⟨rfl, by rw [fromUTF8?_toUTF8]; rfl⟩)) hidx hs pre post seen hseen out label
-    simpa only [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload, heq] using hstep
-  | bytes =>
-    have hb : v.size < if maxLen64 then UInt64.size else UInt32.size := hfit
-    simpa [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload] using
-      strictStep_bytes fieldsSpec (num - 1) .bytes hspec v maxLen64 (.inl rfl) hidx hb pre post seen hseen out label
-  | nonEmptyMessage =>
-    have hpair : (shouldEmit ⟨num, .nonEmptyMessage, emitDefault⟩ v = true → 0 < v.size) ∧
-        v.size < if maxLen64 then UInt64.size else UInt32.size := hfit
-    simpa [hsucc, Strict.FieldKind.encodeOne, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload] using
-      strictStep_bytes fieldsSpec (num - 1) .nonEmptyMessage hspec v maxLen64
-        (.inr (.inr ⟨rfl, hpair.1 hemit⟩)) hidx hpair.2 pre post seen hseen out label
-
-private theorem getD_setIfInBounds_ne (arr : Array Bool) (i j : Nat) (v : Bool) (hne : i ≠ j) :
-    (arr.setIfInBounds i v).getD j false = arr.getD j false := by
-  have hsz : (arr.setIfInBounds i v).size = arr.size := by simp [Array.size_setIfInBounds]
-  by_cases hj : j < arr.size
-  · simp only [Array.getD, hsz, hj, ↓reduceDIte]
-    exact Array.getElem_setIfInBounds_ne hj hne
-  · simp only [Array.getD, hsz, hj, ↓reduceDIte]
-
-private theorem getD_setIfInBounds_self (arr : Array Bool) (i : Nat) (v : Bool) (hi : i < arr.size) :
-    (arr.setIfInBounds i v).getD i false = v := by
-  have hsz : (arr.setIfInBounds i v).size = arr.size := by simp [Array.size_setIfInBounds]
-  simp only [Array.getD, hsz, hi, ↓reduceDIte]
-  exact Array.getElem_setIfInBounds_self (by rwa [hsz])
+  have hd := strictStep_dispatch fieldsSpec (f.num - 1) f.kind hspec (by omega) pre
+    (payloadBytes f.kind v ++ post) seen hseen out label maxLen64
+  rw [show f.num - 1 + 1 = f.num by omega] at hd
+  have hr := readPayload_one f v (pre ++ encodeKey ByteArray.empty f.num f.kind.wireType) post
+    label maxLen64 hfit hemit
+  simp only [ByteArray.append_assoc, ByteArray.size_append] at hd hr
+  rw [encodeOne_parts]; simp only [ByteArray.append_assoc, hd, hr, ByteArray.size_append, Nat.add_assoc]; rfl
 
 /-- Mark every emitted field's 0-based slot in `seen`. -/
 private def markSeen (seen : Array Bool) : List Field → Array Bool
@@ -284,9 +493,9 @@ private theorem markSeen_getD_true (seen : Array Bool) (flds : List Field) (idx 
   | cons fld rest ih =>
     apply ih (seen.setIfInBounds (fld.number - 1) true) (by simpa [Array.size_setIfInBounds] using hidx)
     by_cases heq : fld.number - 1 = idx
-    · left; rw [heq]; exact getD_setIfInBounds_self seen idx true hidx
+    · left; rw [heq, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds, ite_eq_left rfl, ite_eq_left hidx]; rfl
     · rcases hpre with h | ⟨g, hg, hgeq⟩
-      · left; rw [getD_setIfInBounds_ne seen (fld.number - 1) idx true heq]; exact h
+      · left; rw [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds_ne heq, ← Array.getD_eq_getD_getElem?]; exact h
       · right
         rcases List.mem_cons.mp hg with rfl | htail
         · exact absurd hgeq heq
@@ -357,21 +566,14 @@ private theorem forIn_strict_schema (fieldsSpec : Array Strict.FieldKind) (label
           ByteArray.append_assoc.symm
         rw [hassoc, hstep]
         dsimp only [bind, Except.bind]
-        have hrangeMap : forIn (m := Except String) (List.map Nat.succ (List.range fuel'))
-            (seen.setIfInBounds (f.num - 1) true, out.push fld, pre.size + enc1.size)
-            (fun _ st => Strict.decodeStep false (pre ++ enc1 ++ enc2) fieldsSpec label maxLen64 st) =
-          forIn (m := Except String) (List.range fuel')
-            (seen.setIfInBounds (f.num - 1) true, out.push fld, (pre ++ enc1).size)
-            (fun _ st => Strict.decodeStep false ((pre ++ enc1) ++ enc2) fieldsSpec label maxLen64 st) := by
-          rw [ByteArray.size_append, List.forIn_map]
-        rw [hrangeMap]
+        rw [List.forIn_map, ← ByteArray.size_append]
         have hseen' : ∀ g ∈ fs, (seen.setIfInBounds (f.num - 1) true).getD (g.num - 1) false = false := by
           intro g hg
           have hne : f.num - 1 ≠ g.num - 1 := by
             have hne' : f.num ≠ g.num := hhead g.num (List.mem_map.mpr ⟨g, hg, rfl⟩)
             have hgPos : 0 < g.num := (hbounds g (List.mem_cons_of_mem f hg)).1
             omega
-          rw [getD_setIfInBounds_ne seen (f.num - 1) (g.num - 1) true hne]
+          rw [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds_ne hne, ← Array.getD_eq_getD_getElem?]
           exact hseen g (List.mem_cons_of_mem f hg)
         rw [ih vs fuel' (by omega) hfsNums hfsSpec hfsFit (pre ++ enc1)
           (seen.setIfInBounds (f.num - 1) true) hseen' (out.push fld)]
@@ -381,51 +583,19 @@ private theorem forIn_strict_schema (fieldsSpec : Array Strict.FieldKind) (label
           simp [Array.toList_append]
         simp [rawFields, hemit, markSeen, fld, hout, enc2]
 
-private theorem rawFields_map_nodup (s : ProtoSchema) (vs : HValues s)
-    (hpos : ∀ g ∈ s, 0 < g.num)
-    (hp : (s.map FieldSpec.num).Pairwise (· ≠ ·)) :
-    ((rawFields s vs).map (fun fld => fld.number - 1)).Nodup := by
-  induction s with
-  | nil => exact List.Pairwise.nil
-  | cons f fs ih =>
-    rcases vs with ⟨v, vs⟩
-    rw [List.map_cons, List.pairwise_cons] at hp
-    have hfpos := hpos f (List.mem_cons_self ..)
-    have hfspos : ∀ g ∈ fs, 0 < g.num := fun g hg => hpos g (List.mem_cons_of_mem f hg)
-    change ((if shouldEmit f v then
-        ⟨f.num, f.kind.wireType, f.kind.fieldPayload v⟩ :: rawFields fs vs
-      else rawFields fs vs).map (fun fld => fld.number - 1)).Nodup
-    split
-    · rw [List.map_cons, List.nodup_cons]
-      refine ⟨fun hmem => ?_, ih vs hfspos hp.2⟩
-      obtain ⟨fld, hfmem, hfEq⟩ := List.mem_map.mp hmem
-      obtain ⟨g, hg, hgEq⟩ := mem_rawFields_spec hfmem
-      have hgpos := hfspos g hg
-      have hne := hp.1 g.num (List.mem_map.mpr ⟨g, hg, rfl⟩)
-      dsimp only at hfEq
-      omega
-    · exact ih vs hfspos hp.2
-
 private theorem rawFields_length_le (fieldsSpec : Array Strict.FieldKind)
     (s : ProtoSchema) (vs : HValues s)
     (hnums : ValidFieldNums s) (hspec : StrictSpecOk fieldsSpec s) :
     (rawFields s vs).length ≤ fieldsSpec.size := by
-  have hsub : ((rawFields s vs).map (fun fld => fld.number - 1)).Nodup :=
-    rawFields_map_nodup s vs (fun g hg => (hnums.1 g hg).1) hnums.2
-  have hmemLt : ∀ x ∈ (rawFields s vs).map (fun fld => fld.number - 1), x < fieldsSpec.size := by
-    intro x hx
-    obtain ⟨fld, hfm, rfl⟩ := List.mem_map.mp hx
-    obtain ⟨g, hg, heq⟩ := mem_rawFields_spec hfm
-    have hslot := hspec g hg
-    rw [heq]
-    exact Decidable.byContradiction fun hge => by
-      simp [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hslot
-  have hsubset : ((rawFields s vs).map (fun fld => fld.number - 1)) ⊆ List.range fieldsSpec.size :=
-    fun x hx => List.mem_range.mpr (hmemLt x hx)
-  have hcard : ((rawFields s vs).map (fun fld => fld.number - 1)).length ≤
-      (List.range fieldsSpec.size).length :=
-    List.Nodup.length_le_of_subset hsub hsubset
-  simpa using hcard
+  have sub : s.map FieldSpec.num ⊆ List.range' 1 fieldsSpec.size := by
+    intro n hn
+    obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hn
+    have pos := (hnums.1 f hf).1
+    obtain ⟨lt, _⟩ := Array.getElem?_eq_some_iff.mp (hspec f hf)
+    rw [List.mem_range'_1]; omega
+  have nodup : (s.map FieldSpec.num).Nodup := hnums.2
+  simpa only [List.length_map, List.length_range'] using
+    Nat.le_trans (rawFields_nums s vs).length_le (nodup.length_le_of_subset sub)
 
 private theorem required_emitted_in_rawFields {required : Nat → Bool}
     {s : ProtoSchema} {vs : HValues s}

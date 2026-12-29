@@ -55,19 +55,11 @@ private def certificate (receipt : Receipt) (destination : String)
   artifacts := {a | resolve receipt.table a.path = some a}
   covers := by
     intro root requested
-    have checked := receipt.checked
-    simp only [checkClosure, Bool.and_eq_true] at checked
-    have present : root ∈ receipt.roots := by simpa [← same] using requested
-    exact of_decide_eq_true (Array.all_eq_true_iff_forall_mem.mp checked.1.2 root present)
+    exact ((checkClosure_iff ..).mp receipt.checked).2.1 root (by simpa [← same] using requested)
   included := Set.Subset.rfl
   closed := by
     rintro source _ address ⟨row, found, _, edge⟩
-    have checked := receipt.checked
-    simp only [checkClosure, Bool.and_eq_true] at checked
-    have refs := List.all_eq_true.mp checked.2 (source.path, row)
-      (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found)
-    obtain ⟨target, resolved⟩ := Option.isSome_iff_exists.mp
-      (Array.all_eq_true_iff_forall_mem.mp refs address edge)
+    obtain ⟨target, resolved⟩ := ((checkClosure_iff ..).mp receipt.checked).2.2 _ _ found _ edge
     exact ⟨target, by change resolve _ _ = _; rw [resolve_path resolved]; exact resolved, resolved⟩
 
 /-- Observe all handles before comparing the exact root set. A released

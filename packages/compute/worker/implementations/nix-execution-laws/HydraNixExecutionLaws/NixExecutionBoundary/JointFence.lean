@@ -29,12 +29,13 @@ open Hydra.Evaluator in
 /-- The linear terminal check is equivalent to a permutation of all names
 with one matching declaration for each reported path. Neither side requires
 that different outputs have different paths. -/
-public theorem matchesOutputs_iff (outputs : Array (String × Option String)) (actual : Array (String × String)) :
-    matchesOutputs outputs actual = true ↔
+public theorem matchesOutputs_iff (outputs : Array (String × Option String)) (actual : Array (String × String))
+    (reported : Outputs.Table outputs := Outputs.prepare outputs actual.size) :
+    matchesOutputs outputs actual reported = true ↔
       (actual.toList.map Prod.fst).Perm (outputs.toList.map Prod.fst) ∧
       ∀ row ∈ actual, Outputs.agrees outputs row.1 row.2 = true := by
-  have same : (outputs.lookupGroup Prod.fst actual.size).named = ⟨Outputs.named outputs, rfl⟩ :=
-    Subtype.ext ((outputs.lookupGroup Prod.fst actual.size).named).property
+  have same (name : String) : reported.named name = ⟨_, rfl⟩ :=
+    Subtype.ext (reported.named name).property
   simp only [matchesOutputs, same, Bool.and_eq_true, beq_iff_eq, Array.allDistinctBy_eq_true_iff_nodup,
     Array.all_eq_true_iff_forall_mem]
   apply and_congr_left

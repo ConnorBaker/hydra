@@ -222,20 +222,12 @@ private theorem Issued.hidden (won : (recorded P row).Issued before after) (path
         (.recorded (.granted (P.assignment row)), last) ∧
       last.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome =
         (.alreadyCommitted, last) := by
-  obtain ⟨issued, latest, _⟩ := GrantRecovery.State.pending_iff_record.mp current
-  simp only [PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle] at issued latest
-  have record := (won.recover.2 _ path).1
-  dsimp only [recorded] at record
-  let next := (sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome).2
-  have effect : (sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome).1 = .committed ∧
-      next.authority (P.call row).key = .terminal (P.assignment row) outcome ∧ next.latest (P.call row).key = some (P.call row).operation := by
-    simp [next, GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, latest, record, issued, Authorized.State.resolve]
-  refine ⟨effect.1, fun last later => ?_⟩
-  obtain ⟨terminal, same⟩ := GrantRecovery.State.terminal_and_latest effect.2.1 later
-  obtain ⟨kept, replay⟩ := won.recover.2 last ((path.tail (.resolve _ _ _ _ _)).trans later)
-  dsimp only [recorded] at kept
+  obtain ⟨commit, done, latest, _, record⟩ := GrantRecovery.State.resolve_pending current outcome
+  refine ⟨commit, fun last later => ?_⟩
+  obtain ⟨terminal, same, kept⟩ := GrantRecovery.State.terminal_grant later done latest record
+  have replay := (won.recover.2 last ((path.tail (.resolve _ _ _ _ _)).trans later)).2
   exact ⟨terminal, by simp [GrantRecovery.State.pendingDispatch, terminal], replay,
-    by simp [GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, terminal, same, effect.2.2, kept, Authorized.State.resolve]⟩
+    by simp [GrantRecovery.State.resolve_terminal terminal same kept, PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle]⟩
 
 /-- A return from the configured Start transport, including an error. -/
 public def Ready.Attempt {sample : State} (v : Ready P scan clients row sample)

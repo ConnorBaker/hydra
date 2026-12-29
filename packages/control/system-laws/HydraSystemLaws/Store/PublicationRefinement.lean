@@ -196,15 +196,14 @@ public theorem transfer_of_receipt {origin : Table} (receiving : Receipt) {worke
 
 /-- Every root recorded in a checked receipt resolves to itself in the receipt's table. -/
 public theorem Receipt.root_resolves (receipt : Receipt) {root : Artifact}
-    (member : root ∈ receipt.roots) : resolve receipt.table root.path = some root := by
-  have checked := receipt.checked; simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
-  exact of_decide_eq_true (checked.1.2 root member)
+    (member : root ∈ receipt.roots) : resolve receipt.table root.path = some root :=
+  ((checkClosure_iff ..).mp receipt.checked).2.1 root member
 
 /-- A fresh confirmation of a multi-output named worker claim transfers all of
 its exact roots. The caller authenticates the worker claim and identifies the
 two observations. A later time requires its own coherent receiving evidence. -/
 public theorem named_receipt_roots_transfer {claim : NamedReceipt.ClaimRoots}
-    (confirmation : NamedReceipt.ConfirmedRoots claim)
+    (confirmation : NamedReceipt.Confirmed claim)
     {worker receiver : DestinationObservation Artifact String}
     (source : Coherent claim.table worker.references worker.resolve worker.accepted)
     (target : Coherent confirmation.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
@@ -221,7 +220,8 @@ public theorem named_receipt_transfer {claim : NamedReceipt.Claim}
     (source : Coherent claim.table worker.references worker.resolve worker.accepted)
     (target : Coherent confirmation.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver {claim.root} := by
-  simpa [NamedReceipt.Claim.toRoots] using named_receipt_roots_transfer confirmation.toRoots source target
+  simpa only [NamedReceipt.Claim.toRoots_roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton]
+    using named_receipt_roots_transfer confirmation source target
 
 private theorem resolves_in_view {table : Table} {view : DestinationObservation Artifact String} {x : Artifact}
     (coherent : Coherent table view.references view.resolve view.accepted) (resolved : resolve table x.path = some x) :
@@ -240,7 +240,7 @@ public theorem Selected.named_transfer {request : Capabilities.Request String St
       Coherent result.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver (Set.range selected.result.output) := by
   apply (Transfer.range_iff _).mpr; intro i; obtain ⟨claim, result, path, atWorker, atReceiver⟩ := confirmed i
-  have root : resolve claim.table claim.root.path = some claim.root := Receipt.root_resolves ⟨⟨"", "", ""⟩, "", claim.table, #[claim.root], claim.checked⟩ (by simp)
+  have root := ((checkClosure_iff ..).mp claim.checked).2.1 claim.root (by simp)
   have exactRoot : claim.root = selected.result.output i := Option.some.inj <| by rw [← resolves_in_view atWorker root, path, resolves_in_view source (selected.output_origin i)]
   exact exactRoot ▸ named_receipt_transfer result atWorker atReceiver
 
@@ -576,16 +576,6 @@ set_option experimental.vcgen true
 open PublicationEvidence
 variable {opts : Array String} {pin : Retained} {key : String}
 
--- Retention dispatches to `capture` for an empty option list. Its command
--- is definitionally the same as the option-bearing command at `#[]`.
-private theorem captureWith_eq (binding : Binding) (options : Array String) :
-    captureWith registry binding tag options = (do
-      captureWithVerifyOptions registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-        (← binding.roots) (some binding.table) options) := by
-  unfold captureWith; split
-  · obtain rfl := Array.toList_eq_nil_iff.mp ‹options.toList = []›; rfl
-  · rfl
-
 -- The same tag, ordered roots and original table must occur together.
 private def CapturedWith (registry : Registry) (tag : String) (opts : Array String)
     (table : Table) (receipt : Receipt) : Prop :=
@@ -601,20 +591,19 @@ private theorem observed_capture
     (ok : registry.observeReferenceWithVerifyOptions reference tag opts s = .ok (.retained pin) t) :
     Handle.decodeReference reference = .ok pin.handle ∧ CapturedWith registry tag opts pin.original pin.observation := by
   apply Triple.of_ok ok
-  unfold Registry.observeReferenceWithVerifyOptions observeWith Retention.receipt
-  simp only [captureWith_eq]
+  unfold Registry.observeReferenceWithVerifyOptions observeWith Retention.receipt Retention.capture
   vcgen <;> subst_vars <;> try contradiction
   all_goals cases ‹Observation.retained _ = Observation.retained pin›
   · assumption
   · exact capture_scope ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
 
 private theorem finished_capture {binding : Binding} {prior : Receipt}
-    (h : finishWith registry binding.handle binding prior opts s = .ok pin t)
+    (h : finish registry binding.handle binding prior opts s = .ok pin t)
     (earlier : CapturedWith registry tag opts binding.table prior) :
     CapturedWith registry tag opts pin.original pin.observation := by
   obtain ⟨x, y, prev⟩ := earlier
-  unfold finishWith at h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  apply Triple.of_ok h; unfold Retention.receipt; simp only [captureWith_eq]; vcgen <;> subst_vars
+  unfold finish at h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+  apply Triple.of_ok h; unfold Retention.receipt Retention.capture; vcgen <;> subst_vars
   · have label := (captureWith_calls prev).1
     rw [label] at ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
     exact capture_scope ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
@@ -623,10 +612,10 @@ private theorem finished_capture {binding : Binding} {prior : Receipt}
 -- On a hit, the prepared capture uses the durable binding. On a miss,
 -- writing the fresh identity leaves its table unchanged.
 private theorem prepared_capture {binding : Binding} {table : Table} {keep : Binding → Receipt → IO Retained}
-    (h : prepareLockedWith registry key binding table tag keep opts s = .ok pin t) :
+    (h : prepareLocked registry key binding table tag keep opts s = .ok pin t) :
     (∃ a z, released registry key a = .ok false z) ∧
     ∃ b before u, keep b before u = .ok pin t ∧ CapturedWith registry tag opts b.table before := by
-  apply Triple.of_ok h; unfold prepareLockedWith; simp only [captureWith_eq]
+  apply Triple.of_ok h; unfold prepareLocked Retention.capture
   vcgen <;> subst_vars
   all_goals first
     | have eq := Bool.eq_false_iff.mpr ‹¬ _ = true›
@@ -638,19 +627,15 @@ private theorem ensured_capture {e : Receipt} {attachment : Option String}
     (ok : registry.ensureWithVerifyOptions key e opts attachment s = .ok pin t) :
     (∃ a z, released registry key a = .ok false z) ∧
       CapturedWith registry e.scope.observation opts pin.original pin.observation := by
-  unfold Registry.ensureWithVerifyOptions prepareBindingWith at ok
+  unfold Registry.ensureWithVerifyOptions prepareBinding at ok
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   have locked {act : IO Retained} {x} (run : registry.withLock act x = .ok pin t) : ∃ a b, act a = .ok pin b := by
     apply Triple.of_ok run; vcgen; subst_vars; exact ⟨_, _, by assumption⟩
   split at ok
-  all_goals try obtain rfl := Array.toList_eq_nil_iff.mp ‹opts.toList = []›; unfold prepareLocked at ok
-  all_goals
-    dsimp only at ok
-    split at ok
-    · obtain ⟨_, _, body⟩ := locked ok
-      obtain ⟨live, _, _, _, done, earlier⟩ := prepared_capture body
-      exact ⟨live, finished_capture done earlier⟩
-    · rw [EIO.bind_throw_eq] at ok; contradiction
+  · obtain ⟨_, _, body⟩ := locked ok
+    obtain ⟨live, _, _, _, done, earlier⟩ := prepared_capture body
+    exact ⟨live, finished_capture done earlier⟩
+  · rw [EIO.bind_throw_eq] at ok; contradiction
 
 end
 
@@ -667,34 +652,22 @@ public theorem active_capture {current : Retained}
 /-- An actual successful multi-output local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/
 public theorem observeRoots_active {claim : ClaimRoots} {expected : String}
-    {result : ConfirmedRoots claim} (h : observeRoots claim registry expected s = .ok result t) :
+    {result : Confirmed claim} (h : observe claim registry expected s = .ok result t) :
     ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 claim.roots s = .ok true u ∧
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
-        .ok (.retained result.retained) t ∧ (answerRoots result).tag = tag := by
-  apply Triple.of_ok h; unfold NamedReceipt.observeRoots checkedRoots confirmRoots; set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
+        .ok (.retained result.retained) t ∧ (answer result).tag = tag := by
+  apply Triple.of_ok h; unfold NamedReceipt.observe checked confirm; set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
   obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
   exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›,
     congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
 
-/-- A successful single-output observation yields the corresponding multi-output observation. -/
+/-- Forgetting the cardinality proof preserves the actual call and cut;
+the confirmation still certifies exactly one occurrence. -/
 public theorem observe_toRoots {expected : String} {result : Confirmed claim}
     (h : observe claim registry expected s = .ok result t) :
-    observeRoots claim.toRoots registry expected s = .ok result.toRoots t := by
-  have same : observeRoots claim.toRoots registry expected = (Confirmed.toRoots <$> observe claim registry expected) := by
-    unfold NamedReceipt.observeRoots NamedReceipt.observe checkedRoots checked
-    simp only [Claim.toRoots_destination, Claim.toRoots_key, Claim.toRoots_roots, ← bind_pure_comp, bind_assoc]
-    congr 1; funext valid; split
-    · simp only [bind_assoc]
-      congr 1; funext tag; congr 1; funext seen
-      cases seen <;> try (funext w; rw [EIO.bind_throw_eq, EIO.bind_throw_eq])
-      unfold confirmRoots confirm
-      simp only [Claim.toRoots_destination, Claim.toRoots_key, Claim.toRoots_roots, Claim.toRoots_table]
-      split <;> try (funext w; rw [EIO.bind_throw_eq, EIO.bind_throw_eq])
-      simp only [pure_bind]; split
-      · rw [pure_bind]; rfl
-      · funext w; rw [EIO.bind_throw_eq, EIO.throw_eq]
-    · simp only [bind_assoc]; funext w; rw [EIO.bind_throw_eq, EIO.bind_throw_eq]
-  rw [same]; exact EIO.map_of_ok _ h
+    observe claim.toRoots registry expected s = .ok result t ∧
+      result.retained.observation.roots = #[claim.root] :=
+  ⟨h, result.singleton⟩
 
 /-- An actual successful local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/
@@ -703,8 +676,7 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
     ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
         .ok (.retained result.retained) t ∧ (answer result).tag = tag := by
-  simpa only [NamedReceipt.Claim.toRoots_key, NamedReceipt.Claim.toRoots_roots,
-    NamedReceipt.Confirmed.toRoots, answer] using observeRoots_active (observe_toRoots h)
+  simpa only [Claim.toRoots_roots] using observeRoots_active (observe_toRoots h).1
 
 /-- A successful installation or retry observed the original binding at
 this registry. A fresh pin triggers another capture after registration.

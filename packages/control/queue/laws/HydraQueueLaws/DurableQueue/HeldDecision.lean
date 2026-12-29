@@ -134,16 +134,15 @@ public theorem Recorded.replay {s : Scope R} (known : Recorded c o s) :
     s.completion.grant c.key c.operation c.call.request = (.recorded (.granted 0), s.completion) ∧
     s.completion.resolve c.key c.worker 0 o = (.alreadyCommitted, s.completion) := by
   obtain ⟨done, latest, stored⟩ := known
-  simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.grant, stored, GrantRecovery.Record.classify,
-    GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Authorized.State.resolve, done, latest, Candidate.call] at *
+  exact ⟨by simp [GrantRecovery.State.pendingDispatch, done], s.completion.replay _ _ _ _ stored,
+    by simp [GrantRecovery.State.resolve_terminal done latest stored, Candidate.call]⟩
 
 public theorem Ordered.persistent {t : Nat} (order : Ordered c run)
     (recorded : Recorded c o (run t)) : ∀ i ≥ t, Recorded c o (run i) := by
   intro i after; induction i, after using Nat.le_induction with
   | base => exact recorded
   | succ i _ prev =>
-    have steps := order i o prev.1; obtain ⟨done, same⟩ := GrantRecovery.State.terminal_and_latest prev.1 steps
-    exact ⟨done, same.trans prev.2.1, GrantRecovery.State.records_survive_steps steps prev.2.2⟩
+    exact GrantRecovery.State.terminal_grant (order i o prev.1) prev.1 prev.2.1 prev.2.2
 
 private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
     {accept : Work → Outcome → Bool} {report : Candidate → Option Outcome}
@@ -152,11 +151,11 @@ private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
     Recorded c o next := by
   have answer : decideJob accept s c o = some (.committed, next) := by simpa [attempt, got] using commit
   have ⟨_, pending, _, _, done⟩ := decision_safe answer
-  have latest := (GrantRecovery.State.pending_iff_record.mp pending).2.1
   unfold decideJob at answer; split at answer <;> try contradiction
   obtain ⟨rfl⟩ := congrArg Prod.snd (Option.some.inj answer)
-  refine ⟨done, ?_⟩
-  unfold GrantRecovery.State.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
+  have steps := Relation.ReflTransGen.single (GrantRecovery.State.Step.resolve s.completion c.key c.worker 0 o)
+  exact ⟨done, (GrantRecovery.State.issued_at pending steps (by rw [done]; rfl)).1,
+    GrantRecovery.State.records_survive_steps steps (live_binding live).1⟩
 
 variable {K : Type} [LinearOrder K] [Fintype R]
   {old fresh : Nat → Sweep K} {pages : ωSequence (List (K × Candidate))} {key : K}

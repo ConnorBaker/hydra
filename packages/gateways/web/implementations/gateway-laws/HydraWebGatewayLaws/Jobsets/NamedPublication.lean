@@ -96,5 +96,5 @@ public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
   simp only [matchesBundle, List.all_eq_true]
   exact forall_congr' fun b => forall_congr' fun _ => by
     cases b.outputPath <;> simp only [Option.any_some, Option.any_none] <;>
-      simp [Outputs.agrees_iff _ _ _ (job.outputs.lookupGroup Prod.fst _).named, Outputs.named, and_assoc]
+      simp [Outputs.agrees_iff _ _ _ ((Outputs.prepare job.outputs _).named _), Outputs.named, and_assoc]
 end Hydra.Web.Jobsets.PublicationReads

@@ -28,10 +28,11 @@ public def validate (policy : Policy) : Except String Unit := do
 private def localJob (report : Report) (selected : Projection rule report.job) : Except String Unit := do
   unless (Hydra.Store.Nix.pathName? "/nix/store" report.job.drvPath).isSome do
     throw "expected a local static derivation"
-  let outputs := report.job.outputs.lookupGroup Prod.fst selected.entries.length
-  for (name, path) in selected.entries do
-    discard <| DerivationEvidence.request "/nix/store" report.job name outputs.named
-    unless path.all (fun p => (Hydra.Store.Nix.pathName? "/nix/store" p).isSome) do
+  for row in selected.entries.attach do
+    have single : Outputs.named report.job.outputs row.val.1 = [row.val.2] := by
+      rw [Outputs.named, Array.toList_filter, selected.unique row.val row.property]; rfl
+    discard <| DerivationEvidence.request "/nix/store" report.job row.val.1 (Thunk.pure ⟨_, single.symm⟩)
+    unless row.val.2.all (fun p => (Hydra.Store.Nix.pathName? "/nix/store" p).isSome) do
       throw "malformed selected output path"
 
 /-- Interpret a family using the same local restrictions for each name. -/

@@ -298,7 +298,7 @@ tag := "replicated-controllers-deployment"
 %%%
 
 :::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, worker-settlement-quiescence") (lean := "Hydra.GrantProposal.Recorded.Issued.recover, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.first, Hydra.Controller.NamedRealizationConsumer.Dispatch.joint_transaction_and_eventual_dispatch")
-Each claim records a durable dispatch obligation recoverable before first send, preserving its winning assignment and scope through retries; joint SQL transactions commit grant, slot, and charge vector together and achieve eventual dispatch under fair retry.
+A fresh grant installs pending dispatch at commit, without requiring a send. Exact replay preserves its receipt even after supersession. A stable, exact cold inventory locates the first page containing its still-held, in-range row. On one reachable, ordered ledger history with opened clients, a ready row current at the sample yields a dispatch attempt. A fair maximal execution with authentic scans, a winning window retaining eligibility through misses if work stays pending, and service at each reached visit’s ledger cut yields a confirmed visit. Atomic recording of the grant, slot and charges is a provider obligation; fairness alone does not establish service.
 :::
 
 :::definition "destination-publication-authority" (parent := "deployment-refinement") (lean := "Hydra.Semantics.FencedCell.Cell, Hydra.Semantics.FencedCell.Cell.install, Hydra.Semantics.FencedCell.Cell.publish")

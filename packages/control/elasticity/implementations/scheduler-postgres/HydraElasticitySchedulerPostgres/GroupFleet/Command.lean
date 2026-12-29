@@ -79,38 +79,6 @@ def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
     | .retiredClaimed => IO.println "retired-claimed"
     | .replanned who op assign => printReplanned who op assign
 
-inductive SchedulerPostgresCommand where
-  | installHost (file : System.FilePath)
-  | inspectHost (file : System.FilePath)
-  | inspectHostGroup (psql : String) (file : System.FilePath)
-  | reconcileHostGroup (psql : String) (file : System.FilePath)
-  | registerHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
-      (actor : String) (advertiseDirectory : Bool)
-  | activateHostGroupFile (psql : String) (file bindingFile : System.FilePath)
-  | activateHostGroupInline (psql : String) (file : System.FilePath) (claimant : UInt64)
-      (actor host : String) (port generation directoryRevision : Nat) (activationToken : String)
-  | drainHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
-  | recoverPrejoinHost (psql : String) (file : System.FilePath) (claimant : UInt64)
-      (mode evidence : String) (neverAdmitted : Bool) (fallback : Option UInt64)
-  | transferHost (psql file expected holder : String) (confirm : Bool)
-  | reconcileHost (psql nixStore file expected : String)
-  | advertiseWarm (psql file : System.FilePath) (once : Bool)
-  | refreshWarm (psql file revision actor : String)
-  | reconcile (psql file : System.FilePath)
-  | visitWarm (psql nixStore file : System.FilePath)
-  | advertiseGroup (psql file : System.FilePath) (once : Bool)
-  | scheduleGroup (psql nixStore file : System.FilePath) (once : Bool)
-  | scheduleSharedGroup (psql nixStore file : System.FilePath) (once : Bool)
-  | scheduleWarm (psql nix nixStore file : System.FilePath) (once : Bool)
-  | executeRealizations (psql nix nixStore file : System.FilePath)
-  | inspectAssignment (psql file triggerId : String)
-  | inspectSingleAssignment (psql file triggerId : String)
-  | replanUnused (psql file triggerId : String) (claimant : UInt64) (fallback : Option UInt64)
-      (requireReplacement : Bool)
-  | replanQuiesced (psql file triggerId : String) (claimant fallback : UInt64)
-  | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
-      (spec : Option Hydra.Agent.TerminationEvidence.Spec) (fallback : Option UInt64)
-
 def withGroup (psql file : System.FilePath) (act : ReaderT GroupEnv IO Unit) : IO Unit := do
   act.run ⟨← Hydra.Cli.readJsonWith file GroupConfig.read, psql⟩
 
@@ -118,83 +86,88 @@ def scheduleFleet (label : String) (psql nixStore : System.FilePath) (once : Boo
   runMode label c.interval once <| runGroupFleet psql nixStore c.lanes c.routes
     (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner c.workerActivationBarrier
 
-def executeCommand : SchedulerPostgresCommand → IO Unit
-  | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator
-  | .inspectHost file => do IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
-  | .inspectHostGroup psql file => do
-    IO.println (← SchedulerPostgresHost.Group.inspectGroup psql (← Hydra.Cli.readJsonFile file))
-  | .reconcileHostGroup psql file => do
-    IO.println (← SchedulerPostgresHost.Group.runGroupElection psql (← Hydra.Cli.readJsonFile file))
-  | .registerHostGroup psql file claimant actor advertiseDirectory => do
-    let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
-    IO.println (← SchedulerPostgresHost.Group.registerGroupMember psql
-      (← Hydra.Cli.readJsonFile file) claimant parsed advertiseDirectory)
-  | .activateHostGroupFile psql file bindingFile => do
-    let cfg : SchedulerPostgresHost.Group.GroupHostConfig ← Hydra.Cli.readJsonFile file
-    let binding : SchedulerPostgresHost.Group.ActivationBinding ← Hydra.Cli.readJsonFile bindingFile
-    IO.println (← SchedulerPostgresHost.Group.activateGroupMember psql cfg binding)
-  | .activateHostGroupInline psql file claimant actor host port generation directoryRevision activationToken => do
-    let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
-    let cfg : SchedulerPostgresHost.Group.GroupHostConfig ← Hydra.Cli.readJsonFile file
-    let binding : SchedulerPostgresHost.Group.ActivationBinding := {
-      pool := cfg.pool, history := cfg.history, wireHistory := cfg.wireHistory, scope := cfg.scope
-      claimant, actor := parsed, host, port, generation, directoryRevision, activationToken }
-    IO.println (← SchedulerPostgresHost.Group.activateGroupMember psql cfg binding)
-  | .drainHostGroup psql file claimant => do
-    IO.println (← SchedulerPostgresHost.Group.drainGroupMember psql (← Hydra.Cli.readJsonFile file) claimant)
-  | .recoverPrejoinHost psql file claimant mode evidence neverAdmitted fallback => do
-    IO.println (← SchedulerPostgresHost.Group.recoverPrejoinHost psql
-      (← Hydra.Cli.readJsonFile file) claimant mode evidence neverAdmitted fallback)
-  | .transferHost psql file expected holder confirm => do
-    IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
-  | .reconcileHost psql nixStore file expected => do
-    IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
-  | .advertiseWarm psql file once => advertiseWarm psql file once
-  | .refreshWarm psql file revision actor => do
-    refreshWarm psql (← Hydra.Cli.parseJsonFile file) revision actor
-    IO.println "confirmed"
-  | .reconcile psql file => do
-    reconcile (← ReconcileConfig.read (← Hydra.Cli.parseJsonFile file)) psql
-  | .visitWarm psql nixStore file => do
-    let config : WarmConfig ← Hydra.Cli.readJsonFile file
-    Postgres.ManagedWarm.validateInventoryBatch config.realizationBatch
-    runWarm config psql nixStore none
-  | .advertiseGroup psql file once => withGroup psql file fun env =>
-    runMode "managed group advertisement" env.config.interval once ((advertiseGroupM once).run env)
-  | .scheduleGroup psql nixStore file once => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    scheduleFleet "managed group" psql nixStore once (.ofSingle c)
-  | .scheduleSharedGroup psql nixStore file once => do
-    scheduleFleet "managed shared group" psql nixStore once (← Hydra.Cli.readJsonWith file SharedGroupConfig.read)
-  | .scheduleWarm psql nix nixStore file once => do
-    let json ← Hydra.Cli.parseJsonFile file
-    let c : WarmConfig ← IO.ofExcept (fromJson? json)
-    let config ← AdmissionConfig.read c json nix nixStore
-    if once then
-      runWarm c psql nixStore (some config)
-      if config.mode == .cold then IO.println "managed warm admission pass finished"
-      else IO.println "managed warm admission and held visit finished"
-    else
-      let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
-      pollWarm c config psql nixStore interval
-  | .executeRealizations psql nix nixStore file => do
-    run (← Hydra.Cli.readJsonFile file) psql nix nixStore
-  | .inspectAssignment psql file t => withGroup psql file (inspectAssignmentGroupM t)
-  | .inspectSingleAssignment psql file t => withGroup psql file (inspectAssignmentGroupM t true)
-  | .replanUnused psql file t who fb req => withGroup psql file (replanUnusedGroupConditionalM t who fb req)
-  | .replanQuiesced psql file t who fb => withGroup psql file (replanQuiescedGroupM t who fb)
-  | .replanLost psql file t who actor spec fb => withGroup psql file (replanLostGroupM t who actor spec fb)
+def installHost (file : System.FilePath) : IO Unit := do
+  WarmPool.Systemd.install (← HostConfig.read file).actuator
 
-def runMainWith (usage : String) (parseArgs : List String → Except String SchedulerPostgresCommand)
-    (args : List String) : IO UInt32 :=
-  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs (fun cmd =>
-    try
-      executeCommand cmd
-      pure 0
-    catch cause =>
-      unless isContentionError cause do throw cause
-      Hydra.Cli.exitError s!"hydra-scheduler-postgres: optimistic contention: {cause}"
-    finally
-      Hydra.Sql.Postgres.closePool) args
+def inspectHost (file : System.FilePath) : IO Unit := do
+  IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
+
+def handoffFile (psql file : System.FilePath) (expected holder : String) (confirm : Bool) : IO Unit := do
+  IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
+
+def reconcileHost (psql nixStore file : System.FilePath) (expected : String) : IO Unit := do
+  IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
+
+def readHostGroup (file : System.FilePath) : IO Group.GroupHostConfig :=
+  Hydra.Cli.readJsonFile file
+
+-- Specialize the action without duplicating the host-group decoder at each call.
+@[inline] def reportHostGroup (file : System.FilePath) (act : Group.GroupHostConfig → IO Json) : IO Unit := do
+  IO.println (← act (← readHostGroup file))
+
+def registerHostGroup (psql file : System.FilePath) (claimant : UInt64) (actor : String)
+    (advertiseDirectory : Bool) : IO Unit := do
+  let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+  reportHostGroup file (Group.registerGroupMember psql · claimant parsed advertiseDirectory)
+
+def activateHostGroupFile (psql file bindingFile : System.FilePath) : IO Unit := do
+  let cfg ← readHostGroup file
+  let binding ← Hydra.Cli.readJsonFile bindingFile
+  IO.println (← Group.activateGroupMember psql cfg binding)
+
+def activateHostGroupInline (psql file : System.FilePath) (claimant : UInt64) (actor host : String)
+    (port generation directoryRevision : Nat) (activationToken : String) : IO Unit := do
+  let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+  reportHostGroup file fun cfg => Group.activateGroupMember psql cfg {
+    pool := cfg.pool, history := cfg.history, wireHistory := cfg.wireHistory, scope := cfg.scope
+    claimant, actor := parsed, host, port, generation, directoryRevision, activationToken }
+
+def refreshWarmFile (psql file : System.FilePath) (revision actor : String) : IO Unit := do
+  refreshWarm psql (← Hydra.Cli.parseJsonFile file) revision actor
+  IO.println "confirmed"
+
+def reconcileFile (psql file : System.FilePath) : IO Unit := do
+  reconcile (← ReconcileConfig.read (← Hydra.Cli.parseJsonFile file)) psql
+
+def visitWarm (psql nixStore file : System.FilePath) : IO Unit := do
+  let config : WarmConfig ← Hydra.Cli.readJsonFile file
+  Postgres.ManagedWarm.validateInventoryBatch config.realizationBatch
+  runWarm config psql nixStore none
+
+def advertiseGroup (psql file : System.FilePath) (once : Bool) : IO Unit :=
+  withGroup psql file fun env =>
+    runMode "managed group advertisement" env.config.interval once ((advertiseGroupM once).run env)
+
+def scheduleGroup (psql nixStore file : System.FilePath) (once : Bool) : IO Unit := do
+  let c ← Hydra.Cli.readJsonWith file GroupConfig.read
+  scheduleFleet "managed group" psql nixStore once (.ofSingle c)
+
+def scheduleSharedGroup (psql nixStore file : System.FilePath) (once : Bool) : IO Unit := do
+  scheduleFleet "managed shared group" psql nixStore once (← Hydra.Cli.readJsonWith file SharedGroupConfig.read)
+
+def scheduleWarm (psql nix nixStore file : System.FilePath) (once : Bool) : IO Unit := do
+  let json ← Hydra.Cli.parseJsonFile file
+  let c : WarmConfig ← IO.ofExcept (fromJson? json)
+  let config ← AdmissionConfig.read c json nix nixStore
+  if once then
+    runWarm c psql nixStore (some config)
+    if config.mode == .cold then IO.println "managed warm admission pass finished"
+    else IO.println "managed warm admission and held visit finished"
+  else
+    let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
+    pollWarm c config psql nixStore interval
+
+def executeRealizations (psql nix nixStore file : System.FilePath) : IO Unit := do
+  run (← Hydra.Cli.readJsonFile file) psql nix nixStore
+
+def runCommand (action : IO Unit) : IO UInt32 :=
+  try
+    action
+    pure 0
+  catch cause =>
+    unless isContentionError cause do throw cause
+    Hydra.Cli.exitError s!"hydra-scheduler-postgres: optimistic contention: {cause}"
+  finally
+    Hydra.Sql.Postgres.closePool
 
 end Hydra.Controller.SchedulerPostgresHost.GroupFleet
