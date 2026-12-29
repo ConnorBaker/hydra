@@ -64,6 +64,7 @@ SCHEMAS = {
                                frontier numeric, pending bytea);
         CREATE TABLE report_successors (request_id numeric, generation numeric, predecessor numeric,
                                         successor numeric, evidence bytea);
+        CREATE TABLE takeover_vetoes (request_id numeric, generation numeric, predecessor numeric, successor numeric, token bytea);
         CREATE TABLE predecessor_retirements (LIKE report_successors, mode text);
         CREATE TABLE successor_selection (request_id numeric, generation numeric, ticket bytea);
         CREATE TABLE successor_delivery (request_id numeric, generation numeric, child numeric);
@@ -103,7 +104,9 @@ def exercise(execute, installer):
     def sql(statement, *, user='installer', database='postgres', error=None, extra=()):
         result = execute('psql', '-XAtqw', '-U', user, '-d', database, '-v', 'ON_ERROR_STOP=1',
                          '-c', statement, *extra, check=False, capture_output=True)
-        if error:
+        if error is True:
+            assert result.returncode and not result.stdout, result
+        elif error:
             assert result.returncode and error in result.stderr, result
         else:
             assert not result.returncode, result.stderr
@@ -122,6 +125,15 @@ def exercise(execute, installer):
 
         reader = "read'er" if kind == 'journal' else 'reader'
 
+        def inspect(check, *, name=db, target=kind, user='installer', login=None, fail=False):
+            output = query('SET default_transaction_read_only = on', user=user, error=fail, extra=(
+                '-v', f'fleet_login={login or user}', '-v', f'fleet_database={name}', '-v', f'fleet_kind={target}', '-v', f'fleet_check={check}',
+                '-f', installer.with_name('fleet-inspect.sql')))
+            if not fail:
+                fields = json.loads(output)
+                assert isinstance(fields, dict), fields
+                return fields
+
         def install(role=reader, target=kind, error=None):
             query('SET search_path = public', error=error, extra=(
                 '-1', '-v', f'fleet_kind={target}', '-v', f'fleet_observer={role}', '-f', installer))
@@ -138,7 +150,91 @@ def exercise(execute, installer):
         def balances(unfinished, held, unpaired):
             assert json.loads(view('balances')) == dict(unfinished=unfinished, held=held, unpaired=unpaired)
 
+        assert inspect('fresh') == {'fresh': True}
+        inspect('fresh', name='postgres', fail=True)
+        inspect('fresh', login='outsider', fail=True)
+        inspect('binding', fail=True)
+        query('CREATE SCHEMA hydra_unrelated')
+        inspect('fresh', fail=True)
+        query('DROP SCHEMA hydra_unrelated')
         query(schema)
+        inspect('fresh', fail=True)
+        inspect('invalid', fail=True)
+        inspect('binding', name='postgres', fail=True)
+        inspect('binding', target='managed' if kind != 'managed' else 'source', fail=True)
+        binding = inspect('binding')
+        def no_work():
+            # Stop before a reservation, with just one earlier commitment.
+            cases = {'hydra_resource_reserved.proposal_enrollment': "1,1,0,1,'proof'",
+                     'hydra_grant_proposals.calls': "1,1,0,1,2,NULL,'private',NULL"}
+            if kind == 'managed':
+                cases['hydra_realization_registration.bindings'] = "1,1,0,'0','job','ticket','proof'"
+            for table, row in cases.items():
+                query(f'INSERT INTO {table} VALUES ({row})')
+                inspect('unused', fail=True)
+                query(f'DELETE FROM {table}')
+            assert inspect('unused') == binding
+
+        if kind == 'ledger':
+            # Hide the roster, then restore one table at a time before granting any views.
+            tables = ('takeover_vetoes', 'predecessor_retirements', 'report_successors', 'trigger_cursor',
+                      'successor_selection', 'successor_delivery')
+            for table in tables:
+                query(f'ALTER TABLE hydra_resource_reserved.{table} SET SCHEMA public')
+            assert inspect('unrostered') == inspect('binding') == binding
+            # A five-table legacy roster does not have the current veto guard.
+            query('ALTER TABLE public.takeover_vetoes SET SCHEMA hydra_resource_reserved')
+            inspect('unrostered', fail=True)
+            inspect('unused', fail=True)
+            inspect('roster', fail=True)
+            query('ALTER TABLE hydra_resource_reserved.takeover_vetoes SET SCHEMA public')
+            no_work()
+            inspect('roster', fail=True)
+            query("INSERT INTO hydra_resource_reserved.recoverable_requests VALUES (1,0,'failed',NULL)")
+            inspect('unused', fail=True)
+            query('DELETE FROM hydra_resource_reserved.recoverable_requests')
+            for table in tables:
+                query(f'ALTER TABLE public.{table} SET SCHEMA hydra_resource_reserved')
+                inspect('unrostered', fail=True)
+                inspect('unused', fail=True)
+                if table != tables[-1]:
+                    inspect('roster', fail=True)
+            assert inspect('roster') == binding | {'scope': hexof('roster')}
+            query('ALTER TABLE hydra_resource_reserved.takeover_vetoes SET SCHEMA public')
+            inspect('roster', fail=True)
+            assert inspect('binding') == binding
+            query('ALTER TABLE public.takeover_vetoes SET SCHEMA hydra_resource_reserved')
+        else:
+            assert inspect('unused') == binding
+            inspect('unrostered', fail=True)
+            inspect('roster', fail=True)
+        if kind == 'managed':
+            no_work()
+            # A shared charge is a managed commitment even with no local realization.
+            query('CREATE TABLE hydra_resource_reserved.group_evaluation_pool (singleton boolean)')
+            inspect('unused', fail=True)
+            query('''CREATE TABLE hydra_resource_reserved.group_evaluation_lanes (ledger_history text);
+                     CREATE TABLE hydra_resource_reserved.group_evaluation_grants (held boolean)''')
+            assert inspect('unused') == binding
+            grants = 'hydra_resource_reserved.group_evaluation_grants'
+            query(f'INSERT INTO {grants} VALUES (true)')
+            inspect('unused', fail=True)
+            query(f'UPDATE {grants} SET held = false')
+            inspect('unused', fail=True)
+            assert inspect('binding') == binding
+            query(f'DELETE FROM {grants}')
+            query(f'ALTER TABLE {grants} ENABLE ROW LEVEL SECURITY; ALTER TABLE {grants} FORCE ROW LEVEL SECURITY')
+            inspect('unused', fail=True)
+            query(f'ALTER TABLE {grants} NO FORCE ROW LEVEL SECURITY; ALTER TABLE {grants} DISABLE ROW LEVEL SECURITY')
+            assert inspect('unused') == binding
+        if kind == 'journal':
+            query('GRANT USAGE ON SCHEMA hydra_evaluation_journal TO outsider; '
+                  'GRANT SELECT ON hydra_evaluation_journal.authority TO outsider')
+            assert inspect('binding', user='outsider') == binding
+            inspect('unused', user='outsider', fail=True)  # Cannot see attempts.
+            query('REVOKE ALL ON hydra_evaluation_journal.authority FROM outsider; '
+                  'REVOKE ALL ON SCHEMA hydra_evaluation_journal FROM outsider')
+        assert query("SELECT to_regnamespace('hydra_fleet_observer') IS NULL") == 't'
         install(target='managed' if kind != 'managed' else 'source', error='wrong fleet database kind')
         if kind == 'journal':
             query('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC; '
@@ -153,10 +249,16 @@ def exercise(execute, installer):
             query('ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM outsider')
         if kind == 'ledger':
             query("INSERT INTO hydra_resource_reserved.trigger_cursor VALUES (gen_random_uuid(), 'x', 'extra')")
+            inspect('roster', fail=True)
             install(error='no rows returned')
             query("DELETE FROM hydra_resource_reserved.trigger_cursor WHERE scope = 'extra'")
         install()
         meta = json.loads(view('installation'))
+        excluded = {'kind', 'db', 'oid', 'sysId'}
+        if kind == 'ledger':
+            excluded.add('scope')
+        assert binding == {k: v for k, v in meta.items() if k not in excluded}
+        inspect('binding', user=reader, fail=True)
         assert meta['kind'] == kind and meta['db'] == db
         assert meta['oid'] == int(query('SELECT oid FROM pg_database WHERE datname = current_database()'))
         assert meta['sysId'] == query('SELECT system_identifier FROM pg_control_system()')
@@ -176,15 +278,24 @@ def exercise(execute, installer):
         if kind == 'source':
             assert meta['last'] == 9007199254740993 and meta['allocation'] == [1, 2]
             query("INSERT INTO hydra_jobset_run_registry.runs VALUES (1,'scope','trigger','body','binding')")
+            inspect('unused', fail=True)
+            assert inspect('binding') == binding
+            runs = 'ALTER TABLE hydra_jobset_run_registry.runs '
+            query(runs + 'ENABLE ROW LEVEL SECURITY; ' + runs + 'FORCE ROW LEVEL SECURITY')
+            inspect('unused', fail=True)  # A policy hiding every row must not prove emptiness.
+            query(runs + 'NO FORCE ROW LEVEL SECURITY; ' + runs + 'DISABLE ROW LEVEL SECURITY')
             query('SELECT * FROM hydra_jobset_run_registry.runs', user=reader, error='permission denied')
             assert progress()['facts'] == [digest('run', 1, *map(hexof, ['scope', 'trigger', 'body', 'binding']))]
             query('DELETE FROM hydra_jobset_run_registry.allocation')
+            inspect('binding', fail=True)
             assert not any(view(v) for v in ('installation', 'balances', 'progress'))
             continue
         if kind == 'journal':
             query('SELECT * FROM pg_control_system()', user=reader, error='permission denied')
             assert meta['authority'] == 'authority-a' and meta['target'] == ['journal_a', 'service.file']
             query("INSERT INTO hydra_evaluation_journal.attempts VALUES (1,0,'source',false,0,NULL)")
+            inspect('unused', fail=True)
+            assert inspect('binding') == binding
             original = set(progress()['facts'])
             query("INSERT INTO hydra_evaluation_journal.reports VALUES (1,0,0,'report'); "
                   "UPDATE hydra_evaluation_journal.attempts SET next_ordinal=1, outcome='done'")
@@ -198,6 +309,8 @@ def exercise(execute, installer):
         change("""INSERT INTO recoverable_requests VALUES (1,0,'pending',1),(2,0,'unknown',NULL);
                   INSERT INTO recoverable_grants VALUES (1,0,1,0,2,NULL,'descriptor'),(1,0,2,NULL,2,NULL,'extra');
                   INSERT INTO slot_grants VALUES (1,0,1,true,'{0}'),(1,1,2,true,'{0}');""")
+        inspect('unused', fail=True)
+        assert inspect('binding') == binding
         balances(2, 2, 2)  # Equal counts, but different generations for the second pair.
         change("DELETE FROM recoverable_grants WHERE operation=2")
         balances(2, 2, 1)
@@ -255,9 +368,11 @@ def exercise(execute, installer):
         balances(0, 1, 0)
         if kind == 'ledger':
             change("UPDATE trigger_cursor SET lineage=gen_random_uuid()")
+            inspect('roster', fail=True)
         else:
             verify_winner(change, view)
             change('DELETE FROM warm_workers WHERE claimant=10')
+            inspect('binding', fail=True)
         assert not any(view(v) for v in ('installation', 'balances', 'progress'))
 
 

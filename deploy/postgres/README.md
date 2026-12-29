@@ -1,6 +1,56 @@
 # PostgreSQL fleet observer
 
-The `hydra.lib.fleetObserver` flake output is this directory, including both SQL files.
+The `hydra.lib.fleetObserver` flake output is this directory, including its SQL files. Keep the files together for relative includes.
+
+## Read a binding before granting an observer
+
+`fleet-inspect.sql` is a separate **read-only** entry point for the application
+login that already owns or consumes one service. It neither provisions a schema
+nor needs the other databases, a running listener or a new privilege. Run it
+with a fresh psql process and the **proposed** private service file, not a DBA
+login or an observer fallback. Require the service section and its pinned route,
+credentials and TLS policy in that file. Do not inherit ambient libpq options or
+fall back to system services. Set `fleet_database` and `fleet_login` from the
+expected deployment, not by querying the connection. For example:
+
+```sh
+env -i PATH="$PATH" PGCONNECT_TIMEOUT=5 PGSYSCONFDIR=/dev/null PGPASSFILE=/dev/null \
+  PGSERVICEFILE=/run/hydra/controller.conf \
+  psql -XqAtw -d service=ledger_a -v fleet_database=ledger_a -v fleet_login=hydra_control \
+    -v fleet_kind=ledger -v fleet_check=unused -f deploy/postgres/fleet-inspect.sql
+```
+
+Require success **and** one JSON object. The script owns a primary-only,
+repeatable-read, read-only transaction (do not wrap in `-1`). It rejects row
+filters, wrong databases or logins and missing or ambiguous bindings. Each statement
+has a ten-second timeout; bound the whole process separately. Use dedicated,
+trusted Hydra databases and exclude concurrent administration. Neither this
+read nor a set of such reads locks the fleet against a subsequent change.
+
+| `fleet_check` | Required observation |
+| --- | --- |
+| `fresh` | No `hydra_` schema, even an empty one. Returns `{"fresh":true}`; there is no binding or database kind to verify yet. |
+| `binding` | The `installation` fields for `source`, `ledger`, `managed` or `journal`, without `kind`, `db`, `oid`, `sysId` or **ledger** `scope`. Independent of roster state. |
+| `unused` | Same binding, but no source runs, ledger or managed requests, or journal attempts, respectively. Ledgers and managed databases must also lack proposal enrollments and calls; managed databases must lack child bindings and shared evaluation grant history (including inactive rows). The three optional group budget tables must be all present and permanent, or all absent. Ledgers must be `unrostered`. |
+| `unrostered` | Ledger binding with none of the six successor, veto and cursor tables present. |
+| `roster` | Ledger binding plus current roster `scope` (not its moving cursor). Requires all six permanent tables and exactly one matching trigger cursor. |
+
+The six tables are `report_successors`, `predecessor_retirements`,
+`takeover_vetoes`, `successor_selection`, `successor_delivery` and
+`trigger_cursor`. A partial restore, veto-only installation or older five-table
+roster satisfies neither roster predicate. `binding` remains available. Upgrade
+old rosters before checking `roster`: for pooled lanes follow the offline
+`--upgrade-group-budget` procedure in the [evaluator manual](../../docs/manual/HydraDocs/Deployment/Evaluators.lean);
+for unpooled successor rosters use `--install-predecessor-retirements`.
+Neither step is performed by this reader. Expansion can replace the scope.
+
+Compare results with independently retained expectations, including both
+physical journals, their targets and the allowed epoch. `unused` does not
+prove no operation is in flight. `roster` is not an installation receipt or
+verification of every constraint. Neither authorizes replay. After provisioning,
+use the restricted observer below for audits, not the application login.
+
+## Provision the restricted observer
 
 Provision **after** installing both grouped lanes and their successor rosters,
 as the trusted schema owner in each dedicated database. Use a different,
@@ -20,7 +70,7 @@ must be serialized against role, schema and privilege changes. Keep the
 reader free of memberships and access to private application schemas. Do
 not use the installer login for observation.
 
-Keep `fleet-delivery.sql` next to the installer. For a two-lane deployment,
+For a two-lane deployment,
 configure seven sections in a protected, absolute libpq service file:
 `source_a`, `ledger_a`, `journal_a`, `source_b`, `ledger_b`, `journal_b`
 and `managed`. Each points at its own primary database using the observer

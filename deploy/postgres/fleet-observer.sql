@@ -2,22 +2,11 @@
 \set ON_ERROR_STOP on
 SET LOCAL search_path = pg_catalog, pg_temp;
 SET LOCAL hydra_fleet_observer.reader = :'fleet_observer';
-SET LOCAL hydra_fleet_observer.kind = :'fleet_kind';
 
 DO $check$
 DECLARE
   reader pg_roles;
-  registry boolean := to_regnamespace('hydra_jobset_run_registry') IS NOT NULL;
-  reservations boolean := to_regnamespace('hydra_resource_reserved') IS NOT NULL;
-  journal boolean := to_regnamespace('hydra_evaluation_journal') IS NOT NULL;
 BEGIN
-  IF pg_is_in_recovery() OR current_setting('hydra_fleet_observer.kind') IS DISTINCT FROM
-      (CASE WHEN journal AND NOT registry AND NOT reservations THEN 'journal'
-            WHEN NOT journal AND registry AND NOT reservations THEN 'source'
-            WHEN NOT journal AND NOT registry AND reservations THEN 'ledger'
-            WHEN NOT journal AND registry AND reservations THEN 'managed' END) THEN
-    RAISE EXCEPTION 'wrong fleet database kind or not a writer';
-  END IF;
   SELECT * INTO reader FROM pg_roles
     WHERE rolname::text COLLATE "C" = current_setting('hydra_fleet_observer.reader');
   IF NOT FOUND OR NOT reader.rolcanlogin OR reader.rolname IN (current_user, session_user)
@@ -43,11 +32,7 @@ BEGIN
   END IF;
 END $check$;
 
-SELECT :'fleet_kind' = 'source' AS source, :'fleet_kind' = 'ledger' AS ledger,
-       :'fleet_kind' = 'managed' AS managed, :'fleet_kind' = 'journal' AS journal,
-       :'fleet_kind' IN ('source','managed') AS registry,
-       :'fleet_kind' IN ('ledger','managed') AS reservations,
-       has_function_privilege(:'fleet_observer', 'pg_catalog.pg_control_system()', 'EXECUTE') AS live_id
+SELECT has_function_privilege(:'fleet_observer', 'pg_catalog.pg_control_system()', 'EXECUTE') AS live_id
 \gset fleet_
 
 CREATE SCHEMA hydra_fleet_observer;
@@ -64,73 +49,8 @@ CREATE VIEW hydra_fleet_observer._cluster WITH (security_barrier) AS
   SELECT :'installed_id'::text AS id;
 \endif
 
-\if :fleet_registry
-CREATE VIEW hydra_fleet_observer._origin WITH (security_barrier) AS
-  SELECT singleton, ledger, jsonb_build_object(
-    'evaluationOrigin', encode(evaluation, 'hex'), 'realizationOrigin', encode(realization, 'hex'),
-    'ledgerHistory', encode(ledger, 'hex')) AS fields
-  FROM hydra_jobset_run_registry.queue_origin;
-\endif
-
-\if :fleet_reservations
-CREATE VIEW hydra_fleet_observer._pool WITH (security_barrier) AS
-  SELECT singleton, lineage, binding, jsonb_build_object(
-    'lineage', encode(uuid_send(lineage), 'hex'), 'pool', encode(binding, 'hex'),
-    'binding', convert_from(binding, 'UTF8')::jsonb) AS fields
-  FROM hydra_resource_reserved.pool;
-\endif
-
--- Count the entire product before checking the joins: a second, unmatched
--- trigger cursor is not a singleton either. Never pin a moving marker.
-\if :fleet_source
-CREATE VIEW hydra_fleet_observer._pins WITH (security_barrier) AS
-  SELECT o.singleton AND a.singleton AS valid,
-         o.fields || jsonb_build_object('allocation', convert_from(a.manifest, 'UTF8')::jsonb,
-           'first', a.lower_bound, 'last', a.upper_bound) AS fields
-  FROM hydra_fleet_observer._origin o CROSS JOIN hydra_jobset_run_registry.allocation a;
-\elif :fleet_journal
-CREATE VIEW hydra_fleet_observer._pins WITH (security_barrier) AS
-  SELECT singleton AS valid, jsonb_build_object('authority', convert_from(identity, 'UTF8'),
-    'target', convert_from(target, 'UTF8')::jsonb, 'epoch', epoch) AS fields
-  FROM hydra_evaluation_journal.authority;
-\elif :fleet_ledger
-CREATE VIEW hydra_fleet_observer._pins WITH (security_barrier) AS
-  SELECT p.singleton AND r.singleton AND (p.lineage, p.binding) = (r.lineage, r.binding)
-           AND (p.lineage, p.binding) = (c.lineage, c.binding) AND c.id = sha256(c.scope) AS valid,
-         p.fields || jsonb_build_object('policy', convert_from(r.policy, 'UTF8')::jsonb,
-           'scope', encode(c.scope, 'hex')) AS fields
-  FROM hydra_fleet_observer._pool p CROSS JOIN hydra_resource_reserved.report_policy r
-       CROSS JOIN hydra_resource_reserved.trigger_cursor c;
-\elif :fleet_managed
-CREATE VIEW hydra_fleet_observer._pins WITH (security_barrier) AS
-  SELECT o.singleton AND p.singleton AND f.singleton AND d.singleton
-           AND (p.lineage, p.binding) = (f.lineage, f.binding)
-           AND o.ledger = uuid_send(p.lineage)
-           AND (d.history, d.activation) = (f.wire_history, f.scope)
-           AND cardinality(f.claimants) > 0 AND f.claimants = w.roster AS valid,
-         o.fields || p.fields || jsonb_build_object(
-           'fleetHistory', encode(uuid_send(f.lineage), 'hex'),
-           'fleetBinding', convert_from(f.binding, 'UTF8')::jsonb,
-           'wireHistory', encode(f.wire_history, 'hex'), 'scope', encode(f.scope, 'hex'),
-           'scalerElection', EXISTS (
-             SELECT FROM pg_trigger t JOIN pg_proc fn ON fn.oid = t.tgfoid
-             WHERE t.tgrelid = 'hydra_resource_reserved.warm_fleet'::regclass
-               AND t.tgname = 'elected_epoch' AND t.tgenabled IN ('O','A')
-               AND fn.pronamespace = 'hydra_resource_reserved'::regnamespace
-               AND fn.proname = 'require_election' AND fn.pronargs = 0),
-           'workers', w.roster::text[], 'claimants', f.claimants::text[],
-           'history', encode(d.history, 'hex'), 'activation', encode(d.activation, 'hex')) AS fields
-  FROM hydra_fleet_observer._origin o CROSS JOIN hydra_fleet_observer._pool p
-       CROSS JOIN hydra_resource_reserved.warm_fleet f CROSS JOIN hydra_executor_directory.pin d
-       CROSS JOIN (SELECT array_agg(claimant ORDER BY claimant) AS roster
-                   FROM hydra_resource_reserved.warm_workers) w;
-\endif
-
-CREATE VIEW hydra_fleet_observer.installation WITH (security_barrier) AS
-  SELECT jsonb_build_object('kind', :'fleet_kind', 'db', current_database(),
-    'oid', (SELECT oid::bigint FROM pg_database WHERE datname = current_database()),
-    'sysId', (SELECT id FROM hydra_fleet_observer._cluster)) || (jsonb_agg(fields) -> 0) AS evidence
-  FROM hydra_fleet_observer._pins HAVING count(*) = 1 AND bool_and(valid);
+\set fleet_install true
+\ir fleet-binding.sql
 -- Force validation before any grants. \gset rejects an empty binding.
 SELECT true AS fleet_bound FROM hydra_fleet_observer.installation WHERE evidence IS NOT NULL \gset
 
