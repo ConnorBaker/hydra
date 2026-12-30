@@ -160,13 +160,12 @@ public theorem classification {er dr current rule limits mk g page item msg actu
         Sql.encodeBlob l.policyBytes = hex → ManagedWarm.classify l (mk charges) g page = .ok item := by
   apply Triple.of_ok accepted; unfold verifyItemClassification
   set_option experimental.vcgen true in vcgen
-  rename_i resolved classified raw read parse checked eq done
-  cases eq; cases done
-  refine ⟨_, _, resolved, ?_⟩
+  subst_vars
+  refine ⟨_, _, ‹_›, ?_⟩
   intro l same bytes
-  unfold ManagedWarm.Transfer.policyBytes at bytes
-  simp only [ManagedWarm.classify, same, classified, bind, Except.bind, read, parse, bytes]
-  exact congrArg Except.ok (of_decide_eq_true checked)
+  unfold ManagedWarm.classify
+  rw [same, bytes]
+  exact (of_decide_eq_true ‹_›) ▸ ‹_›
 
 /-- A missing activation table *and* missing guard looks like a plain installation.
 Conversely the accepted positive reply carries no inventory or insert-trigger check. -/
@@ -213,22 +212,22 @@ insert branch, even at an unchanged binding. This does not establish SQL effects
 public theorem sameConfigRetry (oldBinding targetBinding observed : String) (oldRoster newRoster : Bool)
     (binding : observed = targetBinding) :
     let alreadyExpanded := observed == targetBinding && newRoster
-    let needPoolUpdate := !alreadyExpanded && observed == oldBinding && (oldRoster || newRoster)
+    let needPoolUpdate := !alreadyExpanded && observed == oldBinding && oldRoster
     (#[19,20].filter (! (#[19] : Array UInt64).contains ·)) = #[20] ∧
     (alreadyExpanded = true ↔ newRoster = true) ∧
     (needPoolUpdate = true ↔ newRoster = false ∧ targetBinding = oldBinding ∧ oldRoster = true) := by
   cases newRoster <;> simp [binding]
 
-/-- Actual success uses `prepareLanes`'s single returned destination in every receipt,
-not the destination stored in each input lane. -/
+/-- Success retains each lane’s service targets. Sharing a logical fleet is
+not permission to substitute the first lane’s database credentials. -/
 public def ReturnedTargets (psql : System.FilePath) (cfg : Config) (validate : Array Limit → Rule → Except String Unit) : Prop :=
   ∀ s t receipt, expandGroup psql cfg validate s = .ok receipt t →
     ∃ dest wire scope old new limits expanded lanes,
       prepareLanes cfg validate = .ok (dest, wire, scope, old, new, limits, expanded, lanes) ∧
-      let first := (toJson dest).setObjVal! "resourceLimits" (toJson expanded)
       receipt = Json.mkObj [("lanes", toJson (lanes.map fun lane =>
-        let q := ((toJson lane.queue).setObjVal! "destination" first).setObjVal! "rule" (toJson lane.newRule)
-        lane.receipt.setObjVal! "managedWarmQueue" q))]
+        let dst := { lane.queue.destination with resourceLimits := expanded }
+        let q := { lane.queue with destination := dst, rule := lane.newRule }
+        lane.receipt.setObjVal! "managedWarmQueue" q.receipt))]
 
 public theorem returnedTargets (psql : System.FilePath) (cfg : Config) (validate : Array Limit → Rule → Except String Unit) :
     ReturnedTargets psql cfg validate := by
@@ -353,7 +352,8 @@ public def MigrationCut (expected : Bool) (calls : Calls) (fleet : World → Str
       (∀ key, key ≠ l.oldPolicyBytes → previous key = (policy s l.project l.jobset).2 key)
     let updated := fun l : ParsedLane =>
       let dst := { l.queue.destination with resourceLimits := expanded }
-      l.receipt.setObjVal! "managedWarmQueue" (toJson { l.queue with destination := dst, rule := l.newRule })
+      let q := { l.queue with destination := dst, rule := l.newRule }
+    l.receipt.setObjVal! "managedWarmQueue" q.receipt
     (fleet s).1 = dest.ledgerHistory ∧ (fleet s).2.1 = binding limits ∧ (fleet s).2.2.1 = old.qsort (· < ·) ∧
     (∀ l ∈ lanes, (policy s l.project l.jobset).1 = l.oldPolicyBytes ∧
       (∀ p ∈ l.oldRule.placements, p ∈ l.newRule.placements)) ∧

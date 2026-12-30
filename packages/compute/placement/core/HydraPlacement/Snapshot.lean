@@ -213,7 +213,8 @@ private theorem limits_of_resource_check (resources : List Resource) (message : 
       · apply ih _ resource contained
         simpa [List.forIn_cons, over, Bind.bind, Except.bind, Pure.pure, Except.pure] using checked
 
-private theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot = .ok ()) :
+/-- Even resources unused by every offer have their outstanding load checked. -/
+public theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot = .ok ()) :
     ∀ dimension : Fin snapshot.resources.size, (snapshot.resources[dimension.val]).held ≤
       (snapshot.resources[dimension.val]).limit := by
   unfold check at checked

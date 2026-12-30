@@ -104,22 +104,11 @@ private def releaseSlotSql (parent : String) (op : UInt64) : String :=
     SELECT count(*)::text FROM released"
 
 private def verifyFrozenPrefix (l : Transfer grouped) (d : Discovery) (requireTicket : Bool := true) : IO Unit := do
-  let rows := d.receipt.retained.reports.toList.map fun row =>
-    s!"({row.ordinal}, {Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8}, {Hydra.Sql.Postgres.sqlBytes (toJson row.report.1.name).compress.toUTF8})"
-  let parent := PostgresSql.parentKey d.receipt.original.call.key
-  let valuesCheck := if rows.isEmpty then "" else s!"
-      AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
-        SELECT ordinal, report, name FROM {table}.report_rows
-        WHERE {parent} AND operation = {d.receipt.original.call.operation})"
+  let parent := parent d.receipt
   let ticketCheck := if requireTicket then s!"
       AND EXISTS (SELECT 1 FROM {table}.successor_selection WHERE {parent})
       AND EXISTS (SELECT 1 FROM {table}.successor_delivery WHERE {parent})" else ""
-  Hydra.Sql.checkReply l.tx s!"SELECT 'ok'
-    WHERE EXISTS (SELECT 1 FROM {table}.report_cursor
-      WHERE {parent} AND operation = {d.receipt.original.call.operation}
-        AND frontier = {d.intent.frontier} AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-      AND (SELECT count(*) FROM {table}.report_rows
-        WHERE {parent} AND operation = {d.receipt.original.call.operation}) = {d.intent.frontier}{valuesCheck}{ticketCheck}"
+  Hydra.Sql.checkReply l.tx s!"SELECT 'ok' WHERE {frozenPrefix d.receipt d.intent.frontier}{ticketCheck}"
     "ok" "grouped successor frozen prefix, ticket, or delivery changed" true
 
 private def successorUnmatchedOrFailed {target : JournalAuthority.Id}
@@ -165,7 +154,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     (groupBudget : Option GroupEvaluationBudget.Policy := none)
     (groupService : Option Hydra.Sql.Postgres.Service := none) : IO SuccessorOutcome := do
   let link ← verifiedGroup l
-  let some d ← discoverWith link scope placement original target token mkRender
+  let some d ← discover link scope placement original target token mkRender
     | throw (IO.userError "missing grouped successor transfer")
   let hasTicket ← Selection.ticketState link d.receipt.original.call.key
   let requireTicket ← match hasTicket with
@@ -187,24 +176,22 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   unless winner.row.assignment == 1 && winner.row.call.operation == d.receipt.successor.operation do
     throw (IO.userError "grouped successor is not the winning assignment")
   let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
-  match view.entry with
-  | .terminal 1 _ =>
-    let released ← if winner.held then store.authority.release d.receipt.successor.key 1 else pure false
-    Reconcile.syncGroupBudget link groupBudget groupService
-    verifyFrozenPrefix link d requireTicket
-    return .settled d.receipt.successor.key d.receipt.successor.operation .alreadyCommitted released
-  | .pending (some 1) =>
-    match ← NamedCapacity.settle decode store (.bound replacement) d.receipt.successor quiescent with
-    | .ok .open => return .open
-    | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) => return .awaitingQuiescence
-    | .ok (.settled _ decision released) =>
-      Reconcile.syncGroupBudget link groupBudget groupService
-      verifyFrozenPrefix link d requireTicket
-      return .settled d.receipt.successor.key d.receipt.successor.operation decision released
-    | .error err =>
-      throw (IO.userError s!"grouped successor settlement refused: {formatWorkError err}")
-  | _ =>
-    throw (IO.userError "unexpected grouped successor decision state")
+  let (decision, released) ← match view.entry with
+    | .terminal 1 _ =>
+      let released ← if winner.held then store.authority.release d.receipt.successor.key 1 else pure false
+      pure (.alreadyCommitted, released)
+    | .pending (some 1) =>
+      match ← NamedCapacity.settle decode store (.bound replacement) d.receipt.successor quiescent with
+      | .ok .open => return .open
+      | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) => return .awaitingQuiescence
+      | .ok (.settled _ decision released) => pure (decision, released)
+      | .error err =>
+        throw (IO.userError s!"grouped successor settlement refused: {formatWorkError err}")
+    | _ =>
+      throw (IO.userError "unexpected grouped successor decision state")
+  Reconcile.syncGroupBudget link groupBudget groupService
+  verifyFrozenPrefix link d requireTicket
+  return .settled d.receipt.successor.key d.receipt.successor.operation decision released
 
 private def readExistingRetirement (l : Transfer grouped) (key : Key) :
     IO (Option (String × ByteArray × Bool)) := OptionT.run do
@@ -298,6 +285,23 @@ private def commitRetirementAt (l : Transfer grouped) (key : Key) (pred succ : U
     {releaseSlotSql parent pred}" false
   parseReleaseCount "invalid predecessor retirement release count" answer
 
+-- Replay checks immutable evidence before contacting the old producer.
+-- A saved retirement with a remaining hold still needs the guarded commit.
+private def retire (link : GroupLink) (g : Grant) (succ : UInt64) (frontier : Nat)
+    {original : JournalAuthority.Id} (source : Option (Protected ε original))
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (ev : PredecessorEvidence)
+    (missing conflict : String) : IO PredecessorResult := do
+  let key := g.call.key; let pred := g.call.operation
+  let (mode, bytes, commit) ← match ← readExistingRetirement link key with
+    | some (mode, bytes, held) =>
+      checkEvidenceMatches mode bytes ev conflict
+      pure (mode, bytes, held)
+    | none =>
+      let (mode, bytes) ← resolvePredecessorEvidence source g decode quiescent ev missing
+      pure (mode, bytes, true)
+  let released ← if commit then commitRetirementAt link key pred succ frontier mode bytes else pure false
+  return ⟨key, pred, mode, released⟩
+
 /-- Retire a superseded assignment-0 grouped predecessor evaluation using
 authoritative journal quiescence/fence evidence or explicit external
 termination evidence. Never releases on RPC timeout, never modifies the
@@ -309,28 +313,18 @@ public def retirePredecessorGroup (l : GroupLink) (scope : String)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (token : ByteArray) (ev : PredecessorEvidence)
     (groupBudget : Option GroupEvaluationBudget.Policy := none)
-    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO PredecessorResult := do
+    (groupService : Option Hydra.Sql.Postgres.Service := none)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO PredecessorResult := do
   let link ← verifiedGroup l
-  let some d ← discover link scope placement original target token
+  let some d ← discover link scope placement original target token mkRender
     | throw (IO.userError "missing grouped successor transfer")
   let some winner := d.decision.winner | throw (IO.userError "missing grouped successor winner")
   unless winner.row.assignment == 1 && winner.row.call.operation == d.receipt.successor.operation do
     throw (IO.userError "cannot retire an active predecessor that has not been superseded")
-  let key := d.receipt.original.call.key
-  let pred := d.receipt.original.call.operation
-  let succ := d.receipt.successor.operation
-  let frontier := d.intent.frontier
-  -- Idempotent replay checks existing immutable retirement before contacting any producer.
-  if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
-    checkEvidenceMatches savedMode savedBytes ev "conflicting predecessor retirement evidence"
-    let released ← if stillHeld then commitRetirementAt link key pred succ frontier savedMode savedBytes else pure false
-    Reconcile.syncGroupBudget link groupBudget groupService
-    return ⟨key, pred, savedMode, released⟩
-  let (mode, evBytes) ← resolvePredecessorEvidence source d.receipt.original decode quiescent ev
-    "original evaluator route is required for journal-quiescent retirement"
-  let released ← commitRetirementAt link key pred succ frontier mode evBytes
+  let result ← retire link d.receipt.original d.receipt.successor.operation d.intent.frontier source decode quiescent ev
+    "original evaluator route is required for journal-quiescent retirement" "conflicting predecessor retirement evidence"
   Reconcile.syncGroupBudget link groupBudget groupService
-  return ⟨key, pred, mode, released⟩
+  return result
 
 /-- Outcome of disposing an abandoned assignment-0 evaluation (H12). -/
 public structure AbandonedResult where
@@ -514,12 +508,11 @@ public def revokeSuccessorLease (l : GroupLink) (scope : String) (placement : Ev
 private def takeoverStatement (link : GroupLink) (intent : Intent) (receipt : Receipt)
     (retireMode : String) (retireEvBytes : ByteArray) (guard : String)
     (limits : Array ResourceReservation.Limit) (demand : String) (lease : Option String) : String :=
-  let (g, page, nextCall) := (receipt.original, receipt.retained, receipt.successor)
+  let (g, nextCall) := (receipt.original, receipt.successor)
   let (key, pred, nextOp, frontier) := (g.call.key, g.call.operation, intent.operation, intent.frontier)
   let parent := PostgresSql.parentKey key
   let transferEvSql := evidence link intent receipt
   let retireEvSql := Hydra.Sql.Postgres.sqlBytes retireEvBytes
-  let rowBlobs := page.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
   let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
   let nextDescSql := Hydra.Sql.Postgres.sqlBytes nextCall.request.descriptor.toUTF8
   s!"{ResourceReservedPostgres.lock}
@@ -555,12 +548,7 @@ private def takeoverStatement (link : GroupLink) (intent : Intent) (receipt : Re
           VALUES ({key.request}, {key.generation}, {pred});
         seeded := true;
       END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.report_cursor
-          WHERE {parent} AND operation = {pred} AND frontier = {frontier}
-            AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-        OR ARRAY(SELECT report FROM {table}.report_rows
-            WHERE {parent} AND operation = {pred} ORDER BY ordinal)
-          <> ARRAY[{String.intercalate "," rowBlobs}]::bytea[] THEN
+      IF {changedPrefix receipt frontier} THEN
         RAISE EXCEPTION 'changed or sealed predecessor cursor or prefix';
       END IF;
       IF EXISTS (SELECT 1 FROM {table}.report_rows
@@ -641,23 +629,17 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     let savedSucc ← Hydra.Sql.decodeUInt64 savedSuccStr
     unless savedPred == pred do
       throw (IO.userError "existing successor transfer references a different predecessor")
-    let some discovered ← Successor.discoverWith link scope placement original target token mkRender
+    let some discovered ← Successor.discover link scope placement original target token mkRender
       | throw (IO.userError "missing or mismatched existing successor transfer")
     unless discovered.receipt.original.call.operation == pred &&
         discovered.receipt.successor.operation == savedSucc &&
         discovered.producer.authority == target.val do
       throw (IO.userError "existing successor transfer does not match requested replacement authority")
     let (_, frontier) ← readCursorForTakeover link g
-    if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
-      checkEvidenceMatches savedMode savedBytes ev
-      let released ← if stillHeld then commitRetirementAt link key pred savedSucc frontier savedMode savedBytes else pure false
-      Reconcile.syncGroupBudget link groupBudget groupService
-      return ⟨key, pred, savedSucc, frontier, false, false, released, savedMode⟩
-    let (mode, evBytes) ← resolvePredecessorEvidence source g decode quiescent ev
-      "original evaluator route is required for journal-fenced takeover"
-    let released ← commitRetirementAt link key pred savedSucc frontier mode evBytes
+    let result ← retire link g savedSucc frontier source decode quiescent ev
+      "original evaluator route is required for journal-fenced takeover" "conflicting retirement or disposal evidence"
     Reconcile.syncGroupBudget link groupBudget groupService
-    return ⟨key, pred, savedSucc, frontier, false, false, released, mode⟩
+    return ⟨key, pred, savedSucc, frontier, false, false, result.released, result.mode⟩
   let hasAbandoned ← link.tx s!"SELECT to_regclass('{table}.abandoned_evaluations') IS NOT NULL" true
   if hasAbandoned == "t" then
     if (← link.tx s!"SELECT EXISTS (SELECT 1 FROM {table}.abandoned_evaluations WHERE {parent})" true) == "t" then

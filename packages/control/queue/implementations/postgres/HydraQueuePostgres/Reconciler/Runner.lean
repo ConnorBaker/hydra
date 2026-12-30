@@ -165,7 +165,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     let (source?, ev) ← parseEvidenceSpec env spec
     let res ← Successor.Settlement.retirePredecessorGroup link env.scope c.evaluationPlacement
       (original := env.id) (target := target) source? env.hooks.executionDecoder
-      quiescent token.toUTF8 ev c.evaluationGroupBudget (some env.groupService)
+      quiescent token.toUTF8 ev c.evaluationGroupBudget (some env.groupService) mkRender
     IO.println (Json.mkObj <| [("status", .str "retired")] ++ keyFields res.key ++
       [("operation", toJson (toString res.predecessor)), ("mode", toJson res.mode), ("released", toJson res.released)]).compress
     return

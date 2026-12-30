@@ -203,16 +203,6 @@ open ReportStream (Reports)
 
 variable {S R O N J D I K P : Type}
 
-private theorem kept [DecidableEq N] [DecidableEq J] [DecidableEq D]
-    {state : State N J D O} {k : Nat} {x : N × Except D J}
-    (h : state.reports.positions[k]? = some x) (suffix : List (Event N J D O)) :
-    (state.run suffix).reports.positions[k]? = some x := by
-  induction suffix generalizing state with
-  | nil => exact h
-  | cons event _ ih =>
-    refine ih ?_; cases event with | ended => exact h | report p n a => ?_
-    simp only [State.deliver]; by_cases same : p = k <;> [(subst p; rwa [Reports.receive_occupied _ _ _ _ h]); rwa [Reports.receive_other _ _ _ _ _ _ same]]
-
 private theorem pending [DecidableEq N] [DecidableEq J] [DecidableEq D]
     (state : State N J D O) (rows : List (ReportAt R)) (interpret : R → N × Except D J) :
     (state.run (rows.map fun r => .report r.ordinal (interpret r.report).1 (interpret r.report).2)).marker = state.marker := by
@@ -244,7 +234,8 @@ public theorem interrupted [DecidableEq S] [DecidableEq O] [DecidableEq R]
     fun later => ?_⟩
   simp only [Progress.delivery, head, List.map_cons, positive, List.cons_append]
   apply Reports.lookup_present_of_received _ _ _ row.ordinal
-  apply kept (state := (State.initial : State N J D O).deliver (.report row.ordinal name (.ok job)))
+  refine State.run_retains ((State.initial : State N J D O).deliver (.report row.ordinal name (.ok job)))
+    _ (.report row.ordinal name (.ok job)) ?_
   exact Reports.receive_fresh Reports.empty none row.ordinal name (.ok job) rfl (by simp [Reports.empty]) (by simp [Reports.empty])
 
 /-- A completed open poll delivers an end event at the retained count.

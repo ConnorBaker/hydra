@@ -20,16 +20,16 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
 - [Reservation and completion](../manual/HydraDocs/Implementation/Completion.lean#L70): retirement and
   comparison are alternatives for one immutable operation binding. A row before commit is insufficient.
   Check the native commit result or the adapter's final confirmation; recover uncertain effects by identity.
-- [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L106):
+- [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L111):
   the request determines the response type. Validate the wire kind, position and byte bounds separately.
   Reindex charges by name without equating absence to an explicit zero.
-- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L138): an acquisition must refer to
+- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L158): an acquisition must refer to
   the held winner and exact occurrence. It does not establish physical entry, exit or release.
 
-- [Registry ownership](../manual/HydraDocs/Recovery.lean#L110): check the ordered assignment per shared
+- [Registry ownership](../manual/HydraDocs/Recovery.lean#L115): check the ordered assignment per shared
   journal or ledger, not per connected component. Binding bytes discard manifest order, preflight does not.
   Inspect generated code too: the old negative separation guard was recomputed inside the field scan.
-- [Exact closures](../manual/HydraDocs/Implementation/Stores.lean#L112): mark on discovery, not expansion.
+- [Exact closures](../manual/HydraDocs/Implementation/Stores.lean#L116): mark on discovery, not expansion.
   Reject dangling references even when metadata and the offered answer both omit the target. See the
   manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L102).
 - [Evidence boundaries](../manual/HydraDocs/Deployment.lean#L251): distinguish intent, authenticated
@@ -38,10 +38,20 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
 
 - [Nix documents](../manual/HydraDocs/Implementation/Stores.lean#L85): preserve duplicates when indexing. The CLI reads the first;
   checked evidence requires exactly one. Keep the original work and document together through terminal replay.
-- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L118):
+- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L122):
   interpret checked fields once. A command fixes the reply type, not the peer, invocation or commitment.
-- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L122): share a winner only inside one generation snapshot.
+- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L126): share a winner only inside one generation snapshot.
   Keep each comparison and hold, and check the later success receipt independently.
+
+- [Direct first fit](../manual/HydraDocs/Implementation/Placement.lean#L98) and [ordered worker requests](../manual/HydraDocs/Implementation/Stores.lean#L89):
+  share the checked ordered observation, not a matrix of mostly zero charges or a repeated set conversion.
+  Keep advisory prices, malformed-input behavior, and independent destination checks.
+- [Serial capture and raw journal batching](../manual/HydraDocs/Implementation/Evaluation.lean#L103): a stream callback
+  needs its own receipt. The overlap law is about final state and contents at one history, not isolation.
+- [PostgreSQL waits and transfer recovery](../manual/HydraDocs/Deployment/Queue.lean#L96): distinguish a detected
+  cycle, a waiter, a stale progress report and a committed but interrupted producer. Expansion remains fenced.
+  Old work retains exactly its old alternatives; compare the complete current roster separately. See the
+  [controlled schedules and limitations](postgres-progress.md).
 
 The Carbon target is a projection, not a lower bound. Track implementation, services, proofs, manual and
 fixtures separately. Compare operations and retained storage, including sparse lookups, copies and extra

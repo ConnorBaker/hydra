@@ -8,7 +8,7 @@ original mixed rows under the process command and caller-attested context. -/
 namespace Hydra.Evaluator.IetsInventoryLive
 
 open Lean
-open Journal (Attempt Store)
+open Journal (Attempt Writer)
 open ShardPlanner (Geometry)
 
 /-- Pass one bound source after the collector options. -/
@@ -90,7 +90,7 @@ public def prepare {geometry : Geometry} (authority : String) (attempt : Attempt
 accepted row is committed before the callback returns. The limit applies to
 all physical rows, including diagnostics and inventories. If exceeded, the
 previously committed prefix remains available without a terminal marker. -/
-public def Command.capture {geometry : Geometry} (command : Command geometry) (store : Store ByteArray ByteArray ByteArray)
+public def Command.capture {geometry : Geometry} (command : Command geometry) (store : Writer ByteArray ByteArray ByteArray)
     (producer : IetsInventory.Producer) (rowLimit : Nat) (processes : Option Iets.Processes := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) :=
   IetsInventoryJournal.capture store ⟨producer, command.chunk⟩ fun append => do
@@ -102,7 +102,7 @@ public def Command.capture {geometry : Geometry} (command : Command geometry) (s
       accepted.set (count + 1)) processes command.controlled
 
 /-- Capture with the binding created for the headless launch. -/
-public def capture {geometry : Geometry} (store : Store ByteArray ByteArray ByteArray)
+public def capture {geometry : Geometry} (store : Writer ByteArray ByteArray ByteArray)
     (launch : Launch geometry) (rowLimit : Nat) (processes : Option Iets.Processes := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) :=
   launch.command.capture store launch.invocation.producer rowLimit processes

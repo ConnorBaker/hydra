@@ -31,7 +31,7 @@ private def transferCut (config : Config) (root : System.FilePath) (raw : ByteAr
   let interrupted := { journal .appended with append := fun _ _ bytes => do
     committed.set (some bytes)
     throw (IO.userError "lost append reply") }
-  let drop := fun (writer : Store ByteArray ByteArray ByteArray) => do
+  let drop := fun (writer : Writer ByteArray ByteArray ByteArray) => do
     committed.set none
     let .error _ ← (writer.append attempt 0 raw).toBaseIO | throw (IO.userError "append replied")
     require ((← committed.get) == some raw) "lost reply changed the committed report"
@@ -121,6 +121,19 @@ def main (args : List String) : IO Unit := do
       (fun _ => some "done".toUTF8)
     | throw (IO.userError "missing key did not block selected publication")
   require ((← rows.get).isEmpty && (← terminal.get).isNone) "publication failure appended or sealed"
+  -- A backend can catch the rejection and try another, oversized event. The
+  -- first verdict must stick, without offering the suffix or sealing.
+  let refusing := { observing with append := fun _ position bytes => do
+    rows.modify (·.push (position, bytes))
+    return .conflict }
+  let .error (.appendRejected 0 .conflict) ← Capture.runStream
+      (beforeAppend config (some diagnostic.size) refusing) ⟨2, 2⟩ "bound".toUTF8
+      (fun emit => do
+        discard (emit diagnostic).toBaseIO
+        discard (emit (diagnostic.push 0)).toBaseIO) id (fun _ => some "done".toUTF8)
+    | throw (IO.userError "later admission failure masked the first rejection")
+  require ((← rows.get) == #[(0, diagnostic)] && (← terminal.get).isNone) "continued after conflict"
+  rows.set #[]
   let pass := beforeAppend config none observing
   let unselected := (raw.replace "selected" "ignored").toUTF8
   for bytes in [unselected, diagnostic] do

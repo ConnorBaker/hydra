@@ -4,8 +4,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraQueuePostgres.Cursor
-import Std.Data.ExtTreeMap.Basic
-import Std.Data.HashSet
+import HydraFoundation.Distinct
 
 /-! The evaluator owns the checkpoint. Only the warm destination registers
 and enrolls a child. Supply the route and live native pin from the same
@@ -146,16 +145,22 @@ public def install (l : Link) : IO Unit := do
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
   provision l.tx l.policy
 
+-- The policy in the citation belongs to the original classification,
+-- even when the live destination has since expanded.
+private def classifyWithPolicy (rule : Rule) (policyHex : Thunk String) (render : Render)
+    (g : Grant) (page : Page) : Except String SelectedIntent := do
+  let item ← Early.classifyAt page.start g rule render page
+  let citation ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid warm citation" item.evidence)
+  let parent := toJson (policyHex.get, g.call.key.request, g.call.key.generation)
+  return {item with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
+
 /-- Extend the ordinary citation and raw selected line with both immutable
 rosters, the Start audience and the original parent request and generation.
 The ordinary citation already includes the operation and assignment, and
 its firstEvaluation field contains the claimant and charged descriptor. -/
 public def classify (l : Transfer grouped) (render : Render) (g : Grant) (page : Page) :
-    Except String SelectedIntent := do
-  let item ← Early.classifyAt page.start g l.rule render page
-  let citation ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid warm citation" item.evidence)
-  let parent := toJson (Hydra.Sql.encodeBlob l.policy.policy, g.call.key.request, g.call.key.generation)
-  return {item with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
+    Except String SelectedIntent :=
+  classifyWithPolicy l.rule (Hydra.Sql.encodeBlob l.policyBytes) render g page
 
 private def prepare (l : Link) (g : Grant) {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor := do
   l.verify
@@ -204,47 +209,31 @@ public def registeredSelection (l : Transfer grouped) (render : Render) (g : Gra
   unless saved = item do throw (IO.userError changedMsg)
   return (item, key)
 
+-- Check every returned name against the request, even when the ordinal
+-- readback is disabled for a batch. SQL deduplication is not authority.
 private def priorBatch (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position)
-    (names : Array (List String)) (verifyEach : Bool := false) :
-    IO (Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare) := do
-  if p.next == 0 || names.isEmpty then return {}
+    (names : Array (List String)) (value : Journal.ReportAt (Iets.Report × String) → α)
+    (verifyEach : Bool) : IO (Std.HashMap (List String) α) := do
+  let names := if names.size == 1 then names else names.distinct
   let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (priorNamesStatement l.policy g names)) true))
   unless snapshot.position = p do throw (IO.userError "changed report frontier")
-  let mut result : Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare := {}
-  for (ordinal, bytes) in snapshot.rows do
-    let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
-    if result.contains event.1.name then throw (IO.userError "ambiguous prior report")
-    unless ordinal < p.next && names.contains event.1.name do throw (IO.userError "crossed report index")
-    let row := Journal.ReportAt.mk ordinal event
-    if verifyEach then
-      unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, ⟨work.attempt, work.source, ordinal, #[row], none⟩⟩) = some p do
-        throw (IO.userError "changed prior report")
-    result := result.insert event.1.name row
-  return result
+  names.withMembership snapshot.rows.length fun requested => do
+    let mut result : Std.HashMap (List String) α := {}
+    for (ordinal, bytes) in snapshot.rows do
+      let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
+      let row := Journal.ReportAt.mk ordinal event
+      let (duplicate, next) := result.containsThenInsertIfNew event.1.name (value row)
+      if duplicate then throw (IO.userError "ambiguous prior report")
+      unless ordinal < p.next && requested event.1.name do throw (IO.userError "crossed report index")
+      if verifyEach then
+        unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, ⟨work.attempt, work.source, ordinal, #[row], none⟩⟩) = some p do
+          throw (IO.userError "changed prior report")
+      result := next
+    return result
 
-private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
-    IO (Option (Journal.ReportAt (Iets.Report × String))) := do
-  return (← priorBatch l g work p #[name] true)[name]?
-
-private def compatibleBatch (g : Grant) (work : Descriptor)
-    (priors : Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare)
-    (rows : Array (Journal.ReportAt (Iets.Report × String))) : Except String Unit := do
-  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
-      IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
-  let mut seeded : Std.HashSet (List String) := {}
-  for row in rows do
-    let name := row.report.1.name
-    if !seeded.contains name then
-      seeded := seeded.insert name
-      if let some first := priors[name]? then
-        let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
-          work.attempt table ⟨first.ordinal, first.report.1.name, first.report.1.result⟩
-          | throw "conflicting managed evaluation report"
-        table := next
-    let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
-      work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
-      | throw "conflicting managed evaluation report"
-    table := next
+private def priorOrdinal (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) : IO (Option Nat) := do
+  if p.next == 0 then return none
+  return (← priorBatch l g work p #[l.rule.name] (·.ordinal) true)[l.rule.name]?
 
 /-- The last retained selection is replayed in place. An unselected
 prefix continues at its exclusive frontier. -/
@@ -254,9 +243,6 @@ public def resume (l : Transfer grouped) (work : Descriptor) (snapshot : Snapsho
     return 0
   let [row] := (← lastPage work snapshot).reports.toList | throw "missing frontier report"
   return if row.report.1.name == l.rule.name then row.ordinal else snapshot.position.next
-
-private def earlier (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) :=
-  if p.next == 0 then pure none else prior l g work p l.rule.name
 
 /-- Use the exact checkpoint predecessor for a new selection. A completed
 producer may have emitted more reports. Only the prefix through this
@@ -269,7 +255,7 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
   unless (p.terminal.isNone || decide (p.terminal = page.terminal)) && page.terminal.all (fun m => page.start < m.reportCount) do
     throw (IO.userError "invalid producer marker")
   if p.next == page.start then
-    unless (← earlier l g work p).isNone do throw (IO.userError "earlier selected name")
+    unless (← priorOrdinal l g work p).isNone do throw (IO.userError "earlier selected name")
     let rows ← inventory l work.attempt
     unless rows.any (fun pair => decide (pair.1 = item)) || (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
       throw (IO.userError "unconfirmed managed selection")
@@ -277,11 +263,17 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
   unless (← inventory l work.attempt).any (fun pair => decide (pair.1 = item)) do throw (IO.userError "missing managed registration")
   unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
   if page.start != 0 then
-    let some original ← prior l g work p l.rule.name | throw (IO.userError "missing retained selection")
-    unless original.ordinal == page.start do throw (IO.userError "changed selected ordinal")
+    let some original ← priorOrdinal l g work p | throw (IO.userError "missing retained selection")
+    unless original == page.start do throw (IO.userError "changed selected ordinal")
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
     throw (IO.userError "different retained selection")
   return none
+
+private def commitPrefix (l : Transfer grouped) (g : Grant) (before : Position) (page : Page) : IO Unit := do
+  preflight l.tx l.policy g true
+  append l.tx l.policy g ⟨before, page⟩
+  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
+    throw (IO.userError "unconfirmed managed prefix")
 
 private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
     (before : Position) (page : Page) (singleStep : Bool := false) : IO Unit := do
@@ -290,19 +282,18 @@ private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
       page.reports.all (fun row => row.report.1.name != l.rule.name) &&
       page.start == before.next && (← inventory l work.attempt).isEmpty do
     throw (IO.userError "cannot skip a managed selection")
-  let mut seen : Std.HashSet (List String) := {}
-  let mut distinctNames : Array (List String) := #[]
+  -- The prior lookup supplies exactly the restriction of the open ingestion
+  -- table to this page. Replay every new row, not just one per name.
+  let reports ← if before.next == 0 then pure {} else
+    priorBatch l g work before (page.reports.map (·.report.1.name)) (·.report.1.result) singleStep
+  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
+      IetsJournal.TerminalOutcome := ⟨⟨g.call, work.source, work.authority⟩, reports, .open⟩
   for row in page.reports do
-    let name := row.report.1.name
-    unless seen.contains name do
-      seen := seen.insert name
-      distinctNames := distinctNames.push name
-  let priors ← priorBatch l g work before distinctNames singleStep
-  IO.ofExcept (compatibleBatch g work priors page.reports)
-  preflight l.tx l.policy g true
-  append l.tx l.policy g ⟨before, page⟩
-  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
-    throw (IO.userError "unconfirmed managed prefix")
+    let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+      work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
+      | throw (IO.userError "conflicting managed evaluation report")
+    table := next
+  commitPrefix l g before page
 
 private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (pageLimit : Nat := 128) (singleStep : Bool := false) :
@@ -323,9 +314,7 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
     if !singleStep && page.reports.isEmpty && start == before.next && before.terminal.isNone &&
         page.terminal.any (fun m => m.reportCount == before.next) then
       unless (← inventory l work.attempt).isEmpty do throw (IO.userError "cannot skip a managed selection")
-      preflight l.tx l.policy g true
-      append l.tx l.policy g ⟨before, page⟩
-      unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do throw (IO.userError "unconfirmed managed prefix")
+      commitPrefix l g before page
       return none
     if page.reports.isEmpty then throw (IO.userError "missing selected report")
     match page.reports.findIdx? (fun row => row.report.1.name == l.rule.name) with

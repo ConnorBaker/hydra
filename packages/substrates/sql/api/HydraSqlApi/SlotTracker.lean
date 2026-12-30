@@ -3,72 +3,90 @@ module
 public import Std.Sync.Mutex
 
 /-! Idle-first bounded slot scheduler and reconnecting single-handle lifecycle
-shared by persistent SQL connection pools and FFI clients. Prefers slots with
-zero active callers (keeping per-connection caches warm and open connection
-counts minimal when uncontended) and overflows round-robin under contention. -/
+shared by persistent SQL connection pools and FFI clients. -/
 
 namespace Hydra.Sql
 
-/-- Active-caller counts and round-robin overflow cursor for a fixed slot array. -/
-private structure SlotStateCounts where
-  active : Array Nat
-  nextOverflow : Nat := 0
-
-/-- Fixed array of pooled slots paired with its idle-first tracker and closer. -/
+/-- One flag per slot, shared by ordinary and deadline-bounded checkouts.
+The lowest idle index keeps sequential calls on the same warm connection. -/
 public structure TrackedSlots (α : Type) where
   private mk ::
   private slots : Array α
-  private tracker : Std.Mutex SlotStateCounts
+  private idle : Std.Mutex (Vector Bool slots.size)
+  private available : Std.Condvar
   private label : String
   private closeSlot : α → IO Unit
 
 namespace TrackedSlots
 
+private def closeSlots (slots : Array α) (closeSlot : α → IO Unit) : IO Unit := do
+  for slot in slots do
+    try closeSlot slot catch _ => pure ()
+
 /-- Open `count` slots with `openAt i`, closing already-opened slots on error. -/
 public def init {α : Type} (label : String) (count : Nat)
     (openAt : Nat → IO α) (closeSlot : α → IO Unit) : IO (TrackedSlots α) := do
-  let opened ← IO.mkRef (#[] : Array α)
-  try
-    for i in [:count] do
-      let slot ← openAt i
-      opened.modify (·.push slot)
-  catch err =>
-    for slot in (← opened.get) do
-      try closeSlot slot catch _ => pure ()
-    throw err
-  let slots ← opened.get
-  return { slots, tracker := ← Std.Mutex.new { active := Array.replicate slots.size 0 }, label, closeSlot }
+  let mut slots := #[]
+  for i in [:count] do
+    let slot ← try openAt i catch err =>
+      closeSlots slots closeSlot
+      throw err
+    slots := slots.push slot
+  return { slots, idle := ← Std.Mutex.new (Vector.replicate slots.size true),
+           available := ← Std.Condvar.new, label, closeSlot }
 
-/-- Acquire a slot preferring idle slots, run `k`, and release the slot on exit. -/
-public def withSlot {α β : Type} (pool : TrackedSlots α) (k : α → IO β) : IO β := do
-  if pool.slots.isEmpty then
+private def claim (idle : Vector Bool n) : Option (Fin n) × Vector Bool n :=
+  match idle.findFinIdx? id with
+  | none => (none, idle)
+  | some i => (some i, idle.set i false)
+
+/-- Exact first-idle selection for the update inside the tracker mutex. -/
+private theorem claim_spec {n : Nat} (idle : Vector Bool n) (i : Fin n) :
+    (claim idle).1 = some i ↔ (idle[i] = true ∧ ∀ j : Fin n, j < i → idle[j] ≠ true) := by
+  rcases idle with ⟨a, rfl⟩
+  have fst : (claim a.toVector).1 = a.findFinIdx? id := by
+    simp only [claim, Vector.findFinIdx?, Fin.cast_refl, Option.map_id_fun, id_eq]
+    cases a.findFinIdx? id <;> rfl
+  exact (congrArg (· = some i) fst).to_iff.trans Array.findFinIdx?_eq_some_iff
+
+private def checkout (pool : TrackedSlots α) (until? : Option (Nat × IO.Error)) :
+    IO (Fin pool.slots.size) := do
+  let isFalse nonempty := decEq pool.slots.size 0 |
     throw (IO.userError s!"{pool.label} pool is empty")
-  let idx ← pool.tracker.atomically do
-    let some idx ← modifyGet fun st =>
-      if st.active.size < pool.slots.size then (none, st) else
-      let idle := (st.active.findIdx? (· == 0)).filter (· < pool.slots.size)
-      let (idx, nextOverflow) := match idle with
-        | some i => (i, st.nextOverflow)
-        | none => (st.nextOverflow % pool.slots.size, st.nextOverflow + 1)
-      (some idx, { active := st.active.modify idx (· + 1), nextOverflow })
-      | throw (IO.userError s!"{pool.label} slot tracker size mismatch")
-    return idx
-  let release := pool.tracker.atomically (modify fun st =>
-    { st with active := st.active.modify idx (· - 1) })
-  let slot ← if h : idx < pool.slots.size then
-    pure pool.slots[idx]
-  else
-    release
-    throw (IO.userError s!"{pool.label} pool index out of bounds")
+  letI : NeZero pool.slots.size := ⟨nonempty⟩
+  match until? with
+  | none => pool.idle.atomically do
+    repeat
+      if let some i ← modifyGet claim then return i
+      pool.available.wait pool.idle
+  | some (deadline, expired) => do
+    -- Condvar has no timed wait. An async timer's continuations may need the
+    -- very worker blocked in libpq. Sleep on the caller, outside the mutex.
+    let mut delay := 1
+    repeat
+      let attempt ← pool.idle.tryAtomically do
+        if (← IO.monoMsNow) ≥ deadline then throw expired
+        modifyGet claim
+      if let some (some i) := attempt then return i
+      let now ← IO.monoMsNow
+      if now ≥ deadline then throw expired
+      IO.sleep (min delay (deadline - now)).toUInt32
+      delay := min 8 (2 * delay)
+
+/-- Lease the lowest idle slot, waiting for any release. An optional absolute
+`IO.monoMsNow` deadline bounds admission, not the caller's action. -/
+public def withSlot {α β : Type} (pool : TrackedSlots α) (k : α → IO β)
+    (until? : Option (Nat × IO.Error) := none) : IO β := do
+  let i ← pool.checkout until?
   try
-    k slot
+    k pool.slots[i]
   finally
-    release
+    pool.idle.atomically (modify (·.set i true))
+    pool.available.notifyOne
 
 /-- Close every slot, ignoring individual close errors. -/
-public def closeAll {α : Type} (pool : TrackedSlots α) : IO Unit := do
-  for slot in pool.slots do
-    try pool.closeSlot slot catch _ => pure ()
+public def closeAll {α : Type} (pool : TrackedSlots α) : IO Unit :=
+  closeSlots pool.slots pool.closeSlot
 
 end TrackedSlots
 

@@ -337,7 +337,7 @@ public def FencedTransfer (c : Roster.Group.Config) (token : ByteArray) (origina
     Compared c.link g.call 0 (.pending (some 0)) true s a ∧
     CheckpointAt c.link g ⟨rows.length, none⟩ rows false a b ∧
     swap b = .ok result d ∧ result.reserved ∧ result.releasedPredecessor ∧
-    discover c.link c.scope c.placement original target token d = .ok (some transfer) e ∧
+    discover c.link c.scope c.placement original target token none d = .ok (some transfer) e ∧
     transfer.receipt.original = g ∧ transfer.receipt.successor.key = g.call.key ∧
     result.key = g.call.key ∧ result.predecessor = g.call.operation ∧ result.frontier = rows.length ∧
     result.successor = transfer.receipt.successor.operation ∧ result.mode = "external-termination" ∧
@@ -426,10 +426,10 @@ public def TerminalDelivery (c : Roster.Group.Config) (render : Render) (token :
   let visit := Reconcile.visitGroup c.link render c.scope token c.placement original decode quiet none none none
   deliveries s = 0 ∧ releases s = (if held then 0 else 1) ∧
   ∃ d a proposal b child u v w x y z t,
-    discover c.link c.scope c.placement id target token s = .ok (some d) a ∧ d.receipt.original = g ∧
+    discover c.link c.scope c.placement id target token none s = .ok (some d) a ∧ d.receipt.original = g ∧
     d.decision.entry = .terminal 1 .succeeded ∧ d.decision.charged = some held ∧
     Selection.Comparison.propose ⟨d.receipt, compared, suffix⟩ render c.link.policyBytes c.link.rule = .ok proposal ∧
-    selectGroup c.link render route d a = .ok true b ∧ deliveries b = 0 ∧ releases b = releases s ∧
+    selectGroup c.link render route d none a = .ok true b ∧ deliveries b = 0 ∧ releases b = releases s ∧
     Reconcile.Compared c.link d.receipt.successor 1 d.decision.entry held b u ∧
     let producer := Observation.Producer.mk target.val d.receipt.successor.operation 1 suffix.attempt suffix.source
     let expected := some (producer, some (proposal.registered, child))
@@ -466,10 +466,10 @@ public def StartedTransfer (c : Roster.Group.Config) (render : Render) (token : 
     (oldLaunches newLaunches : World → Nat) (s : World) : Prop :=
   ∃ (cuts : Nat → World) (ready : Nat), cuts 0 = s ∧
     (∀ n, n < ready → ∃ d a,
-      discover c.link c.scope c.placement id target token (cuts n) = .ok (some d) a ∧
-      d.active ∧ selectGroup c.link render route d a = .ok false (cuts (n + 1))) ∧
-    ∃ d a b item key t, discover c.link c.scope c.placement id target token (cuts ready) = .ok (some d) a ∧
-    d.active ∧ selectGroup c.link render route d a = .ok true b ∧
+      discover c.link c.scope c.placement id target token none (cuts n) = .ok (some d) a ∧
+      d.active ∧ selectGroup c.link render route d none a = .ok false (cuts (n + 1))) ∧
+    ∃ d a b item key t, discover c.link c.scope c.placement id target token none (cuts ready) = .ok (some d) a ∧
+    d.active ∧ selectGroup c.link render route d none a = .ok true b ∧
     Selection.repairGroup c.link render d.intent target route.claimant none b = .ok (item, key) t ∧
     item.origin.attempt = d.intent.trigger.run.attempt ∧ item.origin.name = c.link.rule.name ∧
     item.origin.selection = c.link.rule.output ∧ newLaunches s = 0 ∧ newLaunches t = 1 ∧
@@ -494,7 +494,7 @@ public theorem dispositionRequired {l render scope placement} {original target :
     (ok : settleSuccessorGroup l render scope placement (original := original) route decode quiet token
       mk budget service s = .ok res t) :
     ∃ link d a b u, verifiedGroup l s = .ok link a ∧
-      discoverWith link scope placement original target token mk a = .ok (some d) b ∧
+      discover link scope placement original target token mk a = .ok (some d) b ∧
       CheckedDisposition link render route d decode mk b u := by
   unfold settleSuccessorGroup at ok
   obtain ⟨link, a, verified, ok⟩ := EIO.bind_ok ok
@@ -573,7 +573,7 @@ public def NoTicket (c : Roster.Group.Config) (render : Render) (token : ByteArr
   let settle := settleSuccessorGroup c.link render c.scope c.placement (original := original)
     route decode quiet token none none none
   ∃ d a b p u marker,
-    discover c.link c.scope c.placement original target token s = .ok (some d) a ∧ d.receipt.original = g ∧
+    discover c.link c.scope c.placement original target token none s = .ok (some d) a ∧ d.receipt.original = g ∧
     ReplacementLog route d log a ∧ log.terminal = some marker ∧ d.active ∧
     Selection.ticketState c.link g.call.key a = .ok "absent" b ∧
     Reconcile.Compared c.link g.call 0 (.pending (some 1)) p b u ∧
@@ -620,8 +620,8 @@ public def PassiveRepair (c : Roster.Group.Config) (render : Render) (token : By
     e.writer sql true issued = .ok "ordinary" answer ∧
     fenceAndRouteSuccessor l c.scope c.placement (some source) route decode quiet token (.termination proof)
       none none none answer = .ok swap h ∧ swap.reserved ∧ swap.releasedPredecessor ∧
-    discover l c.scope c.placement id target token h = .ok (some d) i ∧ d.receipt.original = g ∧
-    publish d i = .ok () j ∧ selectGroup l render route d j = .ok true k ∧
+    discover l c.scope c.placement id target token none h = .ok (some d) i ∧ d.receipt.original = g ∧
+    publish d i = .ok () j ∧ selectGroup l render route d none j = .ok true k ∧
     store.authority.resolve g.call.key c.placement.claimant 1 outcome k = .ok .committed m ∧
     Reconcile.Compared l d.receipt.successor 1 (.terminal 1 outcome) true m n ∧
     inspect n = .ok (some (p, none)) stale ∧ deliveries stale = 0 ∧
@@ -650,9 +650,9 @@ public def InFlight (c : Roster.Group.Config) (token : ByteArray) (id : JournalA
     (decode : ExecutionDecoder) (quiet : Seal → IO Bool) (saved : Hydra.Agent.TerminationEvidence)
     (s : World) : Prop :=
   let retire := retirePredecessorGroup c.link c.scope c.placement (target := target)
-    (none : Option (Protected ε id)) decode quiet token (.termination saved) none none
+    (none : Option (Protected ε id)) decode quiet token (.termination saved) none none none
   ∃ r a b d e f h t,
-    AutoRoute.reserveInFlight c.link c.scope c.placement id route token none none s = .ok (.reserved r) a ∧
+    AutoRoute.reserveInFlight c.link c.scope c.placement id route token none none none s = .ok (.reserved r) a ∧
     r.original = g ∧ Reconcile.Compared c.link g.call 0 (.pending (some 1)) true a b ∧
     Reconcile.Compared c.link r.successor 1 (.pending (some 1)) true b d ∧
     retire d = .ok ⟨g.call.key, g.call.operation, "external-termination", true⟩ e ∧

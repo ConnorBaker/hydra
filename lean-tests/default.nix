@@ -905,6 +905,10 @@ let
     "$pg_bin/createdb" warm_start
     PGDATABASE=warm_start PATH=${pkgs.gzip}/bin check_lean --run ${./control/ManagedWarmStart.lean} \
       "$pg_bin/psql" "$TMPDIR/warm-start"
+    "$pg_bin/createdb" warm_claim_wait
+    printf '[probe]\nhost=%s\nport=%s\ndbname=warm_claim_wait\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/claim-wait.conf"
+    check_lean --run ${./control/ManagedClaimWait.lean} "$pg_bin/psql" "$TMPDIR/claim-wait.conf" "$TMPDIR"
     "$pg_bin/createdb" managed_admission_rpc
     PGDATABASE=managed_admission_rpc PATH=${pkgs.gzip}/bin check_lean --run ${./control/ManagedAdmissionGrpc.lean} "$pg_bin/psql"
     "$pg_bin/createdb" managed_group_admission
@@ -913,7 +917,7 @@ let
     check_lean --run ${./gateways/ScheduledOfflineFallback.lean}
     for exp_db in exp_managed exp_eval_a exp_eval_b; do
       "$pg_bin/createdb" "$exp_db"
-      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\noptions=-cstatement_timeout=15s\n' \
         "$exp_db" "$PGHOST" "$PGPORT" "$exp_db" "$PGUSER" >> "$TMPDIR/expansion-services.conf"
     done
     check_lean --run ${./control/GroupExpansion.lean} "$pg_bin/psql" "$TMPDIR/expansion-services.conf" "$TMPDIR/expansion"
@@ -944,11 +948,13 @@ let
       "$PGHOST" "$PGPORT" "$PGUSER" "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/host-group-h16-services.conf"
     check_lean --run ${./control/HostGroupFencedActivation.lean} \
       "$pg_bin/psql" "$TMPDIR/host-group-h16-services.conf" "$TMPDIR/host-group-h16"
-    for out_db in outage_managed outage_eval_a outage_eval_b; do
+    for out_db in outage_managed outage_eval_a outage_eval_b outage_src_a outage_src_b; do
       "$pg_bin/createdb" "$out_db"
       printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
         "$out_db" "$PGHOST" "$PGPORT" "$out_db" "$PGUSER" >> "$TMPDIR/outage-services.conf"
     done
+    printf '[outage_alias]\nhost=%s\nport=%s\ndbname=outage_managed\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" >> "$TMPDIR/outage-services.conf"
     check_lean --run ${./gateways/EvaluatorOutageProgress.lean} postgres \
       "$pg_bin/psql" "$TMPDIR/outage-services.conf" "$TMPDIR/outage"
     for mp_db in mp_managed mp_eval mp_journal; do

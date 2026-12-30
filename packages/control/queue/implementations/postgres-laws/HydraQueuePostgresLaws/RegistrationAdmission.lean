@@ -377,22 +377,20 @@ open NamedEvaluationMaterialization.Postgres in
 /-- Specialize the authentication callback to the installed scheduled
 transfer and recover the evaluator inspection for this very selection. -/
 public theorem transfer {link : Postgres.ManagedWarm.GroupLink} {render : Render}
-    {scope : String} {placement : EvaluationEnrollment.Placement} {item : SelectedIntent} {key : Key}
-    (ok : authenticateTransfer link render scope placement item key none s = .ok () t) :
-    ∃ token run u id v grant,
+    {scope : String} {placement : EvaluationEnrollment.Placement} {item : SelectedIntent} {key : Key} {mk}
+    (ok : authenticateTransfer link render scope placement item key mk s = .ok () t) :
+    ∃ token run u id grant,
       PostgresJobsetRunRegistry.pageThroughUsing
         (Identity.read link.evaluator.source link.evaluator.config) scope.toUTF8
         (item.origin.attempt.invocation - 1) item.origin.attempt.invocation 1 link.evaluator.config.allocation s =
           .ok #[(token, run)] u ∧ run.attempt = item.origin.attempt ∧
-      IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority) u = .ok id v ∧
-      Successor.Observation.inspectAnyGroup link render scope token placement id none v =
+      Hydra.Evaluator.JournalAuthority.parse link.rule.authority = .ok id ∧
+      Successor.Observation.inspectAnyGroup link render scope token placement id mk u =
         .ok (some (grant, some (item, key))) t := by
   apply Triple.of_ok ok; unfold authenticateTransfer; vcgen; subst_vars
-  rename_i arr u hpage token run hlist hrun hparse _ fst _ _ hmatch hinspect
-  rw [show arr = #[(token, run)] from Array.ext' (by simpa using hlist)] at hpage
-  obtain ⟨rfl, rfl⟩ := hmatch
-  exact ⟨token, run, u, _, u, fst, hpage, hrun,
-    by rw [hparse, IO.ofExcept_ok_eq (ε := String), EIO.pure_eq], hinspect⟩
+  obtain ⟨rfl, rfl⟩ := ‹_ = item ∧ _ = key›
+  obtain rfl := Array.toList_inj.mp (show _ = (#[(_, _)]).toList from ‹_ = [(_, _)]›)
+  exact ⟨_, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 variable {owner : Consumer} {client : WorkerDispatch.Client} {h handle : Control.DispatchHandle}
     {a b : World} {cmd : Control.Command} {reply : Control.Reply}
@@ -432,7 +430,7 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
   rw [installed] at hsel
   obtain rfl : lane = ⟨rule, pb, vp, fun it k => authenticateTransfer link render scope placement it k none⟩ := by
     simp only [selectLane, pure, Except.pure] at hsel; exact (Except.ok.inj hsel).symm
-  obtain ⟨token, _, _, id, u, grant, _, _, _, inspected⟩ := transfer auth
+  obtain ⟨token, _, u, id, grant, _, _, _, inspected⟩ := transfer auth
   refine ⟨token, id, grant, item, u, v, w, o, i, inspected, observed, won, intent, ?_, unique⟩
   unfold Hydra.GrantProposal.Call.handle
   rw [congrArg (·.operation) callAtEq, congrArg (·.request.claimant) callAtEq, congrArg (·.request.descriptor) callAtEq]

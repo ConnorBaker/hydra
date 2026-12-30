@@ -108,18 +108,32 @@ public def enroll (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : J
   PostgresAdmission.Identity.retain e.source e.writer e.config call original
   return call
 
+-- Use the pinned read transaction, not the enrollment-locked writer.
+-- The winner and the independent enrollment still need caller-specific checks.
+@[inline] private def withDecision (l : ManagedWarm.Transfer grouped) (trigger : Trigger)
+    (id : JournalAuthority.Id) (claimant : UInt64)
+    (k : Call → PostgresAdmission.Expected → ResourceReservedPostgres.Decision.View → IO α) : IO α := do
+  let (call, expected) ← proposalAt l trigger id claimant
+  let e := l.evaluator; let c := e.config
+  k call expected (← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
+
+private def originalWinner (id : JournalAuthority.Id)
+    (call : Call) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View)
+    (saved : IO (Option PostgresAdmission.Expected)) (invalid : String) : IO (Option Grant) := do
+  if view.winner.isNone then return none
+  let item ← saved
+  unless view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧ item = some original do
+    throw (IO.userError invalid)
+  return some ⟨call, 0, id.val⟩
+
 /-- Read the original successful comparison even after release. A missing
 grant conveys no producer authority. A different winner cannot be substituted. -/
 public def observe (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (Option Grant) := do
-  let (call, original) ← proposal l trigger route
-  let e := l.evaluator; let c := e.config
-  let view ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call
-  if view.winner.isNone then return none
-  unless view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧
-      (← PostgresAdmission.Identity.recover e.source e.writer c call) = some original do
-    throw (IO.userError "unconfirmed scheduled evaluator grant")
-  return some ⟨call, 0, id.val⟩
+    (route : Protected ε id) : IO (Option Grant) :=
+  withDecision l trigger id route.claimant fun call original view =>
+    let e := l.evaluator
+    originalWinner id call original view (PostgresAdmission.Identity.recover e.source e.writer e.config call)
+      "unconfirmed scheduled evaluator grant"
 
 /-- Transfer the first selected answer under the exact evaluator grant.
 The existing managed adapter alone registers and enrolls a realization. -/
@@ -219,22 +233,16 @@ public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
     WHERE {guard} AND c.source_bound AND {fleetMatch}"
   return #[← IO.ofExcept (Hydra.Config.parseJsonAs (α := UInt64 × Nat) answer)]
 
-private abbrev ObsM := ReaderT Reader IO
-
-private def evaluationM (trigger : Scheduled.Trigger) : ObsM (Option Grant) := do
-  let r ← read
-  let (call, original) ← Scheduled.proposalAt r.link trigger r.authority r.claimant
-  let (e, c) := (r.evaluator.bound, r.evaluator.bound.config)
-  let view ← ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call
-  if view.winner.isNone then return none
-  let saved ← PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call
-  unless view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧ saved = some original do
-    throw (IO.userError "unconfirmed historical evaluator grant")
-  return some ⟨call, 0, r.authority.val⟩
+private def historicalWinner (e : Ledger) (id : JournalAuthority.Id) (invalid : String)
+    (call : Call) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View) :=
+  Scheduled.originalWinner id call original view
+    (PostgresAdmission.Identity.observeEnrollment e.source e.writer e.config .ordinary call) invalid
 
 /-- Recover the original grant independently of the destination. No winner
 yet differs from an unavailable or inconsistent evaluator history. -/
-public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Grant) := (evaluationM trigger).run r
+public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Grant) :=
+  Scheduled.withDecision r.link trigger r.authority r.claimant
+    (historicalWinner r.evaluator.bound r.authority "unconfirmed historical evaluator grant")
 
 private def Reader.children (r : Reader) (trigger : Scheduled.Trigger) :=
   let d := r.destination.bound
@@ -245,8 +253,7 @@ private def Reader.children (r : Reader) (trigger : Scheduled.Trigger) :=
 private def Reader.checkpoint (r : Reader) (g : Grant) : IO Snapshot := do
   IO.ofExcept (parse (← r.tx (← IO.ofExcept (latestStatement r.link.policy g)) true))
 
-private def childM (g : Grant) (snapshot : Snapshot) (item : SelectedIntent) (key : Key) : ObsM Call := do
-  let r ← read
+private def childCall (r : Reader) (g : Grant) (snapshot : Snapshot) (item : SelectedIntent) (key : Key) : IO Call := do
   let page ← IO.ofExcept (ManagedWarm.lastPage (← IO.ofExcept g.work) snapshot)
   unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item do
     throw (IO.userError "changed scheduled child attribution")
@@ -254,22 +261,19 @@ private def childM (g : Grant) (snapshot : Snapshot) (item : SelectedIntent) (ke
   let _ ← ManagedObservation.progress r.results item call
   return call
 
-private def inspectM (trigger : Scheduled.Trigger) : ObsM (Option (Grant × Option (SelectedIntent × Call))) := do
-  let r ← read
-  let some g ← evaluationM trigger | return none
+/-- Observe the exact trigger and its committed prefix. An empty prefix
+is provisional. A registered child needs its original checkpoint, complete
+citation and managed enrollment before it can be shown. -/
+public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
+    IO (Option (Grant × Option (SelectedIntent × Call))) := do
+  let some g ← evaluation r trigger | return none
   r.link.target.binding.verify
   let rows ← r.children trigger
   let snapshot ← r.checkpoint g
   match rows.toList with
   | [] => return some (g, none)
-  | [(item, key)] => return some (g, some (item, ← childM g snapshot item key))
+  | [(item, key)] => return some (g, some (item, ← childCall r g snapshot item key))
   | _ => throw (IO.userError "ambiguous scheduled realization")
-
-/-- Observe the exact trigger and its committed prefix. An empty prefix
-is provisional. A registered child needs its original checkpoint, complete
-citation and managed enrollment before it can be shown. -/
-public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
-    IO (Option (Grant × Option (SelectedIntent × Call))) := (inspectM trigger).run r
 
 /-- Shared read-only live transfer observer for both single-worker and grouped
 transfers. Handles the READ COMMITTED race between `inventory`, `selectionStatus`,
@@ -471,6 +475,34 @@ public structure Config where
   rule : NamedEvaluationMaterialization.Rule
   evaluationGroupBudget : Option Hydra.Controller.GroupEvaluationBudget.Policy := none
   deriving FromJson, ToJson
+
+/-- Setup and expansion issue the same operator representation. Omit absent
+options rather than emitting nulls, and never copy one lane's service aliases
+onto another. Ungrouped setup leaves the endpoints to the reader. -/
+public def Config.receipt (c : Config) (grouped : Bool := true) : Json :=
+  let history (h : History) :=
+    let fields := Json.mkObj [("evaluationOrigin", toJson h.evaluationOrigin),
+      ("realizationOrigin", toJson h.realizationOrigin), ("ledgerHistory", toJson h.ledgerHistory),
+      ("pool", toJson h.pool), ("resourceLimits", toJson h.resourceLimits)]
+    let fields := h.admissionPolicy.elim fields (fields.setObjVal! "admissionPolicy" <| toJson ·)
+    let fields := h.invocationRange.elim fields (fields.setObjVal! "invocationRange" <| toJson ·)
+    if grouped then (fields.setObjVal! "registry" (toJson h.registry)).setObjVal! "ledger" (toJson h.ledger)
+    else fields
+  let pins := Json.mkObj [("evaluator", history c.evaluator), ("destination", history c.destination),
+    ("wireHistory", toJson c.wireHistory), ("scope", toJson c.scope),
+    ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+  c.evaluationGroupBudget.elim pins (pins.setObjVal! "evaluationGroupBudget" <| toJson ·)
+
+/-- The stock grouped worker acts only on local stores, including newly
+added routes. An offer that can be encoded need not be executable there. -/
+public def localWorkers (r : NamedEvaluationMaterialization.Rule) : Bool :=
+  r.originStore == "local" && r.storeDir == "/nix/store" &&
+    r.placements.all (fun p => p.targetStore == "local" && Hydra.Agent.LaunchDescriptor.validProfile p.profile)
+
+/-- A shared worker route chooses one launch profile per claimant, in route order.
+Offer names, operations and costs need not coincide across jobsets. -/
+public def sameWorkers (a b : NamedEvaluationMaterialization.Rule) : Bool :=
+  a.placements.isEqv b.placements fun x y => x.claimant == y.claimant && x.profile == y.profile
 
 /-- The same protected destination policy. A scheduler also requires identical service targets. -/
 public def Config.sameDestination (a b : Config) : Bool :=

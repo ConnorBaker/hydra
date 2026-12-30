@@ -10,6 +10,10 @@ import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 import HydraElasticity.WarmPool.BlockingReason
 import HydraCompletionApi.BlockingReason
+import HydraNixExecutionLaws.RealizationTelemetry
+import HydraWorkerLaws.WorkerDispatch.Observation
+import HydraWorkerLaws.WorkerDispatch.Retirement
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import HydraNixExecutionLaws.InputRetention
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
@@ -131,16 +135,32 @@ A successful Bind recovers the exact dispatch or writes it at the prior row coun
 Fresh managed starts acquire a claim for the posted action (`ManagedLaunch.start`). With a prelaunch check, two pending reads surround it (`Handoff.checked`). For a positive evidenced completion, `interpreted_completion` identifies either the exact receipt read on replay or a fresh capture and guarded resolution call with the encoded receipt. The latter can replay a concurrent decision; a returned status alone does not prove durable storage. After Bind, Revoke and quiescence confirmation, a paired `settled` reply witnesses a release call or an existing tombstone (`retire_paired`).
 :::
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "sqlite-held-service, worker-cache-start, managed-worker-recovery-traces, worker-control-exchange") (lean := "Hydra.Controller.NamedRealizationConsumer.TraceRefinement.start_paired_trace, Hydra.Controller.NamedRealizationConsumer.TraceRefinement.retirement_paired_trace, Hydra.Controller.NamedRealizationConsumer.TraceRefinement.supervised_quiescence_covers_effect")
-Paired traces attribute each Start, Observe, and Settle exchange to the exact dispatch handle, scope, and worker; supervised fence and join receipts keep fenced physical histories empty at every later settlement cut (`supervised_quiescence_covers_effect`), while remote execution enforces pre-Start grant ordering and closed-admission drain (`RemoteExecution.History.quiet`).
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "sqlite-held-service, worker-cache-start, managed-worker-recovery-traces, worker-control-exchange") (lean := "Hydra.Controller.WorkerDispatch.advance_observed_iff, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.start, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.observe")
+A positive controller trace identifies the checked exchanges. Given the corresponding Start or Observe paired with an installed listener on the active scope, use that same handle and result at the worker. A journaled started reply includes acquisition and handoff. Client success alone does not establish pairing.
+:::
+
+:::theorem "retirement-exchanges" (parent := "worker-control-implementation") (uses := "controller-worker-trace-refinement") (lean := "Hydra.Controller.WorkerDispatch.GrpcHistory.retire_sent, Hydra.Agent.ExecutionAuthority.Worker.confirm_pending_quiescent, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.settle")
+A retirement returning a settlement reply sent Bind, Revoke, ConfirmQuiescence and Settle. When a pending worker confirms quiescence, carry the managed route and quiet observation through the same dispatch into the paired Settle exchange. A settlement attempt is not a release receipt.
+:::
+
+:::theorem "supervised-drain-evidence" (parent := "worker-control-implementation") (uses := "retirement-exchanges") (lean := "Hydra.Agent.SupervisedExecution.Executor.confirmed, Hydra.Agent.SupervisedExecution.checked_quiet_at_effect, Hydra.Agent.RemoteExecution.History.quiet, Hydra.Agent.RemoteExecution.Launch.before_start")
+On the matching managed route, confirmation supplies a quiet read or supervisor evidence. With the same binding, accepted fence and join, no new outstanding work and a drained inventory, it stays empty at later settlement cuts. A remote drain requires coverage of all closed routes. In a history of checked launch moves starting with no outstanding work, each new physical action follows an issue and checks authority again at Start.
+:::
+
+:::theorem "managed-watchdog-spend" (parent := "worker-control-implementation") (uses := "worker-settlement-quiescence") (lean := "Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact, Hydra.Agent.RealizationTelemetry.Pin.collect_exact, Hydra.Usage.Pause.Watchdog.Spent.unique, Hydra.Usage.Pause.Watchdog.Spent.resume")
+Match the watchdog occurrence to the opened target and its invocation to the collected pin. Opening checks unjoined admission and collection checks the attachment epoch and launch observations. One serialized registration history determines the spend. Under the stated progress, timing, physical response and inventory assumptions, past the deadline plus lag the occurrence is gone or unpaused with its hold intact and no second Start.
+:::
+
+:::theorem "completion-publication-gate" (parent := "worker-control-implementation") (uses := "worker-cache-start") (lean := "Hydra.Agent.Grpc.Completion.classified, Hydra.Agent.Grpc.interpreted_completion")
+A successful fresh classification uses the captured closure, exact echo and receipt, and requires the configured publication callback to return on those values. A matching prior success skips fresh work. Another writer may commit during capture, so an already-committed response does not prove that publication was skipped. A failed history is distinct from a cancelled one; cancellation alone is not a successful receipt.
 :::
 
 :::definition "managed-worker-recovery" (parent := "worker-control-implementation") (uses := "grpc-worker-control, worker-settlement-quiescence, completion-store-interface, postgres-named-capacity-ledger") (lean := "Hydra.Agent.ExecutionAuthority.ManagedExecution, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.Recovery.openNamedSQLite")
 Atomically binds each consumed launch permission to a unique occurrence, runs sandboxed `nix` helpers inside transient `systemd` build cgroups (or local subreaping managers) guarded by exclusive hard-link fences, persists immutable version-2 terminal transcripts after whole-group exit, and sweeps unsettled rows at startup. Before returning a new acquisition the named SQLite adapter checks the pending held winner, charges and exact managed occurrence. Acquisition does not prove a physical start.
 :::
 
-:::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "worker-cache-start, managed-worker-recovery, worker-settlement-quiescence") (lean := "Hydra.Agent.SupervisedExecution.checked_quiet_at_effect, Hydra.Agent.NixExecutionBoundary.completed_admission, Hydra.Usage.Pause.cpu_arbitration_refinement")
-Every live execution traces to a unique prior permission issue; exclusive hard-link decisions block delayed handoffs after retirement (`completed_admission`), matching supervisor fences release only that run’s hold (`checked_quiet_at_effect`), local input retention pins derivations through quiescence (`retainsLocalInputs_of_localStore`), and CPU arbitration bounds watchdog pause/resume leases (`cpu_arbitration_refinement`).
+:::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "worker-cache-start, managed-worker-recovery, worker-settlement-quiescence, supervised-drain-evidence, managed-watchdog-spend") (lean := "Hydra.Agent.NixExecutionBoundary.completed_admission, Hydra.Agent.NixExecutionBoundary.Observed.fences, Hydra.Agent.LaunchScope.Preparation.InputRetention.retainsLocalInputs_of_localStore")
+A returned completed execution witnesses a claimed join and a matching successful manager report. With a retained exclusive decision fence, a delayed handoff is refused. The retention theorem checks that local-store configurations request input pins, not that the operating system keeps them. Actual drainage and watchdog response require their own evidence.
 :::
 
 # Scaling a pool of named workers

@@ -20,17 +20,17 @@ public abbrev PublicationGate (mode : NativeResult.DescriptorMode) :=
   (handle : DispatchHandle) → Store.Realization.Bundle →
     NativeResult.Receipt handle mode → Store.PublicationEvidence.Receipt → IO Unit
 
-/-- Classifier that captures the exact local closure, runs the configured
-durable publication gate on it, and only then returns the evidenced success
+/-- Capture the exact local closure once, run any configured
+durable publication gate on it, and only then return the evidenced success
 decision for the reservation guard. -/
-public def publishedClassifier (mode : NativeResult.DescriptorMode) (nix : System.FilePath)
-    (publish : PublicationGate mode) (handle : DispatchHandle) (echo : Evidence)
+public def classify (mode : NativeResult.DescriptorMode) (nix : System.FilePath)
+    (publish : Option (PublicationGate mode)) (handle : DispatchHandle) (echo : Evidence)
     (reply : Except IO.Error Store.Realization.Bundle) :
     IO (Option (Evidenced.Decision ByteArray)) := do
   let .ok bundle := reply | return none
   let some (receipt, captured) ← NativeResult.captureWithClosureIn mode nix handle echo bundle
     | return none
-  publish handle bundle receipt captured
+  if let some gate := publish then gate handle bundle receipt captured
   return some (.succeeded receipt.encode)
 
 end Hydra.Agent.Grpc.Completion

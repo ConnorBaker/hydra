@@ -86,6 +86,10 @@ The realization agent reads the derivation, builds in the selected store, and in
 A prepared table returns all occurrences in order. The CLI takes the first, whereas evidence requires a unique declaration. Two identical declarations thus need not be interchangeable with one. Any preparations for the same document and path give the same selection result. If the retained JSON parses to that document and the work prepared successfully, replay agrees with finishing that preparation on the supplied client and report. A cache hit never authorizes a different selection or proves the store still retains a path.
 :::
 
+:::theorem "ordered-worker-request" (parent := "nix-realization-backend") (uses := "prepared-nix-declarations, worker-cache-start") (lean := "Hydra.Agent.NixExecutionBoundary.NamedDemand.Work.request_eq, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed")
+Strictly ordered descriptor names already witness distinctness. Constructing the request directly gives the same finite set as deduplication; unchecked work keeps the fallback. A successful joint completion additionally witnesses the joined rows, independent closure capture, confirmed selection, positive guard result and matching terminal ledger read. A finite set alone cannot establish row order or multiplicity.
+:::
+
 :::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-cache-start") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.matchesOutputs_iff")
 Direct worker realization, generated build chains, and local named-demand execution preserve path coherence and admissible answers under a consistent evidence record:
 

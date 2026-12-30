@@ -84,6 +84,8 @@ bash scripts/test-lean-linux.sh
 
 The manual package runs `vbp check`, `scripts/check-blueprint-graph.cjs`, and layout verification, linking every `open-obligation` claim to its primary statement.
 
+For PostgreSQL progress, see the [lock-order register](https://github.com/ConnorBaker/hydra/blob/vibe-coding/denotational-design/docs/plans/postgres-progress.md). Run `python3 -I scripts/check-postgres-progress.py` inside the Lean shell for the upstream SQL schedules. It creates a disposable socket-only cluster. The separate Lean checks exercise schema replay, admission, expansion, pool exhaustion and an unanswered worker claim. A reproduced lock cycle is not an attribution of a live incident.
+
 ## Reproduce the single-revision release checks
 %%%
 tag := "verification-release"

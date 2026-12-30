@@ -16,6 +16,7 @@ import HydraRegistry.RealizationHandoff
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraEvaluationLaws.BatchAppend
 import HydraEvaluationLaws.IetsDiscovery
 import HydraSystemLaws.Evaluation.UnrestrictedDiscovery
 import HydraSystemLaws.Profiles.ManagedObservation
@@ -96,7 +97,11 @@ Journal-backed evaluation
 :::
 
 :::definition "durable-jobset-evaluator-adapter" (parent := "journal-evaluator-implementation") (uses := "scoped-jobset-registration, iets-evaluation-backend, named-report-checkpoint") (lean := "Hydra.Evaluator.Capture.run, Hydra.Evaluator.SQLiteJournal.openJournal, Hydra.Evaluator.PostgresJournal.openProtected")
-Binds each attempt to an explicit input, 32-byte operation token, profile bytes, and journal identity before launch across SQLite and epoch-guarded PostgreSQL journals, with optional `/nix/store` input staging verified before fresh Begin and skipped on replay.
+Binds each attempt to an explicit input, 32-byte operation token, profile bytes, and journal identity before launch across SQLite and epoch-guarded PostgreSQL journals, with optional `/nix/store` input staging after a fresh Begin but before producer launch. Checking a route is not copying the input. Replay skips staging. A returned staging failure can seal a rejection; losing the capture during copying can instead leave an open, occupied attempt without reports.
+:::
+
+:::theorem "journal-batch-overlap" (parent := "journal-evaluator-implementation") (uses := "durable-jobset-evaluator-adapter") (lean := "Hydra.Evaluator.Journal.Batch.appendBatch_eq, Hydra.Evaluator.Capture.replay_stops_at_begin")
+On one bound attempt the actual fallback over the pure single-row store agrees with comparing the overlapping prefixes and appending just the suffix. An empty request succeeds locally even beyond the end. A mismatching row conflicts even after sealing. This is a final receipt and contents law, not atomicity of a serial call sequence or a proof about SQL interleavings. The `DerivationPublication.lean` fixture separately checks serial callbacks: a later oversized row cannot mask the first rejection. A replayed Begin returns `existing` in the very state returned by Begin, without invoking the producer.
 :::
 
 :::theorem "managed-start-recovery" (parent := "journal-evaluator-implementation") (uses := "unary-reply-observation, evaluation-start-binding, prelaunch-winner") (lean := "Hydra.Evaluator.Grpc.Start.Authority.accepted, Hydra.Evaluator.Grpc.Start.Authority.transport_refinement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.recovered")
@@ -107,8 +112,8 @@ Authority-qualified `StartAtAuthority` and `Prelaunch` calls enforce isolated so
 Bounded unary journal reads (up to 256 rows within 4 MiB) shrink limits on `RESOURCE_EXHAUSTED` and fall back to 1 MiB ranged blob/component/open-source pulls up to `reportReconstructionBytes` (default 16 MiB) before advancing `Remote.Cursor`. The request determines the chunk type. The decoder still checks the received kind, position and byte bounds.
 :::
 
-:::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, managed-start-recovery, ordered-range-session, report-inbox-exact-retention") (lean := "Hydra.Evaluator.Remote.Poll.fresh, Hydra.Evaluator.ReportRanges.History.protected_pull, Hydra.Evaluator.Grpc.Fallback.acknowledged")
-Paired handler replies above a common protected cut reconstruct exact acknowledged source, report bytes, and byte-zero seals across retries and limit halving (`protected_pull`, `acknowledged`); when enabled, derivation publication checks and exports selected closures before returning append confirmation (`Detached.beforeAppend_selected`).
+:::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, managed-start-recovery, ordered-range-session, report-inbox-exact-retention") (lean := "Hydra.Evaluator.Remote.Poll.fresh, Hydra.Evaluator.ReportRanges.History.protected_pull, Hydra.Evaluator.Grpc.Fallback.acknowledged, Hydra.Evaluator.ManagedIets.Detached.beforeAppend_selected")
+Paired handler replies above a common protected cut reconstruct exact acknowledged source, report bytes, and byte-zero seals across retries and limit halving (`protected_pull`, `acknowledged`). For mandatory `beforeAppend`, even a returned rejection of a decoded selected positive follows verified publication of that report. Detached SQLite capture uses best-effort `onAppend` after an append or replay; neither that receipt nor a seal attests publication.
 :::
 
 # Durable shard discovery

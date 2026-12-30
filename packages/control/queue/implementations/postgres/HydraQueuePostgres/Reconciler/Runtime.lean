@@ -151,23 +151,25 @@ def readSuccessorRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id
     IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validateSuccessorRequests env.cfg env.destination name)
 
 def runReserveRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
-    (file : System.FilePath) : ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
+    (file : System.FilePath) (mkRender : Option (Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render)) :
+    ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
   -- Each grant compares the captured caller inventory. Process this
   -- list in order so an earlier grant is visible to the next snapshot.
   let requests ← readSuccessorRequests file "reserve-managed-successors" env
   let mut failed := false
   for request in requests do
     let result ← (Successor.reserveScheduled env.link env.scope env.placement env.original env.route request
-      (groupBudget := env.groupBudget) (groupService := env.groupService)).toBaseIO
+      (groupBudget := env.groupBudget) (groupService := env.groupService) (mkRender := mkRender)).toBaseIO
     let status := if result.isOk then "recorded" else "unconfirmed"
     failed := failed || !result.isOk
     IO.println s!"invocation {request.request} {status}"
   if failed then throw (IO.userError "one or more managed successor reservations unconfirmed")
 
 def runVisitRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
-    (file : System.FilePath) : ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
+    (file : System.FilePath) (mkRender : Option (Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render)) :
+    ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
   let requests ← readSuccessorRequests file "visit-managed-successors" env
-  let visit := Successor.visitScheduled env.link env.scope env.placement env.original env.route
+  let visit req := Successor.visitScheduled env.link env.scope env.placement env.original env.route req mkRender
   let mut failed := false
   let width := env.destination.maxConcurrent
   unless 0 < width do
@@ -200,14 +202,14 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     match grouped, env.link with
     | false, _ => throw (IO.userError "expected grouped recovery")
     | true, group =>
-      let some d ← Successor.discoverWith group env.scope env.placement env.original id token.toUTF8 mkRender
+      let some d ← Successor.discover group env.scope env.placement env.original id token.toUTF8 mkRender
         | IO.println "missing"
       -- Check the selection tables before contacting a producer. A ticket
       -- hint alone cannot authorize delivery or stand in for acceptance.
       let selected ← Successor.ticket group true d.receipt
       match action with
       | .select =>
-        let accepted ← Successor.selectGroup group render env.route d
+        let accepted ← Successor.selectGroup group render env.route d mkRender
         IO.println (if accepted then "accepted" else "pending")
       | .repair =>
         unless selected do
@@ -220,7 +222,7 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     match grouped, env.link with
     | false, _ => throw (IO.userError "expected grouped recovery")
     | true, group =>
-      match ← Successor.resumeGroup group env.scope env.placement env.original env.route token.toUTF8 with
+      match ← Successor.resumeGroup group env.scope env.placement env.original env.route token.toUTF8 mkRender with
       | none => IO.println "missing"
       | some (.matched _) => IO.println "matched"
       | some .deferred => IO.println "deferred"
@@ -229,11 +231,11 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   | .install =>
     Successor.install env.link
     IO.println "installed"
-  | .reserve file => (runReserveRequests file).run env
-  | .visit file => (runVisitRequests file).run env
+  | .reserve file => (runReserveRequests file mkRender).run env
+  | .visit file => (runVisitRequests file mkRender).run env
   | .autoRoute token =>
     match ← Successor.AutoRoute.reserveInFlight env.link env.scope env.placement env.original env.route token.toUTF8
-        (groupBudget := env.groupBudget) (groupService := env.groupService) with
+        (groupBudget := env.groupBudget) (groupService := env.groupService) (mkRender := mkRender) with
     | .existing _ => IO.println "existing"
     | .ineligible => IO.println "ineligible"
     | .reserved r =>

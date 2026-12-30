@@ -49,7 +49,7 @@ def main (args : List String) : IO Unit := do
   let .ok .existing ← worker.start ⟨request.attempt, profile.key⟩ request.profileBinding token
     | throw (IO.userError "delayed Start admitted a producer after prelaunch")
   let launches ← IO.mkRef 0
-  let .ok .existing ← Capture.runStream reopened request.attempt request.source
+  let .ok .existing ← Capture.runStream reopened.toWriterM request.attempt request.source
       (fun _ => launches.modify (· + 1)) (id : ByteArray → ByteArray) (fun _ => none)
     | throw (IO.userError "delayed capture did not observe the binding")
   unless (← launches.get) == 0 do throw (IO.userError "delayed capture entered the producer")

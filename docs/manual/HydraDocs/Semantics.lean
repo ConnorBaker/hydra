@@ -131,8 +131,12 @@ Checked shard citations and guarded admission histories assemble open and sealed
 Evaluation replay and checkpoints
 :::
 
-:::theorem "report-inbox-exact-retention" (parent := "evaluation-journal-semantics") (uses := "absence-requires-coverage, membership-history") (lean := "Hydra.Controller.JobsetRunRegistry.Allocation.reserve_disjoint, Hydra.Evaluator.ReportDelivery.State.exact_retention_iff, Hydra.Evaluation.Recovery.replacement_granted")
-Distinct owners in one checked allocation have disjoint inclusive invocation intervals (`reserve_disjoint`). For a fixed invocation, an inbox retains exactly the delivered events across arbitrary orders iff one inbox accommodates them compatibly, and promotion preserves acknowledged reports, the first marker, and any sealed inbox.
+:::theorem "report-inbox-exact-retention" (parent := "evaluation-journal-semantics") (uses := "absence-requires-coverage, membership-history") (lean := "Hydra.Controller.JobsetRunRegistry.Allocation.reserve_disjoint, Hydra.Evaluator.ReportDelivery.State.exact_retention_iff, Hydra.Evaluator.ReportDelivery.State.ready_iff_all_positions, Hydra.Evaluator.ReportStream.Reports.complete_iff")
+Distinct owners in one checked allocation have disjoint inclusive invocation intervals. For a fixed invocation, an inbox retains exactly the delivered events across arbitrary orders iff one inbox accommodates them compatibly. The first marker can seal only over its exact ordinal interval: checking cardinality alone mistakes positions 0 and 2 for the first two positions.
+:::
+
+:::theorem "promoted-inbox" (parent := "evaluation-journal-semantics") (uses := "report-inbox-exact-retention") (lean := "Hydra.Evaluation.Journal.Failover.acknowledged_report_survives, Hydra.Evaluation.Journal.Failover.acknowledged_marker_survives, Hydra.Evaluation.Journal.Failover.acknowledged_seal_survives")
+With the same invocation and checkpoint, when acknowledged, protected, promoted and served histories form successive prefixes, retained reports, the first marker and a sealed inbox survive.
 :::
 
 :::theorem "prelaunch-winner" (parent := "evaluation-journal-semantics") (uses := "protected-authority-promotion-history") (lean := "Hydra.Evaluation.Prelaunch.begin_created_iff, Hydra.Evaluation.Prelaunch.prelaunch_won_iff, Hydra.Evaluation.Prelaunch.never_both")

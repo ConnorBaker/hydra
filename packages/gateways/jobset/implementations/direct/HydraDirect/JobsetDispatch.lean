@@ -75,14 +75,11 @@ independent controller needs a shared capacity authority for a global quota. -/
 public structure Pool where
   private mk ::
   private workers : Array Worker
-  private planner : Planner
+  private planner : Option Planner
   private state : Std.Mutex State
   private changed : Std.Condvar
 
-/-- Validate the worker configuration and start recording calls. Workers must
-have distinct names and selectors, positive limits, and supported systems.
-Configuration must avoid aliases that address the same physical worker. -/
-public def Pool.openWith (workers : Array Worker) (planner : Planner) : IO Pool := do
+private def Pool.configure (workers : Array Worker) (planner : Option Planner) : IO Pool := do
   if workers.isEmpty then throw (IO.userError "configure at least one realization worker")
   let mut names : Std.HashSet String := {}
   let mut stores : Std.HashSet String := {}
@@ -96,9 +93,15 @@ public def Pool.openWith (workers : Array Worker) (planner : Planner) : IO Pool 
     stores := stores.insert worker.store
   return ⟨workers, planner, ← Std.Mutex.new ⟨Array.replicate workers.size 0, 0⟩, ← Std.Condvar.new⟩
 
-/-- Use the local reference planner with running resource totals. -/
+/-- Validate the worker configuration and start recording calls. Workers must
+have distinct names and selectors, positive limits, and supported systems.
+Configuration must avoid aliases that address the same physical worker. -/
+public def Pool.openWith (workers : Array Worker) (planner : Planner) : IO Pool :=
+  Pool.configure workers (some planner)
+
+/-- Use local first fit, in the order of the validated worker inventory. -/
 public def Pool.open (workers : Array Worker) : IO Pool :=
-  Pool.openWith workers (pure ∘ Snapshot.planFast)
+  Pool.configure workers none
 
 private def Pool.resources (pool : Pool) (running : Array Nat) : Array Snapshot.Resource :=
   pool.workers.mapIdx fun index worker => ⟨worker.name, worker.slots, running[index]?.getD 0⟩
@@ -107,15 +110,51 @@ private def Pool.resources (pool : Pool) (running : Array Nat) : Array Snapshot.
 public def Pool.load (pool : Pool) : BaseIO (Array Snapshot.Resource) :=
   pool.state.atomically do return pool.resources (← get).running
 
-private def Pool.snapshot (pool : Pool) (system request : String) (state : State) : Snapshot :=
-  let alternatives := (pool.workers.mapIdx fun index worker =>
-    if worker.systems.contains system then
-      some (⟨worker.name, worker.name,
-        pool.workers.mapIdx (fun dimension _ => if dimension = index then 1 else 0)⟩ :
-        Snapshot.Alternative)
-    else none).filterMap id
-  ⟨s!"jobset-dispatch/{state.nextObservation}", pool.resources state.running,
-    #[⟨request, .realization, alternatives⟩]⟩
+/-- One request and its eligible worker positions in preference order. All workers,
+including those ineligible for this system, contribute to the observed load. -/
+public structure Offers where
+  id : String
+  request : String
+  resources : Array Snapshot.Resource
+  eligible : Array (Fin resources.size)
+
+private def Pool.offers (pool : Pool) (system request : String) (state : State) : Offers :=
+  let rs := pool.resources state.running
+  let eligible := (Array.finRange rs.size).filter fun i : Fin rs.size =>
+    have h : i.val < pool.workers.size := by simpa only [rs, resources, Array.size_mapIdx] using i.isLt
+    pool.workers[i.val].systems.contains system
+  ⟨s!"jobset-dispatch/{state.nextObservation}", request, rs, eligible⟩
+
+@[inline] private def Offers.encode (o : Offers)
+    (cost : Fin o.resources.size → Vector Nat o.resources.size) : Snapshot :=
+  let alternatives := o.eligible.map fun i =>
+    let name := o.resources[i].name
+    (⟨name, name, (cost i).toArray⟩ : Snapshot.Alternative)
+  ⟨o.id, o.resources, #[⟨o.request, .realization, alternatives⟩]⟩
+
+/-- An advisory planner receives exact charges: one slot on the chosen worker only. -/
+public def Offers.snapshot (o : Offers) : Snapshot :=
+  o.encode fun i => (Vector.replicate o.resources.size 0).set i.val 1
+
+/-- Check the same schema with one shared vector witnessing only the charge width.
+Never send this vector to a planner or use it to price an offer. -/
+public def Offers.firstFit (o : Offers) : Except String (Option String) := do
+  let width := Vector.replicate o.resources.size 0
+  (o.encode fun _ => width).check
+  let free := o.eligible.find? fun i => o.resources[i].held < o.resources[i].limit
+  return free.map fun i => o.resources[i].name
+
+/-- The machine decision before reservation. Validate arbitrary advice against
+exact offers; without advice, use their local first-fit interpretation. -/
+public def Offers.choose (o : Offers) : Option Planner → IO (Option String)
+  | none => IO.ofExcept o.firstFit
+  | some planner => do
+    let snapshot := o.snapshot
+    let advice ← planner snapshot
+    IO.ofExcept do
+      let plan ← advice
+      snapshot.validateFast plan
+      return plan.selected[0]?.map (·.alternative.machine)
 
 private def Pool.waitCapacity (pool : Pool) (system : String) : IO (Option State) :=
   pool.state.atomicallyOnce pool.changed (do
@@ -143,11 +182,8 @@ private inductive Acquisition where
 private def Pool.acquire (pool : Pool) (system request : String) : IO Acquisition := do
   repeat
     let some observed ← pool.waitCapacity system | return .cancelled
-    let snapshot := pool.snapshot system request observed
-    let plan ← IO.ofExcept (← pool.planner snapshot)
-    IO.ofExcept (snapshot.validateFast plan)
-    let some choice := plan.selected[0]? | return .deferred
-    let some index := pool.workers.findIdx? (·.name == choice.alternative.machine)
+    let some machine ← (pool.offers system request observed).choose pool.planner | return .deferred
+    let some index := pool.workers.findIdx? (·.name == machine)
       | throw (IO.userError "placement selected an unknown realization worker")
     let some worker := pool.workers[index]?
       | throw (IO.userError "placement selected an invalid realization worker")

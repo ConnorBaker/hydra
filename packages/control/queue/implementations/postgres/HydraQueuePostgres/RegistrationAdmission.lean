@@ -498,10 +498,10 @@ private def registered (item : SelectedIntent) (key : Key) : String :=
       RAISE EXCEPTION 'missing or ambiguous selected child'; END IF;
   END $child$;"
 
-private def groupStatement (s : Scope) (r : Rule) (item : SelectedIntent) (key : Key)
+private def groupStatement (s : Scope) (fleet r : Rule) (item : SelectedIntent) (key : Key)
     (rows : Fin r.placements.size → Input) : Except String String := do
   let values := String.intercalate "," (← (Array.ofFn rows).mapM (value s)).toList
-  let claimants := String.intercalate "," (((r.placements.map (·.claimant)).qsort (· < ·)).map toString).toList
+  let claimants := String.intercalate "," (((fleet.placements.map (·.claimant)).qsort (· < ·)).map toString).toList
   let address := PostgresSql.parentKey key
   let here := s!"scope = {caller s} AND {address}"
   let enrolled := s!"{table}.proposal_enrollment"
@@ -523,11 +523,7 @@ private def groupStatement (s : Scope) (r : Rule) (item : SelectedIntent) (key :
         RAISE EXCEPTION 'incomplete or conflicting placement enrollment'; END IF;
     END $verify$; SELECT 'retained'"
 
-/-- Observe one existing child through the pinned registry, then compare
-the same bytes again in the enrollment transaction. Exact replay can
-confirm the group after settlement. It never adds missing alternatives
-to a partial set. The single-claimant admission policy is not applicable. -/
-public def retainRegistered (tx : Tx) (c : Identity.Config) (r : Rule)
+private def retainFor (tx : Tx) (c : Identity.Config) (fleet r : Rule)
     (expected : SelectedIntent) (key : Key) : IO (Fin r.placements.size → Input) := do
   unless c.scopes.isEmpty && c.policy.isNone do throw (IO.userError "expected a dedicated managed destination")
   let some (.realization saved) ← PostgresEnrollment.lookup (Identity.read tx c) key
@@ -535,10 +531,17 @@ public def retainRegistered (tx : Tx) (c : Identity.Config) (r : Rule)
   let d ← IO.ofExcept (PlacementSet.discover r c.limits expected saved)
   let rows ← IO.ofExcept (d.inputs key)
   let s := Identity.scope tx tx c .managedWarm
-  let sql ← IO.ofExcept (groupStatement s r saved key rows >>= Identity.command c)
+  let sql ← IO.ofExcept (groupStatement s fleet r saved key rows >>= Identity.command c)
   unless (← ledger (Identity.ledger tx s) s sql false) = "retained" do
     throw (IO.userError "unconfirmed placement enrollment")
   return rows
+
+/-- Observe one existing child through the pinned registry, then compare
+the same bytes again in the enrollment transaction. Exact replay can
+confirm the group after settlement. It never adds missing alternatives
+to a partial set. The single-claimant admission policy is not applicable. -/
+public def retainRegistered (tx : Tx) (c : Identity.Config) (r : Rule) :=
+  retainFor tx c r r
 
 end Enrollment
 end Hydra.Controller.DurableQueue.PostgresAdmission

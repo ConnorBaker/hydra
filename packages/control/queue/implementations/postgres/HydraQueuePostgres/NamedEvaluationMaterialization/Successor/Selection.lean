@@ -19,7 +19,6 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Sel
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
 open RealizationHandoff (SelectedIntent)
 open ManagedWarm (Link GroupLink Transfer)
-open Lean (toJson)
 open ResourceReservedPostgres (table)
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
@@ -41,30 +40,8 @@ public def install (l : Transfer grouped) : IO Unit := do
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_delivery" "successor_delivery" "immutable successor receipt" (idempotent := false) (createFunction := false)}
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
-/-- SQL predicate separating the live `report_policy` check (`livePolicy`)
-from the policy embedded in `report_successors.evidence` (`ticketLink`). -/
-public def boundWith (livePolicy : Scope) (ticketLink : Transfer grouped) (i : Intent) (r : Receipt) :
-    Except String String := do
-  let (g, next) := (r.original, r.successor)
-  let guard ← exact livePolicy g
-  let rows := r.retained.reports.toList.map fun row =>
-    s!"({row.ordinal}, {Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8}, {Hydra.Sql.Postgres.sqlBytes (toJson row.report.1.name).compress.toUTF8})"
-  unless i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
-  let rowsCheck := if rows.isEmpty then "" else s!"
-    AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
-      SELECT ordinal, report, name FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation})"
-  return s!"({guard}) AND EXISTS (SELECT FROM {table}.report_successors
-      WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence ticketLink i r})
-    AND EXISTS (SELECT FROM {table}.recoverable_grants
-      WHERE {parent r} AND operation = {next.operation} AND assignment = 1 AND expected = '0'
-        AND claimant = {next.request.claimant} AND descriptor = {Hydra.Sql.Postgres.sqlBytes next.request.descriptor.toUTF8})
-    AND EXISTS (SELECT FROM {table}.report_cursor
-      WHERE {parent r} AND operation = {g.call.operation} AND frontier = {i.frontier}
-        AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-    AND (SELECT count(*) FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}{rowsCheck}"
-
-private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
-  let guard ← IO.ofExcept (boundWith l.policy l i r)
+private def commit (l ticket : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
+  let guard ← IO.ofExcept (boundWith l.policy ticket i r)
   let c := l.evaluator.config
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges (← ResourceReservedPostgres.ordered c.pool c.limits) r.successor.request.descriptor)
   Hydra.Sql.checkReply l.tx s!"{ResourceReservedPostgres.lock}
@@ -83,13 +60,13 @@ private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : By
     SELECT 'accepted' FROM {table}.successor_selection WHERE {parent r} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes} AND {guard}"
     "accepted" "stale or conflicting successor selection"
 
-private def acceptComparison (l : Transfer grouped) (render : Render) (i : Intent)
+private def acceptComparison (l ticket : Transfer grouped) (render : Render) (i : Intent)
     (validate : SelectedIntent → IO α) (attempt : Journal.Attempt) (c : Comparison) : IO Bool := do
-  let policy := l.policyBytes
-  let item ← IO.ofExcept (c.propose render policy l.rule)
+  let policy := ticket.policyBytes
+  let item ← IO.ofExcept (c.propose render policy ticket.rule)
   let _ ← validate item.registered
   unless (← ManagedWarm.inventory l attempt).isEmpty do throw (IO.userError "existing successor child")
-  commit l i c.receipt (c.encode i.trigger policy item.registered)
+  commit l ticket i c.receipt (c.encode i.trigger policy item.registered)
   return true
 
 /-- Poll one successor row after the checked prefix. A short, open journal
@@ -104,7 +81,7 @@ public def accept (l : Link) (render : Render) (i : Intent) {id : JournalAuthori
       m.work.attempt m.work.source i.frontier compared.terminal 1
     | throw (IO.userError "invalid successor continuation")
   if page.reports.isEmpty && page.terminal.isNone then return false
-  acceptComparison l render i (Early.validateOffer l.destination.config l.rule)
+  acceptComparison l l render i (Early.validateOffer l.destination.config l.rule)
     m.work.attempt ⟨m.receipt, compared, page⟩
 
 /-- Require the complete installed group at acceptance. Inventory reads
@@ -112,9 +89,10 @@ use the verified destination writer, including its fleet guard. Supports
 zero-frontier (`fresh`/`begun`) takeovers and scans past unrelated prefix
 reports on the replacement journal (up to 256 reports). -/
 public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
+    (route : Protected ε id) (row : Row l i route.claimant)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
   let link ← verifiedGroup l
-  let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
+  let some ((rec, w), ticket) ← recover link i route ⟨row.call, row.assignment⟩ mkRender
     | throw (IO.userError "stale grouped successor dispatch")
   let c := link.evaluator.config
   let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
@@ -137,7 +115,7 @@ public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : Jour
       | .ok none => return false
       | .error _ => throw (IO.userError "invalid successor prefix")
     else
-      match ← visit link i route ⟨row.call, row.assignment⟩ with
+      match ← visit link i route ⟨row.call, row.assignment⟩ mkRender with
       | .rejected _ => throw (IO.userError "invalid successor prefix")
       | .skipped => throw (IO.userError "stale grouped successor dispatch")
       | .deferred => return false
@@ -150,98 +128,18 @@ public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : Jour
       | throw (IO.userError "invalid successor continuation")
     if page.reports.isEmpty then return false
     let #[entry] := page.reports | throw (IO.userError "invalid successor continuation")
-    if entry.report.1.name == link.rule.name then
+    if entry.report.1.name == ticket.rule.name then
       if page.terminal.any (·.outcome != .completed) then return false
       let comparedFull : Page := ⟨work.attempt, work.source, 0, acc, priorTerm⟩
-      return ← acceptComparison link render i (ManagedWarm.validateGroup link)
+      let renderer := if ticket.policyBytes == link.policyBytes then render
+        else mkRender.elim render (· ticket.destination.config.limits)
+      return ← acceptComparison link ticket renderer i (ManagedWarm.validateGroup ticket)
         work.attempt ⟨receipt, comparedFull, page⟩
     else
       unless acc.size < 256 do throw (IO.userError "successor prefix exceeds bound 256")
       acc := acc.push entry
       priorTerm := page.terminal
   throw (IO.userError "successor prefix exceeds bound 256")
-
-/-- Reconstructed candidate and journal observations, not yet policy checked. -/
-public structure Prepared extends Comparison where
-  /-- Original trigger and requested replacement. -/
-  intent : Intent
-  /-- Protected authority of the replacement journal. -/
-  target : JournalAuthority.Id
-
-/-- Accepted ticket reconstructed under the supplied trigger and policy. -/
-public structure Decoded extends Prepared where
-  /-- Original logical registration with successor attribution. -/
-  selection : SuccessorSelection.Proposal
-
-private def prepare (trigger : Scheduled.Trigger) (g : Grant) (bytes : ByteArray) : Except String Prepared := do
-  let ticket : ManagedWarm.SuccessorTicket ← Hydra.Config.parseUtf8Json "invalid successor selection" bytes
-  let original ← JournalAuthority.parse g.authority
-  let old ← g.work
-  let next ← NamedCapacity.interpret ticket.successor.2
-  let target ← JournalAuthority.parse next.authority
-  let i : Intent := ⟨trigger, original, ticket.retained.rows.size,
-    next.attempt.number, ticket.successor.1, next.operation⟩
-  let (work, call) ← candidate i g target
-  return ⟨← restore ticket g call old work, i, target⟩
-
-private def validate (prepared : Except String Prepared) (bytes : ByteArray)
-    (l : Transfer grouped) (render : Render) : Except String Decoded := do
-  let p ← prepared
-  return ⟨p, ← p.check l render p.intent.trigger bytes⟩
-
-/-- Decode without a producer call. Supply the authoritative original grant
-and trigger and separately verify the transfer and checkpoint with `boundWith`. -/
-public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
-    (bytes : ByteArray) : Except String Decoded :=
-  validate (prepare trigger g bytes) bytes l render
-
-/-- Read and optionally record delivery of the accepted successor ticket,
-checking `livePolicy` against `report_policy` and `ticketLink` against
-`report_successors.evidence`. -/
-public def deliveredUsingWith (tx : Sql.Postgres.Transaction) (livePolicy : Scope)
-    (ticketLink : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
-    (finish : Option UInt64) : IO (Option UInt64) := do
-  let matchesTicket := s!"{parent r} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes} AND {← IO.ofExcept (boundWith livePolicy ticketLink i r)}"
-  let record := finish.elim "" fun child =>
-    s!"INSERT INTO {table}.successor_delivery SELECT request_id, generation, {child} FROM {table}.successor_selection WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
-  let reply ← tx s!"{record}
-    SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent r}), 'pending')
-    FROM {table}.successor_selection WHERE {matchesTicket}" finish.isNone
-  deliveredKey reply
-
-private def repairUsing (l : Transfer grouped)
-    (decodeTicket : Grant → ByteArray → IO (Transfer grouped × Decoded))
-    (validate : Transfer grouped → SelectedIntent → IO α)
-    (deliver : Transfer grouped → SelectedIntent → Key → α → Bool → IO β)
-    (i : Intent) (id : JournalAuthority.Id) (claimant : UInt64) : IO (SelectedIntent × β) :=
-  Delivery.Repair.repairM {
-    stage := do
-      let g ← Reconcile.originalGrant l i.trigger i.original claimant
-      let (_, call) ← IO.ofExcept (candidate i g id)
-      let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
-    WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true
-      let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
-      let (ticketLink, d) ← decodeTicket g bytes
-      unless d.receipt.successor = call ∧ d.intent.frontier = i.frontier ∧ d.target = id do
-        throw (IO.userError "changed replacement")
-      let item := d.selection.registered
-      let offer ← validate ticketLink item
-      let completed ← deliveredUsingWith l.tx l.policy ticketLink i d.receipt bytes none
-      let existing ← inventory l d.selection
-      let status : Delivery.Repair.Status Unit UInt64 := match completed with
-        | none => .pending () | some child => .completed child
-      return ((ticketLink, d, bytes, item, offer, existing), status)
-    confirm := fun (_, d, _, item, _, existing) _ => do
-      let key ← Early.confirm l.destination.source l.destination.config item
-      unless existing.all (· == key) && decide ((← inventory l d.selection) = some key) do
-        throw (IO.userError "unconfirmed successor child")
-      return key
-    reuse := fun (_, _, _, _, _, existing) => deliveredChild existing
-    deliver := fun (ticketLink, _, _, item, offer, _) key pending =>
-      return (item, ← deliver ticketLink item key offer pending)
-    complete := fun (ticketLink, d, bytes, _, _, _) key => do
-      unless (← deliveredUsingWith l.tx l.policy ticketLink i d.receipt bytes (some key.request)) == some key.request do
-        throw (IO.userError "unconfirmed successor delivery") }
 
 private def single (l : Link) (item : SelectedIntent) (key : Key)
     (offer : LiveAdmission.Placement UInt64 UInt64 String) (pending : Bool) : IO Call := do
@@ -259,16 +157,15 @@ public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthori
     (claimant : UInt64) : IO (SelectedIntent × Call) := do
   l.verify
   ScheduledObservation.verifyTransfer l
-  repairUsing l (fun g bytes => do return (l, ← IO.ofExcept (decode l render i.trigger g bytes)))
-    (fun _ => Early.validateOffer l.destination.config l.rule) (fun _ => single l) i id claimant
-
-private def group (l : GroupLink) (fleetClaimants : Option (Array UInt64)) (ticketLink : GroupLink)
-    (item : SelectedIntent) (key : Key) (_ : Unit) (pending : Bool) : IO Key := do
-  let d := l.destination
-  if pending then let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item key
-  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-    l.route.history l.route.scope ticketLink.rule item key fleetClaimants
-  return key
+  repairUsing l (do
+    let g ← Reconcile.originalGrant l i.trigger i.original claimant
+    let (_, call) ← IO.ofExcept (candidate i g id)
+    let bytes ← load l g
+    let d ← IO.ofExcept (decode l render i.trigger g bytes)
+    unless d.receipt.successor = call ∧ d.intent.frontier = i.frontier ∧ d.target = id do
+      throw (IO.userError "changed replacement")
+    return (i, l, d, bytes))
+    (fun _ => Early.validateOffer l.destination.config l.rule) (fun _ => single l)
 
 /-- Return one logical child after checking all its enrolled alternatives.
 Replaying a completed delivery can neither register nor re-enroll it. When
@@ -278,14 +175,8 @@ public def repairGroup (l : GroupLink) (render : Render) (i : Intent) (id : Jour
     (claimant : UInt64)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (SelectedIntent × Key) := do
   let link ← verifiedGroup l
-  let fleetClaimants := mkRender.map fun _ => link.rule.placements.map (·.claimant)
-  let decodeTicket (g : Grant) (bytes : ByteArray) :=
-    let prepared := prepare i.trigger g bytes
-    let attempt (l : GroupLink) (r : Render) : IO _ := do
-      return (l, ← IO.ofExcept (validate prepared bytes l r))
-    retryTicket link mkRender (attempt link render) attempt
-  repairUsing link decodeTicket
-    (fun ticketLink item => discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule link.destination.config.limits item item))
-    (group link fleetClaimants) i id claimant
+  let g ← Reconcile.originalGrant link i.trigger i.original claimant
+  let (_, call) ← IO.ofExcept (candidate i g id)
+  repairGroupFrom link render g i.trigger call (fun d => d.intent.frontier == i.frontier && d.target == id) mkRender
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection

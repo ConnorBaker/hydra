@@ -364,15 +364,6 @@ public abbrev AttributedRow (service : RemoteService) (observed : Option RunObse
   ∀ base calls prior, Registered base calls prior →
     Reflects (ReportMaterialization.Runtime.history base calls) all →
     prior.1.origin = ⟨r.attempt, build.selection.name, build.selection.output⟩ → row = prior
-private theorem TriggerHistory.weaken {initial : DurableService} {old : Port}
-    {wake : DurableReceipt → BaseIO Bool} {p n token epoch : String}
-    {force replayed : Bool} {id : Nat} {s b c : World}
-    {reader : (r : DurableReceipt) → IO (Displayed r)}
-    {r : Matched (p, n) token force} {detail : Jobset.RunDetail} {P Q : World → Prop}
-    (h : TriggerHistory initial old wake p n token epoch force replayed id s b c reader r detail P)
-    (imp : ∀ w, P w → Q w) :
-    TriggerHistory initial old wake p n token epoch force replayed id s b c reader r detail Q := by
-  obtain ⟨run, u, shown, rec, dec, post, num, era, rd, det⟩ := h; exact ⟨run, u, shown, rec, dec, imp _ post, num, era, rd, det⟩
 private theorem prior_eq {observed : Option RunObservation} {all : Array (SelectedIntent × Key)}
     {receipt : DurableReceipt} {row prior : SelectedIntent × Key} {start calls}
     (queried : ReadRow service observed all receipt row build) (committed : Registered start calls prior)
@@ -535,33 +526,6 @@ variable {first front : Jobset.Service} {old current : Port} {initial : DurableS
   {wake : DurableReceipt → BaseIO Bool} {p n token epoch : String} {force replayed : Bool}
   {id : Nat} {issued : Issued} {before : Log} {view : View}
 
-private theorem history_inventory {t a b c : World} {answer logs}
-    (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
-    (accepted : Http.dispatch first (.trigger p n force (some token)) s =
-      .ok (.observed (.registered id replayed)) t)
-    (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
-    (opened : (RemoteService.durable service).Uses current)
-    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
-      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
-    (direct : RemoteService.scheduled service = none)
-    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
-    (reply : Http.dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c) :
-    ∃ (r : Matched (p, n) token force), ∃ all observed v w,
-      TriggerHistory initial old wake p n token epoch force replayed id s b c
-        (RemoteService.readRun service) r answer.val (· = t) ∧
-      (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
-      List.Forall₂ (ReadRow service observed all r.val)
-        (all.filter (·.1.origin.attempt == r.val.attempt)).toList answer.val.run.builds.toList := by
-  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, era, frontRun, reading, detail⟩ :=
-    trigger_history start uses accepted covered serving opened page route reply
-  obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
-    history direct unreserved worker frontRun
-  rw [singleton] at raw; cases raw; change some r.val = _ at found; cases found
-  exact ⟨r, all, observed, v, w, ⟨run, u, shown, saved, matched, wakeState, invocation, era, reading, detail⟩,
-    inventory, pairs⟩
-
 /-- A single intent inventory attributes the displayed builds to this attempt.
 Each advertised path has its own verified receiving observation; these need
 not be simultaneous. -/
@@ -596,14 +560,32 @@ not be simultaneous. -/
 
 /-- Share one indexed family of publications between the HTTP handler
 and the caller traces, preserving the attempt-filtered order. -/
-private theorem HistoricalRows.of_inventory {r : DurableReceipt} {builds : Array Build} {all observed v w}
+private theorem history_rows {t a b c : World} {answer logs} {post : World → Prop}
+    (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
+    (accepted : Http.dispatch first (.trigger p n force (some token)) s =
+      .ok (.observed (.registered id replayed)) t)
+    (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : (RemoteService.durable service).Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
+    (direct : RemoteService.scheduled service = none)
+    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
     (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
-    (inventory : (Stores.intents (RemoteService.stores service)).observe v = .ok all w)
-    (pairs : List.Forall₂ (ReadRow service observed all r)
-      (all.filter (·.1.origin.attempt == r.attempt)).toList builds.toList) :
-    HistoricalRows service pool scope r builds := by
-  refine ⟨all, observed, v, w, inventory, by simpa only [Array.length_toList] using pairs.length_eq,
+    (reply : Http.dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c)
+    (satisfied : post t) :
+    ∃ r : Matched (p, n) token force,
+      TriggerHistory initial old wake p n token epoch force replayed id s b c
+        (RemoteService.readRun service) r answer.val post ∧
+      HistoricalRows service pool scope r.val answer.val.run.builds := by
+  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, era, frontRun, reading, detail⟩ :=
+    trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
+    history direct unreserved worker frontRun
+  rw [singleton] at raw; cases raw; change some r.val = _ at found; cases found
+  refine ⟨r, ⟨run, u, shown, saved, matched, wakeState.symm ▸ satisfied, invocation, era, reading, detail⟩,
+    all, observed, v, w, inventory, by simpa only [Array.length_toList] using pairs.length_eq,
     fun i build index => ?_⟩
   obtain ⟨row, attr⟩ := attributed_at pairs index; refine ⟨row, attr, fun info path publication advertised => ?_⟩
   obtain ⟨x, y, called⟩ := attr.2.1.called advertised
@@ -650,10 +632,8 @@ public theorem historical_publication {segment : String} {t a b c : World} {body
   obtain ⟨canonical, _, answer, logs, reply, rendered⟩ := (historical_ok_iff sameId).mp returned
   cases eq_of_beq ((Http.Observation.run_iff _).mp reply).2
   obtain ⟨project, name, era, number, _⟩ := answer.property
-  obtain ⟨r, _, _, _, _, th, inventory, pairs⟩ :=
-    history_inventory start uses accepted covered serving opened page route direct unreserved worker reply
-  exact ⟨canonical, answer.val, project, name, era, number, rendered, r, th,
-    HistoricalRows.of_inventory worker dynamic inventory pairs⟩
+  exact ⟨canonical, answer.val, project, name, era, number, rendered,
+    history_rows start uses accepted covered serving opened page route direct unreserved worker dynamic reply rfl⟩
 
 /-- Locate a protected success at the indexed position of the caller's
 historical response. The worker may have been replaced since the commit.
@@ -698,12 +678,12 @@ public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport
   rw [callerTraces_eq] at triggered returned
   obtain ⟨t, accepted⟩ := response_mem triggered (reply := .observed (.registered id replayed)) (by simp)
   obtain ⟨c, reply⟩ := response_mem returned (reply := .observed (some (answer, logs))) (by simp)
-  obtain ⟨r, _, _, _, _, th, seen, pairs⟩ :=
-    history_inventory start uses accepted covered serving opened page route direct unreserved worker reply
-  obtain ⟨all, observed, v, w, inventory, _, rows⟩ := HistoricalRows.of_inventory worker dynamic seen pairs
+  obtain ⟨r, th, all, observed, v, w, inventory, _, rows⟩ :=
+    history_rows (post := fun _ => True) start uses accepted covered serving opened page route
+      direct unreserved worker dynamic reply trivial
   obtain ⟨row, attr, evidence⟩ := rows i build atIndex
   obtain ⟨x, y, _, pub, result, live, _, read, shown, _⟩ := evidence info path publication advertised
-  refine ⟨r, c, th.weaken (fun _ _ => trivial), all, observed, row, v, w, x, y, inventory,
+  refine ⟨r, c, th, all, observed, row, v, w, x, y, inventory,
     attr, read, fun base calls prior h registered reflected origin => ?_⟩
   have exactRow := attr.2.2 base calls _ registered reflected origin
   rw [exactRow] at shown

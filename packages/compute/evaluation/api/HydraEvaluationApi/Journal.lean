@@ -247,25 +247,38 @@ public inductive SealResult where
   | countMismatch (next : Nat)
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
-/-- Durable writes for report collection and a reader for committed results,
-parameterized by an effect monad `m`. Each write compares and updates at one
-committed state. An I/O failure leaves the caller uncertain about the write.
-The calling protocol supplies authority to write the named attempt. -/
-public structure StoreM (m : Type → Type) (Source Report Outcome : Type) where
+/-- The producer observes exactly three operations. Each report callback
+needs its own acknowledgment before the next event. Neither batch append
+nor reading a page is a substitute for that acknowledgment. An I/O failure
+leaves the caller uncertain whether the operation committed. Each journal
+write compares and updates atomically; the calling protocol must authorize
+this producer for the named attempt. The interface establishes neither fact. -/
+public structure WriterM (m : Type → Type) (Source Report Outcome : Type) where
   /-- Bind the attempt to its original source. An exact retry replays. -/
   begin : Attempt → Source → m BeginResult
   /-- Only the next ordinal can append. An occupied ordinal replays its exact
   report or conflicts, including after sealing. -/
   append : Attempt → Nat → Report → m AppendResult
-  /-- Optional batched append of contiguous reports starting at `start`.
-  Must agree observationally with appending each report sequentially from
-  `start`. When omitted, `StoreM.appendBatch` falls back to sequential calls. -/
-  appendBatch? : Option (Attempt → Nat → Array Report → m AppendResult) := none
   /-- The first seal must match the committed report count. An exact retry
   replays and any other seal conflicts. -/
   «seal» : Attempt → Terminal Outcome → m SealResult
+
+public abbrev Writer (Source Report Outcome : Type) := WriterM IO Source Report Outcome
+
+/-- Collection and recovery at one authority. Batch append is a separate
+capability of the raw store, not of a decorated serial producer. -/
+public structure StoreM (m : Type → Type) (Source Report Outcome : Type)
+    extends WriterM m Source Report Outcome where
+  /-- In one uninterrupted history the final receipt and contents of a
+  nonempty batch must match serial append. This does not equate transactions,
+  intermediate visibility or lost replies. Empty input is a local no-op. -/
+  appendBatch? : Option (Attempt → Nat → (rows : Array Report) →
+    rows.isEmpty = false → m AppendResult) := none
   /-- Read the same committed journal used by the writer. -/
   reader : Reader Source Report Outcome
+
+public instance {m : Type → Type} {S R O : Type} : Coe (StoreM m S R O) (WriterM m S R O) :=
+  ⟨StoreM.toWriterM⟩
 
 /-- Append a contiguous batch sequentially using `store.append`, stopping at
 the first non-accepting result. Returns `.replayed` when every report replayed
@@ -273,18 +286,16 @@ and `.appended` when empty or at least one new report was appended. -/
 @[expose] public def StoreM.appendBatchSequential {m : Type → Type} [Monad m]
     {Source Report Outcome : Type}
     (store : StoreM m Source Report Outcome) (attempt : Attempt) (start : Nat)
-    (reports : Array Report) (sawAppended : Bool := false) : m AppendResult :=
-  go 0 (reports.isEmpty || sawAppended)
-where
-  go (i : Nat) (seen : Bool) : m AppendResult := do
-    if h : i < reports.size then
-      match ← store.append attempt (start + i) reports[i] with
-      | .appended => go (i + 1) true
-      | .replayed => go (i + 1) seen
-      | other => return other
-    else
-      return if seen then .appended else .replayed
-  termination_by reports.size - i
+    (reports : Array Report) : m AppendResult := do
+  let mut next := start
+  let mut seen := reports.isEmpty
+  for report in reports do
+    match ← store.append attempt next report with
+    | .appended => seen := true
+    | .replayed => pure ()
+    | other => return other
+    next := next + 1
+  return if seen then .appended else .replayed
 
 /-- Append a contiguous batch of reports starting at `start`, using the
 adapter's native batch transaction when available and falling back to
@@ -293,28 +304,13 @@ adapter's native batch transaction when available and falling back to
     {Source Report Outcome : Type}
     (store : StoreM m Source Report Outcome) (attempt : Attempt) (start : Nat)
     (reports : Array Report) : m AppendResult := do
-  if reports.isEmpty then return .appended
-  match store.appendBatch? with
-  | some batch => batch attempt start reports
-  | none => store.appendBatchSequential attempt start reports
+  if h : reports.isEmpty then return .appended
+  else match store.appendBatch? with
+    | some batch => batch attempt start reports (Bool.eq_false_iff.mpr h)
+    | none => store.appendBatchSequential attempt start reports
 
 /-- `IO`-specialized durable journal store interface. -/
 public abbrev Store (Source Report Outcome : Type) := StoreM IO Source Report Outcome
-
-/-- Append a contiguous batch sequentially using `store.append`, stopping at
-the first non-accepting result. -/
-public abbrev Store.appendBatchSequential {Source Report Outcome : Type}
-    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
-    (reports : Array Report) : IO AppendResult :=
-  StoreM.appendBatchSequential store attempt start reports
-
-/-- Append a contiguous batch of reports starting at `start`, using the
-adapter's native batch transaction when available and falling back to
-`appendBatchSequential` otherwise. -/
-public abbrev Store.appendBatch {Source Report Outcome : Type}
-    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
-    (reports : Array Report) : IO AppendResult :=
-  StoreM.appendBatch store attempt start reports
 
 /-- Parse a canonical colon-delimited append receipt returned by SQL journal adapters. -/
 public def parseAppendReceipt (parseOrdinal : String → Except String Nat)

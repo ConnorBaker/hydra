@@ -313,7 +313,10 @@ public theorem observed {l : ManagedWarm.Transfer grouped} {trigger} {id : Journ
       view.receipt = some (.recorded (.granted 0)) ∧
       view.winner.map (·.row.call) = some grant.call ∧
       PostgresAdmission.Identity.recover e.source e.writer c grant.call v = .ok (some original) t := by
-  apply Triple.of_ok ok; unfold observe; vcgen <;> grind
+  apply Triple.of_ok ok; unfold observe withDecision originalWinner; vcgen <;> try grind
+  subst_vars; obtain ⟨rfl⟩ := Option.some.inj ‹_ = some grant›
+  obtain ⟨receipt, winner, rfl⟩ := ‹_ ∧ _ ∧ item = some expected›
+  exact ⟨_, _, _, _, ‹_›, ‹_›, receipt, winner, ‹_›⟩
 
 /-- One successful delivery contains an observation and the managed transfer
 for exactly that same grant and protected route. -/
@@ -345,12 +348,12 @@ public def Granted (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (s t :
 /-- A positive evaluation observation contains the first producer assignment. -/
 public theorem granted {r trigger s g t} (ok : evaluation r trigger s = .ok (some g) t) :
     Granted r trigger g s t := by
-  unfold evaluation at ok; apply Triple.of_ReaderT_ok ok; unfold evaluationM; vcgen
-  all_goals try (exfalso; grind)
-  subst_vars; rename_i hsome; have hg := Option.some.inj hsome
-  refine ⟨congrArg Grant.authority hg.symm, congrArg Grant.assignment hg.symm, ?_⟩
-  rw [congrArg Grant.call hg.symm]
-  exact ⟨_, _, _, _, by assumption, by assumption, by grind, by grind, by grind⟩
+  apply Triple.of_ok ok
+  unfold evaluation Scheduled.withDecision historicalWinner Scheduled.originalWinner
+  vcgen <;> try (exfalso; grind)
+  subst_vars; obtain ⟨rfl⟩ := Option.some.inj ‹_ = some g›
+  obtain ⟨receipt, winner, rfl⟩ := ‹_ ∧ _ ∧ item = some expected›
+  exact ⟨rfl, rfl, _, _, _, _, ‹_›, ‹_›, receipt, winner, ‹_›⟩
 
 /-- Ordered reads and classification underlying one displayed selection.
 The last retained report determines the entire intent, including parent metadata,
@@ -372,7 +375,7 @@ comparison on each history and never substitutes another report. -/
 public theorem inspected {r trigger s g item call t}
     (ok : inspect r trigger s = .ok (some (g, some (item, call))) t) :
     Associated r trigger g item call s t := by
-  unfold inspect at ok; apply Triple.of_ReaderT_ok ok; unfold inspectM childM; vcgen; all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold inspect childCall; vcgen; all_goals try (exfalso; grind)
   rename_i hopt _; obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
   obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair); subst hgeq hiteq hceq; subst_vars
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl, ManagedObservation.observed ‹_›⟩

@@ -99,4 +99,19 @@ public def compare [DecidableEq Source] [DecidableEq Outcome] (identify : Report
   if expected.isEmpty then throw .emptyPrefix
   ExceptT.mk (compareFrom identify reader attempt source expected limit #[] none rfl)
 
+/-- A grouped transfer may be bound before any retained reports exist.
+For zero rows still demand a valid page from the replacement, without
+consuming its first report. Never use vacuous equality as evidence of Begin. -/
+public def compareBound [DecidableEq Source] [DecidableEq Outcome] (identify : Report → ByteArray)
+    (reader : Reader Source Report Outcome) (attempt : Attempt) (source : Source)
+    (expected : Array (ReportAt Report)) (limit : Nat) :
+    IO (Except Error (Option (Confirmed (Outcome := Outcome) attempt source identify expected))) := do
+  if h : expected.size = 0 then
+    let observed ← pollFresh reader attempt source 0 none 1
+    return do
+      let page ← observed.mapError Error.read
+      return some ⟨⟨attempt, source, 0, #[], page.terminal⟩, rfl, rfl, rfl,
+        by simp [Array.size_eq_zero_iff.mp h], by simp [h]⟩
+  else compare identify reader attempt source expected limit
+
 end Hydra.Evaluator.Remote.RecoveryPrefix

@@ -3,6 +3,7 @@ import HydraElasticityKubernetesLaws.Directory.ExecutorDirectory
 import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraDirectLaws.JobsetDispatch
 import HydraDirect.JobsetDispatch
 import HydraPlanningFiles.Planning.LocalityFile
 import HydraPlanning.Planning.Measured
@@ -92,6 +93,10 @@ Placement gateways, planners, and executor directories coordinate offer selectio
 * *Gateway and HiGHS advice.* `JobsetDispatch.Planner` plans outside the pool lock, validates replies, and rechecks capacity under lock. `Hydra.Scheduler.Highs.solve` maximizes placed requests (`2^53 - 1` row bound), restoring original offers and checking binary values and natural charges while recording `termination` separately from `optimalityVerified: false`.
 * *In-memory and PostgreSQL executor directories.* `Provider.localMemory` serializes snapshot updates under a mutex; `Postgres.openProvider` binds one reservation history and activation, locking the matching identity through commit across registrations and withdrawals.
 * *Operator and Kubernetes directory commands.* `ExecutorDirectory.Command.runFile` checks `named-pins` identities before revision-compared updates; `Kubernetes.Command.runFile` (`refresh-kubernetes`) binds a claimant’s Pod UID to its enrolled realization address when ready without creating routes or granting launch permission.
+:::
+
+:::theorem "direct-one-slot-choice" (parent := "placement-implementation") (uses := "direct-gateway-placement, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Offers.firstFit_eq, Hydra.Controller.JobsetDispatch.Offers.choose_eq")
+One local call consumes one slot of its own worker. After checking every baseline and the request schema, the first free eligible position gives the same machine, deferral or error as validated reference planning. The shared width witness is not a price. Advisory planners still receive full charge vectors. Neither selection reserves capacity: the pool checks the charge under its mutex and retries on contention.
 :::
 
 :::theorem "validated-placement-candidates" (parent := "placement-implementation") (uses := "direct-gateway-placement, snapshot-placement-validation, snapshot-placement-service, scoped-cpu-accounting") (lean := "Hydra.Scheduler.Snapshot.validate_eq_fast, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Controller.Planning.candidates_bound")

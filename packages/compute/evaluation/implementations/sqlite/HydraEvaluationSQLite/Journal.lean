@@ -55,16 +55,12 @@ public def checkAdmission (executable database : System.FilePath) (authority : O
 sealing, under the same journal authority. Append and begin check before
 invoking the underlying operation, including any publication callback. -/
 public def withAdmission (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
-    (limit : Option Nat) (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
+    (limit : Option Nat) (store : Writer ByteArray ByteArray ByteArray) : Writer ByteArray ByteArray ByteArray :=
   match limit with
   | none => store
   | some cap => { store with
       «begin» := fun attempt source => admit cap source.size (store.begin attempt source)
       append := fun attempt ordinal report => admit cap report.size (store.append attempt ordinal report)
-      appendBatch? := some fun attempt start reports => do
-        for report in reports do
-          admit cap report.size (pure ())
-        store.appendBatch attempt start reports
       «seal» := fun attempt terminal => do
         let sql := s!"SELECT coalesce((SELECT length(source) FROM hydra_eval_attempts WHERE {attemptCondition attempt}), 'unknown');"
         let result ← transaction executable database authority sql
@@ -172,21 +168,10 @@ private def appendReport (executable database : System.FilePath) (authority : Op
 
 private def appendReportsBatch (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) (attempt : Attempt) (start : Nat)
-    (reports : Array ByteArray) : IO AppendResult := do
+    (reports : Array ByteArray)
+    (_nonempty : reports.isEmpty = false) : IO AppendResult := do
   let endOrd := start + reports.size
   checkOrdinal endOrd
-  if reports.isEmpty then
-    let sql := s!"
-      SELECT COALESCE((
-        SELECT CASE
-          WHEN {start} < next_ordinal THEN 'replayed'
-          WHEN outcome IS NOT NULL THEN 'closed'
-          WHEN next_ordinal < {start} THEN 'ahead:' || next_ordinal
-          ELSE 'appended' END
-        FROM hydra_eval_attempts
-        WHERE {attemptCondition attempt}
-      ), 'unknown');"
-    return ← parseAppendReceipt (← transaction executable database authority sql (write := true))
   let mut values : Array String := #[]
   for i in [:reports.size] do
     values := values.push s!"({i}, {start + i}, {hexLiteral reports[i]!})"
@@ -490,8 +475,7 @@ private structure Operations where
 
 -- Keep the representation private while exposing the adapter's own round trip
 -- to proofs about the handle returned by openProtected.
-private opaque operationsBox (_id : JournalAuthority.Id) : JournalAuthority.Box Operations :=
-  ⟨_, id, id, fun _ => rfl⟩
+private opaque operationsBox (_id : JournalAuthority.Id) : Hydra.Opaque.Representation Operations := .id _
 
 /-- A service handle to one provisioned journal. Every operation checks
 that identity within its own transaction, even after a pathname changes. -/
@@ -501,16 +485,16 @@ variable {id : JournalAuthority.Id}
 
 /-- Producer operations in this protected history. -/
 public def Protected.store (handle : Protected id) : Store ByteArray ByteArray ByteArray :=
-  Operations.journal ((operationsBox id).get handle)
+  Operations.journal ((operationsBox id).unwrap handle)
 
 /-- The operation competing with begin on this same protected journal. -/
 public def Protected.prelaunch (handle : Protected id) : Prelaunch ByteArray ByteArray :=
-  Operations.reject ((operationsBox id).get handle)
+  Operations.reject ((operationsBox id).unwrap handle)
 
 /-- Large report slices in this protected history. -/
 public def Protected.reportChunks (handle : Protected id) :
     BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) :=
-  Operations.chunks ((operationsBox id).get handle)
+  Operations.chunks ((operationsBox id).unwrap handle)
 
 /-- Open a previously provisioned service without creating missing storage.
 A writable connection lets SQLite recover interrupted transactions. -/

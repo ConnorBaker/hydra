@@ -1,12 +1,7 @@
 module
 
 public import HydraSystemLaws.Store.PublicationRefinement
-public import HydraSystemLaws.Delivery.ManagedPublication.LateCompletion
-public import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
-public import HydraSystemLaws.Web.Jobsets.PublicationReads
-public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
-public import HydraEvaluationLaws.Execution.JobPublication.Reads
 
 /-!
 # Job output to store refinement
@@ -14,15 +9,12 @@ public import HydraEvaluationLaws.Execution.JobPublication.Reads
 Composes audited generated realization acceptance
 (`auditGenerated_accepted_iff`), cited joint receiving capture
 (`Selected.cited_publication`, `Joint.transfer`) over one shared realization,
-receipt, history, and receiver view, native HTTP historical publication unified
-with run-level eligibility (`historical_publication`, `run_eligible_iff`), and
-collection stability of covering publication reads.
+receipt, history, and receiver view.
 -/
 
 namespace Hydra.Execution.JobOutputToStore
 
 open Hydra.Agent.NixInvocation
-open Hydra.Controller
 open Hydra.Evaluation
 open Hydra.Evaluator
 open Hydra.JobPublication
@@ -33,10 +25,6 @@ open Hydra.Store.Capabilities
 open Hydra.Store.PublicationEvidence
 open Hydra.Store.PublicationRefinement
 open Hydra.Store.Realization
-open Hydra.Web
-open Hydra.Web.Jobsets
-open Hydra.Web.Jobsets.DurableService
-open Hydra.Web.Http.ReadRecovery
 open Hydra.WP
 
 /-- End-to-end job-output-to-store refinement over one shared
@@ -106,110 +94,5 @@ public theorem job_output_to_store
     genClassify exactCls (by simpa [Joint.check] using checked) targetCoherent
   exact ⟨accepted, cited, Joint.roots_eq delivery,
     Joint.transfer delivery sourceCoherent targetCoherent⟩
-
-/-- Links the ordinary native HTTP historical route to store verification and
-receiver usability, and shows that the response's own `r.val` and
-`detail.run.builds` satisfy run-level eligibility (`PublicationReads.run_eligible_iff`)
-across all registered jobs at any coherent receiver observation `destView`. -/
-public theorem native_historical_output_to_store
-    {first front : Jobset.Service}
-    {old current : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
-    {initial : DurableService} {wake : DurableReceipt → BaseIO Bool}
-    {p n token epoch segment : String} {force replayed : Bool} {id : Nat}
-    {issued : Protocol.JobsetRegistration.Service.Command (ByteArray × ByteArray) ByteArray ByteArray →
-      Hydra.Evaluator.Journal.Attempt → Prop}
-    {before : Hydra.AuthorityPromotion.State (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray)}
-    {view : Protocol.JobsetRegistryRead.Snapshot ByteArray ByteArray ByteArray ByteArray}
-    {service : RemoteService} {pool : NativeWorker.Pool} {scope : NativeWorker.DynamicScope}
-    {s t a b c : World} {body : ByteArray} {payload : Lean.Json}
-    (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
-    (decoded : Http.Trigger.decode body = .ok (force, some token))
-    (submitted : Http.Trigger.submit first p n body s =
-      .ok (.accepted, Lean.Json.mkObj [("accepted", Lean.toJson true), ("runId", Lean.toJson id),
-        ("durable", Lean.toJson true), ("replayed", Lean.toJson replayed)]) t)
-    (covered : Protects before initial old p n token force replayed s)
-    (serving : Serves issued before (scopeBytes (p, n)) view)
-    (opened : (RemoteService.durable service).Uses current)
-    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
-      .ok (Protocol.JobsetRegistryRead.observe view
-        (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (route : front.run = (RemoteService.durable service).readHistory
-      (RemoteService.targets service) (RemoteService.readRun service))
-    (direct : RemoteService.scheduled service = none)
-    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
-    (dynamic : (NativeWorker.Pool.config pool).dynamicScope = some scope)
-    (sameId : segment.toNat? = some id)
-    (returned : Http.Historical.read front p n epoch segment a = .ok (.ok, payload) c) :
-    toString id = segment ∧ ∃ detail : Jobset.RunDetail,
-      detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧ detail.run.id = id ∧
-      payload = (if front.logsEnabled then (Lean.toJson detail).setObjVal! "logsEnabled" true
-        else Lean.toJson detail) ∧
-      ∃ (r : Matched (p, n) token force),
-        NativeAttribution.TriggerHistory initial old wake p n token epoch force replayed id s b c
-          (RemoteService.readRun service) r detail (· = t) ∧
-        NativeAttribution.HistoricalRows service pool scope r.val detail.run.builds ∧
-        (∀ {Fact : Type*}
-          {evaluation : Jobset.EvaluationStatus}
-          {accounting : DurableEvaluator.Accounting}
-          {message : Option String}
-          (_ : (displayRun r.val evaluation detail.run.builds accounting message).val.status = .succeeded)
-          {hist : MembershipHistory Hydra.Evaluator.Journal.Attempt Nat String (Array String)
-            (List String) Iets.Job Iets.Diagnostic}
-          {res} (recorded : hist r.val.attempt = some res)
-          (_ : res.source = ⟨r.val.attempt.invocation.toNat, r.val.binding.source, r.val.binding.arguments⟩)
-          (job : List String → Iets.Job)
-          (_ : ∀ nm : PublicationReads.registeredJobs r.val,
-            res.discovery.lookup nm.val = .present (job nm.val))
-          {transcript : PublicationReads.registeredJobs r.val → ChainObservation}
-          {origin receiving : PublicationReads.registeredJobs r.val → Receipt}
-          (query : ∀ nm : PublicationReads.registeredJobs r.val,
-            Joint.Query (PublicationReads.request r.val nm.val (job nm.val)) (transcript nm) (origin nm))
-          (_ : ∀ nm, PublicationReads.matchesBundle nm.val (job nm.val) (transcript nm).terminal.output? detail.run.builds = true)
-          (_ : ∀ nm, Protocol.JointObservation.Delivered Joint.check (query nm) (receiving nm))
-          {destView : DestinationObservation Artifact String}
-          (_ : ∀ nm, Coherent (receiving nm).table destView.references destView.resolve destView.accepted),
-          PublicationReads.RunEligibility Fact r.val detail.run.builds recorded job query destView) := by
-  obtain ⟨canonical, detail, hp, hn, he, hid, hpay, r, th, attribution⟩ :=
-    NativeAttribution.historical_publication start uses decoded submitted covered serving
-      opened page route direct unreserved worker dynamic sameId returned
-  exact ⟨canonical, detail, hp, hn, he, hid, hpay, r, th, attribution,
-    fun {_ _ _ _} => PublicationReads.run_eligible_iff⟩
-
-/-- Covering publication reads across further membership records hold exactly
-when the source matches, one admitted interpretation supplies every reply, and
-each returned root is usable at the destination; collection preserves the
-exchange iff it misses the reference closure of the replies. -/
-public theorem published_reads_collection_stability
-    {Fact Invocation Id Key Provenance JobName Job Diagnostic Derivation Output Address : Type*}
-    {history : MembershipHistory Invocation Id Key Provenance JobName Job Diagnostic}
-    {invocation : Invocation} {name : JobName}
-    {original : InputObservation Id Key Provenance} {job : Job}
-    (observed : history.lookup invocation name = some (original, job))
-    (records : List (Invocation × Evaluation.Result Id Key Provenance JobName Job Diagnostic))
-    (allowed : InputObservation Id Key Provenance → Job →
-      Demand Fact (Interpretation Derivation Output Artifact))
-    (root : Job → Derivation) (asDerivation : Artifact → Option Derivation) (chain : List Output)
-    {names : Set Output} (view : DestinationObservation Artifact Address) (facts : Set Fact)
-    (source : InputObservation Id Key Provenance) (rows : List (names × Artifact))
-    (covered : ∀ n : names, ∃ a, (n, a) ∈ rows) (collected : Set Artifact) :
-    let extended := records.foldl (fun h (i, r) => h.record i r) history
-    let permitted := fun destination => rows.map Prod.snd ∈ reads (citedResults extended
-      invocation name (fun input j =>
-        directResults (allowed input j) asDerivation (root j) chain names destination)
-      facts) source (rows.map Prod.fst)
-    (permitted view ↔
-      source = original ∧
-      (∃ interpretation ∈ allowed original job facts, ∃ terminal,
-        interpretation.resolveChain asDerivation (root job) chain = some terminal ∧
-        ∀ row ∈ rows, interpretation.output terminal row.1 = some row.2) ∧
-      ∀ row ∈ rows, AddressedClosure.usable view.references view.resolve view.accepted {row.2}) ∧
-    (permitted {view with accepted := view.accepted \ collected} ↔
-      permitted view ∧ Disjoint (Hydra.Availability.referenceClosure view.resolved.refersTo
-        {a | a ∈ rows.map Prod.snd}) collected) :=
-  ⟨Hydra.JobPublication.published_reads_iff observed records allowed root asDerivation chain
-     view facts source rows covered,
-   Hydra.JobPublication.published_reads_after_collection_iff _ invocation name allowed root
-     asDerivation chain view facts source rows covered collected⟩
 
 end Hydra.Execution.JobOutputToStore

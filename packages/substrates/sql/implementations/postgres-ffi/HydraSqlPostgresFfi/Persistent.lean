@@ -109,12 +109,14 @@ public def readOnlyQuery (client : PersistentClient) (sql : String)
     (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=
   client.withTransaction (readOnly := true) (·.queryWithBudget sql params timeoutMs)
 
-private def runReadAttempt (config : ClientConfig) (deadline : Nat)
-    (sql : String) (expired : IO.Error) :
+/-- Both pool admission and query execution report the same missed deadline. -/
+public def readExpired : IO.Error := IO.userError "PostgreSQL read deadline expired"
+
+private def runReadAttempt (config : ClientConfig) (deadline : Nat) (sql : String) :
     Std.AtomicT (SlotState Connection) IO (Connection × Except IO.Error String) := do
-  let rem ← Hydra.Time.remainingMs deadline expired
+  let rem ← Hydra.Time.remainingMs deadline readExpired
   let conn ← acquire config (some (Hydra.Time.clampPollMs rem))
-  let budget ← Hydra.Time.remainingMs deadline expired
+  let budget ← Hydra.Time.remainingMs deadline readExpired
   let fullSql :=
     s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"
   let result ← (conn.queryLinesTimeout fullSql (Hydra.Time.clampPollMs (budget + 1))).toBaseIO
@@ -126,35 +128,29 @@ client-side non-blocking monotonic polling. On timeout or aborted/broken state,
 the underlying connection is dropped immediately without retrying the read. -/
 public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String) :
     IO String := do
-  let expired := IO.userError "PostgreSQL read deadline expired"
-  discard <| Hydra.Time.remainingMs deadline expired
+  discard <| Hydra.Time.remainingMs deadline readExpired
   let attempt : IO String := client.state.atomically do
-    let (conn, res) ← runReadAttempt client.config deadline sql expired
-    match res with
-    | .ok value =>
-      cleanupBroken conn
-      return value
-    | .error err =>
-      -- If a cached idle socket died before PQsendQuery could transmit, retry once
-      -- on a fresh connection when time remains.
+    let read := runReadAttempt client.config deadline sql
+    let (conn, result) ← read
+    -- Only a failed send on the idle socket permits one fresh attempt.
+    if let .error err := result then
       if err.toString == "PostgreSQL query send failed" then
         dropSlot
-        let (conn2, res2) ← runReadAttempt client.config deadline sql expired
-        cleanupBroken conn2
-        IO.ofExcept res2
-      else
-        cleanupBroken conn
-        throw err
+        let (fresh, retried) ← read
+        cleanupBroken fresh
+        return ← IO.ofExcept retried
+    cleanupBroken conn
+    liftExcept result
   match ← attempt.toBaseIO with
   | .ok result =>
-    if (← IO.monoMsNow) ≥ deadline then throw expired
+    if (← IO.monoMsNow) ≥ deadline then throw readExpired
     return result
   | .error err =>
     let msg := err.toString
     if msg.contains "deadline expired" || msg.contains "statement timeout" then
       while (← IO.monoMsNow) < deadline do
         IO.sleep 1
-      throw expired
+      throw readExpired
     throw err
 
 end PersistentClient

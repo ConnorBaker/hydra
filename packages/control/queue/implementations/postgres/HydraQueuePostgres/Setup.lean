@@ -186,8 +186,8 @@ private def validateSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Te
   let some offer := c.rule.placements[0]? | throw (IO.userError "missing managed placement")
   let comp (s : String) := !s.trimAscii.isEmpty && s != "." && s != ".." && !s.contains '/'
   unless comp c.project && comp c.jobset && hooks.validJobName c.rule.name && hooks.validOutputName c.rule.output &&
-      c.rule.originStore == "local" && c.rule.storeDir == "/nix/store" && Hydra.Evaluator.Profiles.validKey c.rule.profile &&
-      hooks.validHost c.host && 0 < c.port && c.port < UInt16.size && c.rule.placements.all (·.targetStore == "local") do
+      ScheduledConfig.localWorkers c.rule && Hydra.Evaluator.Profiles.validKey c.rule.profile &&
+      hooks.validHost c.host && 0 < c.port && c.port < UInt16.size do
     throw (IO.userError "expected one named job, evaluator route and local Nix stores")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept ((hooks.encodeOffer destLimits).validateRule c.rule)
@@ -210,14 +210,6 @@ private def reportRo (role : String) (tx : ReadOnlyTx) : IO Unit := do
     IO.eprintln s!"{role} {toJson name}: {if present then "Hydra schemas present" else "no Hydra schemas observed"}"
   catch _ => IO.eprintln s!"{role}: unknown database state"
 
-private def historyJson (c : PostgresAdmission.Identity.Config)
-    (range : Option ScheduledConfig.RangePin := none) : Json :=
-  let fields := Json.mkObj [("evaluationOrigin", toJson c.origin.evaluation),
-    ("realizationOrigin", toJson c.origin.realization), ("ledgerHistory", toJson c.pin.identity),
-    ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
-  let fields := match c.policy with | none => fields | some p => fields.setObjVal! "admissionPolicy" (toJson p)
-  match range with | none => fields | some pin => fields.setObjVal! "invocationRange" (toJson pin)
-
 private def readPoolLineage (tx : Tx) : IO String :=
   tx s!"SELECT encode(uuid_send(lineage), 'hex') FROM {ResourceReservedPostgres.table}.pool WHERE singleton" true
 
@@ -237,13 +229,12 @@ private def installHistory (source writer : Tx) (c : PostgresAdmission.Identity.
 private def setupResult {Issue Term : Type} (encodeTerm : Term → Json)
     (c : Config Issue) (grouped : Bool) (fleet : FleetHandle) (e d : PostgresAdmission.Identity.Config)
     (elastic election : Bool) (term : Option Term := none) (workerBarrier : Bool := false) : Json :=
-  let receipt config reg wr range :=
-    if grouped then ((historyJson config range).setObjVal! "registry" (toJson (reg : ServiceTarget))).setObjVal! "ledger" (toJson (wr : ServiceTarget))
-    else historyJson config range
-  let pins := Json.mkObj [("evaluator", receipt e c.source c.ledger c.invocationRange),
-    ("destination", receipt d c.managed c.managed none), ("wireHistory", toJson fleet.wireHistory),
-    ("scope", toJson fleet.scope), ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
-  let pins := c.evaluationGroupBudget.elim pins (pins.setObjVal! "evaluationGroupBudget" <| toJson ·)
+  let history (x : PostgresAdmission.Identity.Config) reg wr range : ScheduledConfig.History :=
+    ⟨reg, wr, x.origin.evaluation, x.origin.realization, x.pin.identity, x.pool, x.limits, x.policy, range⟩
+  let queue : ScheduledConfig.Config := ⟨history e c.source c.ledger c.invocationRange,
+    history d c.managed c.managed none, fleet.wireHistory, fleet.scope, c.evaluationPlacement,
+    c.rule, c.evaluationGroupBudget⟩
+  let pins := queue.receipt grouped
   let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
     ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
   if !elastic then term.elim result (fun t => result.setObjVal! "controllerTerm" (encodeTerm t)) else

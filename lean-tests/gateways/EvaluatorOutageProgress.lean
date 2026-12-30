@@ -9,6 +9,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
+import HydraQueuePostgres.Reconciler.Runtime
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -274,11 +275,11 @@ private def setPage (pages : PageMap) (page : Journal.Page ByteArray ByteArray B
 private def mkProtected (claimant : UInt64) (id : JournalAuthority.Id) (pages : PageMap) :
     RemoteEvaluationWork.Protected Unit id where
   claimant
-  start req source _op := do
+  start req binding operation := do
     let all ← pages.get
     if all.any (fun (a, _) => a == req.attempt) then
       return .ok ((JournalAuthority.box id Profiles.Admission).wrap .existing)
-    setPage pages ⟨req.attempt, source, 0, #[], none⟩
+    setPage pages ⟨req.attempt, Profiles.journalBinding binding (some operation), 0, #[], none⟩
     return .ok ((JournalAuthority.box id Profiles.Admission).wrap .admitted)
   prelaunch req := do
     let all ← pages.get
@@ -380,41 +381,56 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let authB ← JournalAuthority.fresh
   let authC ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'c')))
   let evalPlacement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
-  let mkRule (auth : JournalAuthority.Id) (_jobset : String) : Rule := {
+  let mkRule (auth : JournalAuthority.Id) : Rule := {
     authority := auth.val, profile := "source", name := ["ci", "job"], output := "out"
     originStore := "local", storeDir := "/nix/store"
     placements := #[⟨"w19", "b19", 80, 19, "ci", "local", #[⟨"cpu", 1⟩]⟩] }
-  let setupLane (db jobset : String) (origAuth replAuth : JournalAuthority.Id) :
-      IO (ManagedWarm.GroupLink × Sql.Postgres.Transaction × String) := do
+  let history (db : String) (c : PostgresAdmission.Identity.Config) : ScheduledConfig.History :=
+    ⟨target db, target db, c.origin.evaluation, c.origin.realization, c.pin.identity, c.pool, c.limits, c.policy, none⟩
+  let pin (jobset : String) : ScheduledConfig.RangePin := ⟨jobset, #[⟨"a", 1, 100⟩, ⟨"b", 101, 200⟩]⟩
+  let setupLane (db jobset : String) (origAuth : JournalAuthority.Id) :
+      IO (ManagedWarm.GroupLink × Sql.Postgres.Transaction × String × GroupExpansion.LaneInput) := do
     let eTx := tx db
+    let source := s!"outage_src_{jobset}"
+    let src := tx source
+    let alloc ← IO.ofExcept (pin jobset).assignment
     let evalStore ← ResourceReservedPostgres.openWith eTx "evaluation" limits
     let some ePin := evalStore.authority.lineage | throw (IO.userError s!"missing eval pin for {db}")
     let scopeStr := (toJson ("demo", jobset)).compress
     let eCfg : PostgresAdmission.Identity.Config :=
-      ⟨ePin, ← PostgresAdmission.Identity.freshOrigin, "evaluation", limits, #[scopeStr], none, none⟩
-    discard <| PostgresJobsetRunRegistry.openWith eTx
-    discard <| PostgresRealizationRegistration.openWith eTx firstRealization lastRealization
-    PostgresAdmission.Identity.provisionSource eTx eCfg
-    PostgresAdmission.Identity.provisionLedger eTx eTx eCfg .ordinary
-    PostgresAdmission.Identity.provisionCaller eTx eTx eCfg .ordinary
-    PostgresAdmission.Identity.provisionEnrollment eTx eTx eCfg .ordinary
+      ⟨ePin, ← PostgresAdmission.Identity.freshOrigin, "evaluation", limits, #[scopeStr], none, some alloc⟩
+    discard <| PostgresJobsetRunRegistry.openAssigned src alloc
+    discard <| PostgresRealizationRegistration.openWith src firstRealization lastRealization
+    PostgresAdmission.Identity.provisionSource src eCfg
+    PostgresAdmission.Identity.provisionLedger src eTx eCfg .ordinary
+    PostgresAdmission.Identity.provisionCaller src eTx eCfg .ordinary
+    PostgresAdmission.Identity.provisionEnrollment src eTx eCfg .ordinary
     let link : ManagedWarm.GroupLink :=
-      ⟨⟨eTx, eTx, eCfg⟩, ⟨mTx, mTx, dCfg⟩, ⟨wireHistory, wireScope⟩, mkRule origAuth jobset⟩
+      ⟨⟨src, eTx, eCfg⟩, ⟨mTx, mTx, dCfg⟩, ⟨wireHistory, wireScope⟩, mkRule origAuth⟩
     ManagedWarm.installGroup link
     Successor.install link
     Successor.Selection.install link
     Successor.Settlement.installRetirement link
     Successor.Settlement.installAbandoned link
-    let _ := replAuth
-    return (link, eTx, scopeStr)
-  let (linkA, eTxA, scopeA) ← setupLane "outage_eval_a" "a" authA authB
-  let (linkB, eTxB, scopeB) ← setupLane "outage_eval_b" "b" authB authA
-  discard <| eTxB "SELECT setval('hydra_jobset_run_registry.invocations', 101, false)" false
+    let eval := {history db eCfg with registry := target source, invocationRange := some (pin jobset)}
+    let dest := history (if jobset == "a" then "outage_managed" else "outage_alias") dCfg
+    let q : ScheduledConfig.Config := ⟨eval, dest, wireHistory, wireScope,
+      evalPlacement, link.rule, none⟩
+    let receipt := Json.mkObj [("project", toJson "demo"), ("jobset", toJson jobset),
+      ("host", toJson "127.0.0.1"), ("port", toJson (50070 : Nat)),
+      ("groupedManaged", true), ("managedWarmQueue", q.receipt)]
+    check (← IO.ofExcept (Reconciler.groupedConfig (.visit .scan) receipt q)) "invalid initial group"
+    IO.ofExcept ((NamedPlacement.encodeOffer limits).validateRule q.rule)
+    let next := link.rule.placements.push ⟨"w20", "b20", 81, 20, "ci", "local", #[⟨"cpu", 1⟩]⟩
+    return (link, eTx, scopeStr, ⟨receipt, {link.rule with placements := next}⟩)
+  let (linkA, eTxA, scopeA, laneA) ← setupLane "outage_eval_a" "a" authA
+  let (linkB, eTxB, scopeB, laneB) ← setupLane "outage_eval_b" "b" authB
   let render := NamedPlacement.encodeOffer limits
   let pagesA : PageMap ← IO.mkRef []
   let pagesB : PageMap ← IO.mkRef []
   let protA := mkProtected evalPlacement.claimant authA pagesA
   let protB := mkProtected evalPlacement.claimant authB pagesB
+  NamedEvaluationConsumer.Postgres.provision linkB.evaluator.source eTxB linkB.evaluator.config #[.bound protB]
   let protC := mkProtected evalPlacement.claimant authC (← IO.mkRef [])
   let evTerm ← IO.ofExcept (TerminationEvidence.parse "host-terminated:ec2:i-0deadbeef01:eval-predecessor:proof-01")
   let evConflict ← IO.ofExcept (TerminationEvidence.parse "host-terminated:ec2:i-0deadbeef02:eval-predecessor:proof-02")
@@ -427,7 +443,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     let evalDesc ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create
       ⟨reqExpected, 0⟩ origAuth.val "source" "in".toUTF8 evalOp true)
     let evalBound ← IO.ofExcept (ResourceReservation.Binding.encode ⟨evalDesc.encode, #[⟨"cpu", 1⟩]⟩)
-    let reg ← PostgresJobsetRunRegistry.openWith eTx
+    let reg ← Scheduled.registry link.evaluator
     let bindJson := (Json.mkObj [
       ("producer", Json.mkObj [
         ("authority", toJson origAuth.val),
@@ -472,7 +488,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     execDecode (fun _ => pure false) tok1 (.termination evConflict) (some NamedPlacement.encodeOffer))
     "fresh takeover accepted conflicting evidence"
   -- Replacement B completes prefix + job and seals.
-  let some d1 ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok1
+  let some d1 ← Successor.discover linkA scopeA evalPlacement authA authB tok1
     | throw (IO.userError "missing discovered successor for fresh-1")
   let work1B ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d1.receipt.successor.request.descriptor)
   setPage pagesB ⟨work1B.attempt, work1B.source, 0, #[⟨0, prefixLine⟩, ⟨1, jobLine⟩],
@@ -491,7 +507,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     "begun takeover failed to seed cursor or release assignment 0"
   -- Delayed original report & seal on A after takeover: must not disturb B's delivery/settlement.
   setPage pagesA ⟨⟨2, 0⟩, desc2.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
-  let some d2 ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok2
+  let some d2 ← Successor.discover linkA scopeA evalPlacement authA authB tok2
     | throw (IO.userError "missing discovered successor for begun-2")
   let work2B ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d2.receipt.successor.request.descriptor)
   setPage pagesB ⟨work2B.attempt, work2B.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
@@ -515,7 +531,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
         (3, 0, {call3.operation}, 0, {Hydra.Sql.Postgres.sqlBytes prefixLine}, {Hydra.Sql.Postgres.sqlBytes namePrefix}),
         (3, 0, {call3.operation}, 1, {Hydra.Sql.Postgres.sqlBytes jobLine}, {Hydra.Sql.Postgres.sqlBytes nameJob});
     SELECT 'ok'" false
-  let ruleA := mkRule authA "a"
+  let ruleA := linkA.rule
   let jobRow3 ← IO.ofExcept (IetsJournal.decodeReport jobLine)
   let g3 : Checkpoint.Grant := ⟨call3, 0, authA.val⟩
   let page3 : Checkpoint.Page := ⟨⟨3, 0⟩, desc3.source, 1, #[⟨1, jobRow3⟩], none⟩
@@ -524,25 +540,21 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     | throw (IO.userError "failed to register selected-3 child in managed")
   discard <| PostgresAdmission.Enrollment.retainRegistered mTx dCfg ruleA childItem3 childKey3
   -- Selected-prefix takeover MUST refuse BEFORE any mutation (H12 local wave 2 review).
-  let childCountBefore3 ← mTx "SELECT count(*) FROM hydra_realization_registration.bindings" true
-  let snapBefore3 ← eTxA "SELECT concat(
+  let selectedCount := mTx "SELECT count(*) FROM hydra_realization_registration.bindings" true
+  let selectedState := eTxA "SELECT concat(
     (SELECT state || ':' || winning_operation::text FROM hydra_resource_reserved.recoverable_requests WHERE request_id = 3 AND generation = 0), '|',
     (SELECT held::text FROM hydra_resource_reserved.slot_grants WHERE request_id = 3 AND generation = 0), '|',
     (SELECT frontier::text || ':' || COALESCE(pending::text, 'none') FROM hydra_resource_reserved.report_cursor WHERE request_id = 3 AND generation = 0), '|',
     (SELECT count(*)::text FROM hydra_resource_reserved.report_rows WHERE request_id = 3 AND generation = 0), '|',
     (SELECT count(*)::text FROM hydra_resource_reserved.report_successors WHERE request_id = 3 AND generation = 0), '|',
     (SELECT count(*)::text FROM hydra_resource_reserved.predecessor_retirements WHERE request_id = 3 AND generation = 0))" true
+  let childCountBefore3 ← selectedCount
+  let snapBefore3 ← selectedState
   reject (Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
     execDecode (fun _ => pure false) tok3 (.termination evTerm) (some NamedPlacement.encodeOffer))
     "selected-3 takeover must refuse selected prefix before mutation"
-  let childCountAfter3 ← mTx "SELECT count(*) FROM hydra_realization_registration.bindings" true
-  let snapAfter3 ← eTxA "SELECT concat(
-    (SELECT state || ':' || winning_operation::text FROM hydra_resource_reserved.recoverable_requests WHERE request_id = 3 AND generation = 0), '|',
-    (SELECT held::text FROM hydra_resource_reserved.slot_grants WHERE request_id = 3 AND generation = 0), '|',
-    (SELECT frontier::text || ':' || COALESCE(pending::text, 'none') FROM hydra_resource_reserved.report_cursor WHERE request_id = 3 AND generation = 0), '|',
-    (SELECT count(*)::text FROM hydra_resource_reserved.report_rows WHERE request_id = 3 AND generation = 0), '|',
-    (SELECT count(*)::text FROM hydra_resource_reserved.report_successors WHERE request_id = 3 AND generation = 0), '|',
-    (SELECT count(*)::text FROM hydra_resource_reserved.predecessor_retirements WHERE request_id = 3 AND generation = 0))" true
+  let childCountAfter3 ← selectedCount
+  let snapAfter3 ← selectedState
   check (snapBefore3 == snapAfter3 && childCountBefore3 == childCountAfter3)
     s!"refused selected-3 takeover mutated state: before={snapBefore3} children={childCountBefore3} after={snapAfter3} children={childCountAfter3}"
   -- Open/unsealed A refuses .journalQuiescent disposal.
@@ -608,86 +620,41 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let unreachableA : RemoteEvaluationWork.Protected Unit authA := mkProtected evalPlacement.claimant authA (← IO.mkRef [])
   check (← Reconcile.visitGroup linkA render scopeA tok3 evalPlacement unreachableA execDecode (fun _ => pure false))
     "visitGroup revisit on abandoned selected-3 returned false"
-  -- 4. Saturation: > 4 forced requests (4, 5, 6) in A->B (total 6 on 4-unit pool), plus reverse B->A.
-  for reqId in [4, 5, 6] do
-    let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"sat-a-{reqId}" reqId.toUInt64
-    let _ ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
-      execDecode (fun _ => pure false) tok (.termination evTerm)
-    let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
-      | throw (IO.userError s!"missing successor for sat-a-{reqId}")
-    let wB ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
-    setPage pagesB ⟨wB.attempt, wB.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
-    check (← Successor.selectGroup linkA render protB d) s!"selectGroup failed for sat-a-{reqId}"
-    discard <| Successor.Selection.repairGroup linkA render d.intent authB evalPlacement.claimant
-    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkA render scopeA evalPlacement
-      (original := authA) protB execDecode (fun _ => pure true) tok
-      | throw (IO.userError s!"settle failed for sat-a-{reqId}")
-  let (unfA, heldA, unpA) ← auditCounts eTxA
-  check (unfA == "0" && heldA == "0" && unpA == "0")
-    s!"lane A grant-release-audit expected (0,0,0), got ({unfA},{heldA},{unpA})"
-  -- Simultaneous 4/4 saturation on lane A (requests 7, 8, 9, 10 all held at once).
-  let mut simA : Array (ByteArray × Nat) := #[]
-  for reqId in [7, 8, 9, 10] do
-    let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"sim-a-{reqId}" reqId.toUInt64
-    simA := simA.push (tok, reqId)
-  let (unfASim, heldASim, unpASim) ← auditCounts eTxA
-  check (unfASim == "4" && heldASim == "4" && unpASim == "0")
-    s!"lane A simultaneous saturation expected (4,4,0), got ({unfASim},{heldASim},{unpASim})"
-  for (tok, reqId) in simA do
-    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
-      execDecode (fun _ => pure false) tok (.termination evTerm) (some NamedPlacement.encodeOffer)
-    check (tk.reserved && tk.releasedPredecessor) s!"simultaneous A->B takeover failed for {reqId}"
-    let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
-      | throw (IO.userError s!"missing successor for sim-a-{reqId}")
-    let wB ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
-    setPage pagesB ⟨wB.attempt, wB.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
-    check (← Successor.selectGroup linkA render protB d) s!"selectGroup failed for sim-a-{reqId}"
-    discard <| Successor.Selection.repairGroup linkA render d.intent authB evalPlacement.claimant
-    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkA render scopeA evalPlacement
-      (original := authA) protB execDecode (fun _ => pure true) tok
-      | throw (IO.userError s!"settle failed for sim-a-{reqId}")
-  let (unfA2, heldA2, unpA2) ← auditCounts eTxA
-  check (unfA2 == "0" && heldA2 == "0" && unpA2 == "0")
-    s!"lane A post-simultaneous audit expected (0,0,0), got ({unfA2},{heldA2},{unpA2})"
-  -- Reverse B -> A (5 forced requests on 4-unit lane B, using disjoint range 101..105).
-  for reqId in [101, 102, 103, 104, 105] do
-    let (tok, _, _) ← seedEval linkB eTxB scopeB authB s!"sat-b-{reqId}" reqId.toUInt64
-    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkB scopeB evalPlacement (some protB) protA
-      execDecode (fun _ => pure false) tok (.termination evTerm)
-    check (tk.reserved && tk.releasedPredecessor) s!"reverse takeover failed for sat-b-{reqId}"
-    let some d ← Successor.discoverWith linkB scopeB evalPlacement authB authA tok
-      | throw (IO.userError s!"missing reverse successor for sat-b-{reqId}")
-    let wA ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
-    setPage pagesA ⟨wA.attempt, wA.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
-    check (← Successor.selectGroup linkB render protA d) s!"reverse selectGroup failed for sat-b-{reqId}"
-    discard <| Successor.Selection.repairGroup linkB render d.intent authA evalPlacement.claimant
-    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkB render scopeB evalPlacement
-      (original := authB) protA execDecode (fun _ => pure true) tok
-      | throw (IO.userError s!"reverse settle failed for sat-b-{reqId}")
-  -- Simultaneous 4/4 saturation on lane B (requests 106, 107, 108, 109 all held at once).
-  let mut simB : Array (ByteArray × Nat) := #[]
-  for reqId in [106, 107, 108, 109] do
-    let (tok, _, _) ← seedEval linkB eTxB scopeB authB s!"sim-b-{reqId}" reqId.toUInt64
-    simB := simB.push (tok, reqId)
-  let (unfBSim, heldBSim, unpBSim) ← auditCounts eTxB
-  check (unfBSim == "4" && heldBSim == "4" && unpBSim == "0")
-    s!"lane B simultaneous saturation expected (4,4,0), got ({unfBSim},{heldBSim},{unpBSim})"
-  for (tok, reqId) in simB do
-    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkB scopeB evalPlacement (some protB) protA
-      execDecode (fun _ => pure false) tok (.termination evTerm) (some NamedPlacement.encodeOffer)
-    check (tk.reserved && tk.releasedPredecessor) s!"simultaneous B->A takeover failed for {reqId}"
-    let some d ← Successor.discoverWith linkB scopeB evalPlacement authB authA tok
-      | throw (IO.userError s!"missing reverse successor for sim-b-{reqId}")
-    let wA ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
-    setPage pagesA ⟨wA.attempt, wA.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
-    check (← Successor.selectGroup linkB render protA d) s!"reverse selectGroup failed for sim-b-{reqId}"
-    discard <| Successor.Selection.repairGroup linkB render d.intent authA evalPlacement.claimant
-    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkB render scopeB evalPlacement
-      (original := authB) protA execDecode (fun _ => pure true) tok
-      | throw (IO.userError s!"reverse settle failed for sim-b-{reqId}")
-  let (unfB, heldB, unpB) ← auditCounts eTxB
-  check (unfB == "0" && heldB == "0" && unpB == "0")
-    s!"lane B grant-release-audit expected (0,0,0), got ({unfB},{heldB},{unpB})"
+  -- 4. First finish sequential submissions, then fill all four slots before
+  -- replacing even the first grant. The reverse traversal owns the other range.
+  let saturate {a b : JournalAuthority.Id} (link : ManagedWarm.GroupLink) (scope tag : String)
+      (first batch : List Nat) (source : RemoteEvaluationWork.Protected Unit a)
+      (target : RemoteEvaluationWork.Protected Unit b) (pages : PageMap) : IO Unit := do
+    let writer := link.evaluator.writer
+    let seed (name : String) (n : Nat) := do
+      let (tok, _, _) ← seedEval link writer scope a s!"{name}-{tag}-{n}" n.toUInt64
+      return (tok, n)
+    let finish (entry : ByteArray × Nat) (simultaneous : Bool) : IO Unit := do
+      let (tok, n) := entry
+      let tk ← Successor.Settlement.fenceAndRouteSuccessor link scope evalPlacement (some source) target
+        execDecode (fun _ => pure false) tok (.termination evTerm)
+        (if simultaneous then some NamedPlacement.encodeOffer else none)
+      check (tk.reserved && tk.releasedPredecessor) s!"{tag} takeover failed for {n}"
+      let some d ← Successor.discover link scope evalPlacement a b tok
+        | throw (IO.userError s!"missing successor on {tag} for {n}")
+      let work ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
+      setPage pages ⟨work.attempt, work.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+      check (← Successor.selectGroup link render target d) s!"selectGroup failed on {tag} for {n}"
+      discard <| Successor.Selection.repairGroup link render d.intent b evalPlacement.claimant
+      let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup link render scope evalPlacement
+        (original := a) target execDecode (fun _ => pure true) tok
+        | throw (IO.userError s!"settle failed on {tag} for {n}")
+    let audit (want : String) := do
+      let got ← auditCounts writer
+      check (got == (want, want, "0")) s!"lane {tag} expected ({want},{want},0), got {got}"
+    for n in first do finish (← seed "sat" n) false
+    audit "0"
+    let all ← batch.mapM (seed "sim")
+    audit "4"
+    for entry in all do finish entry true
+    audit "0"
+  saturate linkA scopeA "a" [4, 5, 6] [7, 8, 9, 10] protA protB pagesB
+  saturate linkB scopeB "b" [101, 102, 103, 104, 105] [106, 107, 108, 109] protB protA pagesA
   -- 5. H12 interrupted visit recovery (post-resolution & post-release) on BOTH
   --    ordinary assignment-0 winners AND transferred assignment-1 winners, with
   --    zero duplicate Start calls and independent worker completion/release.
@@ -772,7 +739,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
       execDecode (fun _ => pure false) tok (.termination evTerm)
     check (tk.reserved && tk.releasedPredecessor) s!"succ-{req} takeover failed"
-    let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
+    let some d ← Successor.discover linkA scopeA evalPlacement authA authB tok
       | throw (IO.userError s!"missing successor discovery for succ-{req}")
     let wB ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
     setPage pagesB ⟨wB.attempt, wB.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
@@ -832,7 +799,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
         let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
           execDecode (fun _ => pure false) tok (.termination evTerm)
         check (tk.reserved && tk.releasedPredecessor) "late takeover failed"
-        let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
+        let some d ← Successor.discover linkA scopeA evalPlacement authA authB tok
           | throw (IO.userError "missing late successor")
         let w := d.producer
         setPage pagesB ⟨w.attempt, w.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
@@ -860,6 +827,246 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let (unfAFinal, heldAFinal, unpAFinal) ← auditCounts eTxA
   check (unfAFinal == "0" && heldAFinal == "0" && unpAFinal == "0")
     s!"lane A final audit after H12 recovery expected (0,0,0), got ({unfAFinal},{heldAFinal},{unpAFinal})"
+  -- H9 × H12. Four independent cuts in delivery on the same old policy. Begin
+  -- on an empty journal first; a report can arrive after this deferred visit.
+  let rerender := some NamedPlacement.encodeOffer
+  let starts := do return (← startCountA.get, ← startCountB.get)
+  let (a0, b0) ← starts
+  let cut (req : UInt64) : IO Successor.Discovery := do
+    let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"expand-{req}" req
+    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement
+      (some countingProtA) countingProtB execDecode (fun _ => pure false) tok (.termination evTerm) rerender
+    check (tk.reserved && tk.releasedPredecessor && tk.seededCursor) s!"takeover {req}"
+    let some d ← Successor.discover linkA scopeA evalPlacement authA authB tok rerender
+      | throw (IO.userError s!"missing transfer {req}")
+    check (!(← Successor.selectGroup linkA render countingProtB d)) s!"empty journal selected {req}"
+    let w := d.producer
+    setPage pagesB ⟨w.attempt, w.source, 0, #[⟨0, jobLine⟩],
+      if req == 19 then none else some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+    if req != 18 then check (← Successor.selectGroup linkA render countingProtB d) s!"selection {req}"
+    return d
+  let d18 ← cut 18 -- sealed matching replacement; no ticket
+  let d19 ← cut 19 -- accepted while still open; no repair yet
+  let d20 ← cut 20
+  let d21 ← cut 21 -- accepted, terminal and still held when history goes missing
+  check ((← readReqState eTxA 20) == "pending:true:0") "selection delivered before repair"
+  let (_, key) ← Successor.Selection.repairGroup linkA render d20.intent authB evalPlacement.claimant rerender
+  let quiet := (a0, b0 + 7)
+  let children := mTx "SELECT string_agg(concat(b.invocation, ':', b.attempt, ':', b.ordinal, ':',
+      b.request_id, ':', coalesce(e.operation::text, '-')), ',' ORDER BY b.invocation, e.operation)
+    FROM hydra_realization_registration.bindings b LEFT JOIN hydra_resource_reserved.proposal_enrollment e
+      ON b.request_id = e.request_id WHERE b.invocation BETWEEN 18 AND 20" true
+  let saved := eTxA "SELECT string_agg(concat(s.request_id, ':', encode(s.evidence,'hex'), ':',
+      CASE WHEN s.request_id = 18 THEN '' ELSE encode(t.ticket,'hex') END, ':', CASE WHEN s.request_id = 20 THEN d.child END), ',' ORDER BY s.request_id)
+    FROM hydra_resource_reserved.report_successors s
+    LEFT JOIN hydra_resource_reserved.successor_selection t USING (request_id, generation)
+    LEFT JOIN hydra_resource_reserved.successor_delivery d USING (request_id, generation)
+    WHERE s.request_id BETWEEN 18 AND 20 AND s.generation = 0" true
+  let checkCut (expected : String) (ordinaryStart := false) : IO Unit := do
+    let lane ← eTxA "SELECT string_agg(concat(s.request_id, ':', (t.ticket IS NOT NULL)::int, ':',
+        coalesce(d.child::text, '-')), ',' ORDER BY s.request_id)
+      FROM hydra_resource_reserved.report_successors s
+      JOIN hydra_resource_reserved.recoverable_requests r USING (request_id, generation)
+      LEFT JOIN hydra_resource_reserved.successor_selection t USING (request_id, generation)
+      LEFT JOIN hydra_resource_reserved.successor_delivery d USING (request_id, generation)
+      JOIN hydra_resource_reserved.slot_grants g USING (request_id, generation)
+      WHERE s.request_id BETWEEN 18 AND 20 AND s.generation = 0 AND r.state = 'pending'
+        AND r.winning_operation = s.successor AND g.held AND g.operation = s.successor" true
+    let managed ← children
+    let counts ← starts
+    IO.println s!"expansion A={lane} managed={managed} Start={counts.1 - a0}/{counts.2 - b0}"
+    check (lane == s!"18:0:-,19:1:-,20:1:{key.request}" && managed == expected &&
+      counts == (if ordinaryStart then (a0, b0 + 8) else quiet) &&
+      (← auditCounts eTxA) == ("4", "4", "0")) "wrong transfer cut"
+  let delivered := s!"20:0:0:{key.request}:80"
+  checkCut delivered
+  let before ← saved
+  -- The same operator manifest at an empty checked frontier, before and
+  -- after expansion. A reservation replay must not probe or start a producer.
+  let checkCommands (link : ManagedWarm.GroupLink) (lane : Json) (expanded : Bool) : IO Unit := do
+    let cfg : Reconciler.ReconcilerConfig ← IO.ofExcept (Lean.fromJson? lane)
+    let q := cfg.managedWarmQueue
+    let dest : Reconciler.SuccessorDestination := ⟨⟨"127.0.0.1", 50071, none, none⟩, authB.val, 1⟩
+    let tok := "expand-18"
+    let r := d18.request
+    let entry : Reconciler.SuccessorEntry := ⟨tok, r.request, r.generation, r.frontier,
+      r.nextAttempt, r.nextOperation, ⟨r.nextToken⟩⟩
+    let plan (op : String) (item : Reconciler.SuccessorEntry) : Reconciler.SuccessorRequests :=
+      ⟨op, cfg.project, cfg.jobset, q.evaluator.ledgerHistory, q.destination.ledgerHistory,
+        authA.val, authB.val, evalPlacement.claimant, r.operation, #[item]⟩
+    let probes ← IO.mkRef 0
+    let startsHere ← IO.mkRef 0
+    let reader : Journal.Reader ByteArray ByteArray ByteArray := { readPage := fun a n k => do
+      probes.modify (· + 1)
+      (mkReader pagesB).readPage a n k }
+    let endpoint : RemoteEvaluationWork.Protected Unit authB := { protB with
+      reader := JournalAuthority.Reader.mk reader
+      start := fun req src op => do
+        startsHere.modify (· + 1)
+        protB.start req src op }
+    let run (op : Reconciler.SuccessorAction) := Reconciler.runSuccessorAction
+      (NamedPlacement.encodeOffer q.destination.resourceLimits) op
+      ⟨cfg,dest,endpoint,link,scopeA,evalPlacement,authA,none,none⟩ rerender
+    IO.FS.withTempDir fun dir => do
+      let file := dir / "manifest.json"
+      let invoke (operation : String) (e : Reconciler.SuccessorEntry) (act : Reconciler.SuccessorAction) := do
+        IO.FS.writeFile file (toJson (plan operation e)).compress
+        run act
+      let reserve (e : Reconciler.SuccessorEntry) := invoke "reserve-managed-successors" e (.reserve file)
+      let unchanged := do
+        check ((← startsHere.get) == 0 && (← probes.get) == 0 && (← saved) == before)
+          "reservation replay touched a producer or changed a transfer"
+      run (.autoRoute tok)
+      reserve entry
+      reject (reserve {entry with nextOperation := entry.nextOperation + 1}) "changed operation replayed"
+      reject (reserve {entry with nextToken := ⟨← IO.getRandomBytes 32⟩}) "changed token replayed"
+      unchanged
+      run (.resumeGroup tok)
+      invoke "visit-managed-successors" entry (.visit file)
+      check ((← startsHere.get) == 2 && (← probes.get) == 2 && (← saved) == before &&
+        (← auditCounts eTxA) == ("4", "4", "0") && (← children) == delivered)
+        "zero-prefix recovery crossed a transfer, changed a hold or skipped journal validation"
+      IO.println s!"zero frontier after expansion={expanded}: existing, recorded, two binding checks and Start replays"
+  checkCommands linkA laneA.receipt false
+  -- No concurrent clients. Keep CPU limits fixed to isolate the roster change.
+  Hydra.Sql.Postgres.closePool
+  let updated ← GroupExpansion.expandGroup psql { realizationResourceLimits := limits, lanes := #[laneA, laneB] }
+    (fun lim => (NamedPlacement.encodeOffer lim).validateRule)
+  let #[ra, rb] ← IO.ofExcept (updated.getObjValAs? (Array Json) "lanes")
+    | throw (IO.userError "missing expanded lanes")
+  Hydra.Sql.Postgres.closePool
+  let reopen (receipt : Json) (scope : String) :
+      IO (ManagedWarm.GroupLink × Reconciler.ReconcilerConfig × Reconciler.SuccessorDestination) := do
+    let q ← IO.ofExcept (receipt.getObjValAs? ScheduledConfig.Config "managedWarmQueue")
+    check (q.rule.placements.map (·.claimant) == #[19, 20] && q.destination.resourceLimits == limits)
+      "wrong expanded roster or limits"
+    let command := Reconciler.Command.successors (.delivery .select "expand-18")
+    check (← IO.ofExcept (Reconciler.groupedConfig command receipt q)) "unusable expansion receipt"
+    let same := if scope == scopeA then "outage_managed" else "outage_alias"
+    check (q.destination.ledger == target same && q.destination.registry == target same) "substituted service"
+    let bad := receipt.setObjVal! "managedWarmQueue" (q.receipt.setObjVal! "evaluationGroupBudget" .null)
+    check (!(Reconciler.groupedConfig command bad q).isOk) "accepted null budget"
+    let opposite := if q.rule.authority == authA.val then authB else authA
+    let route := Json.mkObj [("authority", toJson opposite.val), ("host", toJson "127.0.0.1"),
+      ("port", toJson (50071 : Nat)), ("maxConcurrent", toJson (1 : Nat))]
+    let config := receipt.setObjVal! "managedSuccessor" route
+    let original ← IO.ofExcept (JournalAuthority.parse q.rule.authority)
+    let (destination, _, _, _, _, _) ← Reconciler.decodeSuccessorEndpoint Hydra.Transport.Grpc.validClientHost
+      Hydra.Evaluator.Grpc.maxReportBytes config original
+    let parsed : Reconciler.ReconcilerConfig ← IO.ofExcept (Lean.fromJson? config)
+    check (toJson parsed.managedWarmQueue == toJson q && (← IO.ofExcept (Reconciler.groupedConfig command config q)))
+      "invalid operator config or changed policy"
+    let l : ManagedWarm.GroupLink := ⟨← Reconciler.openLedger psql q.evaluator #[scope] .ordinary,
+      ← Reconciler.openLedger psql q.destination #[] .managedWarm, ⟨q.wireHistory, q.scope⟩, q.rule⟩
+    GroupEvaluationBudget.Postgres.verifySetupLane l.destination.writer q.wireHistory q.scope q.evaluationGroupBudget
+      parsed.project parsed.jobset q.evaluator.ledgerHistory q.evaluator.evaluationOrigin l.evaluator.config.allocation
+    ScheduledObservation.verifyGroup l
+    return (l, parsed, destination)
+  let (live, cfg, destination) ← reopen ra scopeA
+  checkCommands live ra true
+  let (liveB, _, _) ← reopen rb scopeB
+  reject (Successor.GroupPoll.reopen pollCfgA) "old roster still open"
+  Successor.GroupPoll.reopen {pollCfgA with group := {rosterA with link := live}}
+  let now := NamedPlacement.encodeOffer live.destination.config.limits
+  let some (_, some observed) ← ScheduledObservation.inspectGroup live now scopeA tok3 evalPlacement authA rerender
+    | throw (IO.userError "missing ordinary historical child")
+  check (decide (observed = (childItem3, childKey3))) "changed ordinary historical child"
+  checkCut delivered
+  -- Positive control: a fresh ordinary trigger on the idle peer uses BOTH live placements.
+  let (ordinary, call, work) ← seedEval liveB eTxB scopeB authB "expand-b-110" 110
+  let c := liveB.evaluator.config
+  let store ← ResourceReservedPostgres.reopen eTxB c.pool c.limits c.pin.identity
+  let .ok _ ← RemoteEvaluationWork.NamedCapacity.begin store (.bound countingProtB) call
+    | throw (IO.userError "ordinary Begin after expansion")
+  setPage pagesB ⟨work.attempt, work.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+  let .ok (.settled _ _ true) ← RemoteEvaluationWork.NamedCapacity.settle execDecode store
+    (.bound countingProtB) call (fun _ => pure true) | throw (IO.userError "ordinary settlement after expansion")
+  check (← Reconcile.visitGroup liveB now scopeB ordinary evalPlacement countingProtB execDecode (fun _ => pure true)
+    rerender) "ordinary visit failed"
+  let some (_, some (_, newKey)) ← ScheduledObservation.inspectGroup liveB now scopeB ordinary evalPlacement authB rerender
+    | throw (IO.userError "missing expanded ordinary child")
+  let ops ← mTx s!"SELECT string_agg(e.operation::text, ',' ORDER BY e.operation)
+    FROM hydra_resource_reserved.proposal_enrollment e WHERE e.request_id = {newKey.request}" true
+  check (ops == "80,81" && (← auditCounts eTxB) == ("0", "0", "0") && (← starts) == (quiet.1, quiet.2 + 1))
+    "wrong enrollment, release or extra Start after expansion"
+  let citation ← eTxA "SELECT convert_from(ticket, 'UTF8')::jsonb->>'citation'
+    FROM hydra_resource_reserved.successor_selection WHERE request_id = 19 AND generation = 0" true
+  let action (op : Reconciler.SuccessorDelivery) (n : UInt64) :=
+    Reconciler.runSuccessorAction now (.delivery op s!"expand-{n}")
+      ⟨cfg, destination, countingProtB, live, scopeA, evalPlacement, authA, none, none⟩ rerender
+  -- A current guard cannot manufacture a matching historic transfer. A
+  -- complete history authorizes only its recorded alternatives, never 81.
+  let settle (tok : ByteArray) := Successor.Settlement.settleSuccessorGroup live now scopeA evalPlacement
+    (original := authA) countingProtB execDecode (fun _ => pure true) tok rerender
+  let tok18 := d18.intent.trigger.token
+  reject (settle tok18) "settled matching successor without selection"
+  reject (Successor.selectGroup live now countingProtB d18) "accepted without historical renderer"
+  reject (Successor.discover live scopeA evalPlacement authA authC tok18 rerender) "changed replacement"
+  checkCut delivered true
+  let managedCut := mTx "SELECT concat(f.epoch, ':', encode(p.binding,'hex'), ':', f.claimants, ':',
+    (SELECT count(*) FROM hydra_resource_reserved.group_migrations))
+    FROM hydra_resource_reserved.warm_fleet f JOIN hydra_resource_reserved.pool p USING (singleton)" true
+  let previous ← managedCut
+  let result ← (GroupExpansion.expandGroup psql { realizationResourceLimits := #[⟨"cpu", 8⟩], lanes := #[laneA, laneB] }
+    (fun lim => (NamedPlacement.encodeOffer lim).validateRule)).toBaseIO
+  let after ← managedCut
+  let .error err := result | throw (IO.userError "stale migration accepted")
+  check (err.toString.contains "incompatible evaluator history") s!"unrelated rejection: {err}"
+  IO.println s!"rejected stale growth: {err}; managed unchanged={after == previous}"
+  check (previous == after) "stale growth changed managed cut"
+  -- A terminal winner alone is not proof that this ticket belongs to the
+  -- original transfer. Hide one link, then supply a different frontier.
+  let authority ← ResourceReservedPostgres.reopen eTxA eCfgA.pool eCfgA.limits eCfgA.pin.identity
+  let .committed ← authority.authority.resolve ⟨21,0⟩ evalPlacement.claimant 1 .succeeded
+    | throw (IO.userError "missing terminal cut")
+  let visit (l : ManagedWarm.GroupLink) := Reconcile.visitGroup l now scopeA d21.intent.trigger.token
+    evalPlacement countingProtA execDecode (fun _ => pure false) rerender
+  let idle ← starts
+  let verifyHeld := do
+    check ((← readReqState eTxA 21) == "succeeded:true:0" && (← starts) == idle)
+      "missing proof changed terminal hold, child or Start"
+  verifyHeld
+  let hide (sql : String) ro := mTx (sql.replace "WHERE m.completed" "WHERE false") ro
+  reject (visit {live with destination.writer := hide}) "accepted missing migration edge"
+  verifyHeld
+  let changed (sql : String) ro := eTxA (sql.replace "AND frontier = 0" "AND frontier = 1") ro
+  reject (visit {live with evaluator.writer := changed}) "accepted changed frozen prefix"
+  verifyHeld
+  check ((← visit live) && (← readReqState eTxA 21) == "succeeded:false:1" && (← visit live) &&
+      (← readReqState eTxA 21) == "succeeded:false:1" && (← starts) == idle)
+    "terminal repair crossed its child, hold or Start"
+  IO.println "terminal: missing edge and changed frontier retained hold; authenticated replay delivered once"
+  for old in [d19, d20, d18] do
+    let tok := old.intent.trigger.token
+    let some d ← Successor.discover live scopeA evalPlacement authA authB tok rerender
+      | throw (IO.userError "lost historical transfer")
+    let n := d.receipt.successor.key.request
+    check (d.active && d.receipt.successor == old.receipt.successor) s!"changed dispatch {n}"
+    let prior ← starts
+    if n == 18 then action .select n
+    let expected := (prior.1, prior.2 + if n == 18 then 1 else 0)
+    action .repair n
+    let some (producer, some (item, child)) ← Successor.Observation.inspectGroup live now scopeA tok
+      evalPlacement authA authB rerender | throw (IO.userError "missing historical delivery")
+    check (producer.attempt == d.producer.attempt && (n != 20 || child == key)) "rebound delivery"
+    check (← Reconcile.visitGroup live now scopeA tok evalPlacement countingProtA execDecode
+      (fun _ => pure false) rerender) "revisit failed"
+    let (_, again) ← Successor.Selection.repairGroup live now d.intent authB evalPlacement.claimant rerender
+    check (again == child && (← starts) == expected && (← readReqState eTxA n) == "pending:true:1")
+      "repair changed child, started or settled"
+    PostgresAdmission.ManagedWarm.Group.authenticateTransfer live now scopeA evalPlacement item child rerender
+    let kept ← mTx s!"SELECT string_agg(operation::text, ',' ORDER BY operation)
+      FROM hydra_resource_reserved.proposal_enrollment WHERE request_id = {child.request}" true
+    check (kept == "80" && item.origin.attempt == ⟨n,0⟩ && item.ordinal == 0) "replanned historical ticket"
+    if n == 19 then
+      check (!citation.isEmpty && Sql.encodeBlob item.evidence == citation) "changed original ticket"
+      let .open ← settle tok | throw (IO.userError "settled unsealed report")
+      let w := d.producer
+      setPage pagesB ⟨w.attempt,w.source,0,#[⟨0,jobLine⟩],some ⟨1,IetsJournal.encodeTerminal .completed⟩⟩
+    let .settled _ _ _ true ← settle tok | throw (IO.userError "missing authorized release")
+    check ((← starts) == expected) "unexpected restart at settlement"
+  check ((← saved) == before && (← auditCounts eTxA) == ("0", "0", "0")) "lost history or leaked charge"
+  IO.println "expansion: original ticket/dispatch, exactly one child, live fleet, clean settlement"
   let _ := (call1, call2, pagesB)
   Hydra.Sql.Postgres.closePool
   IO.println "EvaluatorOutageProgress (postgres): fresh/begun/selected, online-unsealed/delayed-seal reads, interrupted visit recovery (ordinary & transferred), audit=0/0/0, and 4-unit A<->B saturation verified"

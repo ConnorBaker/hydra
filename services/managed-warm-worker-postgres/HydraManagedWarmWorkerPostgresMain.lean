@@ -102,10 +102,9 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
     let worker := supervisor.worker.withLaunchCheck (preflightWithOptionalSigs config.importAdvertisedSignatures owner tools.nix scopes)
     let authority : Grpc.RouteAuthority := ⟨supervisor.verify *> pure (route.history, some route.scope), route.claimant⟩
     let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
-    let server := match publicationTarget with
-      | none => Grpc.registerEvidenced base worker supervisor.read tools.nix (fun d => (select d).isSome) (some authority) (mode := .named)
-      | some target => Grpc.registerPublishedEvidenced base worker supervisor.read tools.nix (fun d => (select d).isSome) (some authority) (mode := .named)
-          fun _ bundle _ captured => discard <| Store.DurablePublication.publish tools.nix bundle.client captured target
+    let server := Grpc.registerEvidenced base worker supervisor.read tools.nix
+      (fun d => (select d).isSome) (some authority) .named (publicationTarget.map fun target _ bundle _ captured =>
+        discard <| Store.DurablePublication.publish tools.nix bundle.client captured target)
     let server := Grpc.RouteCheck.registerInstance server worker.ledgerIdentity authority actor
     let adm := pool.admission
     let readback := { adm with

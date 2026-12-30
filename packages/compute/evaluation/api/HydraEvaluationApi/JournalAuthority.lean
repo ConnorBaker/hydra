@@ -27,38 +27,22 @@ public abbrev Id := { value : String // valid value }
 public def parse (raw : String) : Except String Id :=
   if h : valid raw then .ok ⟨raw, h⟩ else .error "invalid provisioned evaluator journal authority"
 
--- Keep the representation opaque to ordinary clients, including tactics
--- that could otherwise construct a private structure by its field types.
--- Compatibility alias structure backed by `Hydra.Opaque.Representation` while
--- downstream adapters and proofs still construct or reference `JournalAuthority.Box`.
-public structure Box (α : Type) where
-  carrier : Type
-  wrap : α → carrier
-  get : carrier → α
-  get_wrap (a : α) : get (wrap a) = a
-
-/-- Build a `Box` from a `Hydra.Opaque.Representation`. -/
-@[expose] public def Box.ofRepresentation {α : Type} (rep : Representation α) : Box α where
-  carrier := rep.carrier
-  wrap := rep.wrap
-  get := rep.unwrap
-  get_wrap := rep.unwrap_wrap
-
-public opaque box (_id : Id) (α : Type) : Box α := Box.ofRepresentation (.id α)
+/-- Distinguish the authority index by type. Adapters can wrap a reply;
+truth of the binding is a separate obligation at the trusted endpoint. -/
+public opaque box (_id : Id) (α : Type) : Representation α := .id α
 
 /-- A reply validated for one journal authority by its adapter. -/
 @[expose] public def Receipt (id : Id) (α : Type) := (box id α).carrier
 
 /-- Observe the reply without changing its origin. -/
 @[expose] public def Receipt.value {id : Id} {α : Type} (receipt : Receipt id α) : α :=
-  (box id α).get receipt
+  (box id α).unwrap receipt
 
 public opaque readerBox (_id : Id) (Source : Type := ByteArray) (Report : Type := ByteArray)
-    (Outcome : Type := ByteArray) : Box (Journal.Reader Source Report Outcome) :=
-  Box.ofRepresentation (.id _)
+    (Outcome : Type := ByteArray) : Representation (Journal.Reader Source Report Outcome) := .id _
 
-/-- A reader tied to the authority checked on every page. Storage adapters
-with access to the private constructor must enforce that check atomically. -/
+/-- A reader indexed by the intended authority. The adapter supplying `Reader.mk`
+must check that authority atomically on every page; the index alone cannot. -/
 @[expose] public def Reader (id : Id) (Source : Type := ByteArray) (Report : Type := ByteArray)
     (Outcome : Type := ByteArray) :=
   (readerBox id Source Report Outcome).carrier
@@ -70,7 +54,7 @@ public def Reader.mk {id : Id} {Source Report Outcome : Type}
 /-- Read through the original checked adapter. -/
 @[expose] public def Reader.reader {id : Id} {Source Report Outcome : Type}
     (handle : Reader id Source Report Outcome) : Journal.Reader Source Report Outcome :=
-  (readerBox id Source Report Outcome).get handle
+  (readerBox id Source Report Outcome).unwrap handle
 
 /-- Apply an additional page check to the answer of the selected reader.
 The check can refuse a page but cannot replace its contents or origin. -/
@@ -107,7 +91,7 @@ public theorem Reader.reader_checkPages {id : Id} {Source Report Outcome : Type}
     (handle : Reader id Source Report Outcome)
     (check : Journal.Page Source Report Outcome → IO Unit) :
     (handle.checkPages check).reader = JournalAuthority.checkPages handle.reader check :=
-  (readerBox id Source Report Outcome).get_wrap _
+  (readerBox id Source Report Outcome).unwrap_wrap _
 
 /-- Allocate an independent 256-bit identity for a new journal. The storage
 adapter must persist it before making it available to clients. -/

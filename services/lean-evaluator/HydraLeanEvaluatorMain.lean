@@ -22,7 +22,7 @@ private structure CaptureLocator where
   deriving FromJson, ToJson
 
 private def serveEvaluator (host : String) (port : UInt16) (config : Config) (iets : String)
-    (journal : Journal.Store ByteArray ByteArray ByteArray) (managedIets : Option Profiles.ManagedStart)
+    (journal : Journal.Writer ByteArray ByteArray ByteArray) (managedIets : Option Profiles.ManagedStart)
     (readBounded : Nat → Journal.Attempt → Nat → Nat → IO (Option (Journal.ReadResult ByteArray ByteArray ByteArray)))
     (chunks : Hydra.Evaluator.Grpc.BlobHandlers) (authority : Option JournalAuthority.Id)
     (serverBytes : Nat) (prelaunch : Option (JournalAuthority.Id × Journal.Prelaunch ByteArray ByteArray))
@@ -177,7 +177,7 @@ private def executeCommand (file? : String → IO (Config × Sum (System.FilePat
   | ("exec-managed", [h]) => ManagedIets.execute h
   | ("cap-pg", [h]) =>
     let (a, r) ← ManagedIets.Detached.executeProtected h fun (loc : CaptureLocator) id cap =>
-      (·.store) <$> PostgresJournal.openProtected loc.psql loc.target id loc.serverBytes cap
+      (·.store.toWriterM) <$> PostgresJournal.openProtected loc.psql loc.target id loc.serverBytes cap
     reportCapture a r
   | ("cap", [h]) => let (a, r) ← ManagedIets.Detached.execute h; reportCapture a r
   | _ => throw (IO.userError "invalid evaluator command")

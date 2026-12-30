@@ -7,11 +7,8 @@ public import HydraFoundationProof.WP
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
-public import HydraWorkerLaws.ExecutionAuthority.Settlement
-public import HydraWorkerLaws.SupervisedExecution
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
-public import HydraWorkerLaws.WorkerDispatch.Retirement
 import all HydraSystemLaws.Queue.NamedRealizationConsumer.Service
 import all HydraSystemLaws.Queue.DurableQueue.HeldService
 import all HydraWorkerLaws.WorkerDispatch.Observation
@@ -145,29 +142,6 @@ private theorem Ready.advanced (v : Ready P scan clients row sample)
   poll v.ledger (P.verify scan v.id) clients[(P.call row).request.claimant]?
     release (P.call row) (P.assignment row)
 
-private theorem Ready.task_result (v : Ready P scan clients row sample)
-    {grant : Grant} (same : grant.handle = P.handle row)
-    (receipt : recover v.ledger.store.authority (P.call row) v.readAt = .ok (.granted grant) v.heldAt)
-    (current : sample.pendingDispatch (P.call row).key = some (P.handle row).dispatch)
-    (release : Control.DispatchHandle → IO Unit)
-    {t : World} {result : Except Error Progress}
-    (progress : v.client.advance grant (pure <| Replay.matchesOutput v.work ·) v.bindAt =
-      .ok result t) :
-    (∀ e, result = .error e → v.task release v.entryAt =
-      .error (IO.userError "unconfirmed realization worker command") t) ∧
-    (∀ r u, result = .ok (.observed (some ⟨.active, none⟩) (some r) none) →
-      r ≠ .unavailable → v.ledger.store.authority.dispatch (P.call row).key t =
-        .ok (some (P.handle row).dispatch) u → v.task release v.entryAt = .ok () u) := by
-  unfold Replay.matchesOutput at progress; unfold Ready.task poll advanceWith
-  rw [v.picked]; erw [EIO.bind_of_ok _ v.verifiedAtEntry, EIO.bind_of_ok _ receipt]; simp only [same, PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle, beq_self_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ v.charged]; dsimp only; erw [EIO.bind_of_ok _ v.verified]; rw [v.descriptor, IO.ofExcept_ok_eq]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ v.dispatchAt), EIO.bind_of_ok _ v.current]; simp only [current, PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ v.bindAt)]
-  have prog := progress; rw [v.via.checked] at prog
-  erw [EIO.bind_of_ok _ prog]
-  exact ⟨fun _ eq => eq ▸ EIO.bind_throw_eq _ _ t, fun r u eq ok read => by
-    subst eq; apply Triple.ok_of; set_option experimental.vcgen true in vcgen <;> simp_all⟩
-
 /-- Dispatch at the controller boundary. -/
 public def Ready.Dispatched (v : Ready P scan clients row sample)
     (connect : Route → ScopedTransport) : Prop :=
@@ -207,27 +181,21 @@ public theorem Issued.dispatch (won : (recorded P row).Issued before after)
     NamedRealizationConsumer.recovered_send (P.client_keys opened).2 (fun _ => P.client_at opened) v.picked receipt v.via bound
   obtain ⟨valid, read⟩ := v.via.route_ok v.authorized
   refine ⟨route, member, claim, via, valid, read, via ▸ v.sent, grant, receipt, same, fun release => ?_⟩
-  rw [← via]
-  exact ⟨fun _ _ lost => (v.task_result same receipt current release (v.failed same lost)).1 _ rfl,
-    fun _ _ _ _ resp ok active check => (v.task_result same receipt current release (v.advanced same resp active)).2 _ _ rfl ok check⟩
-
-private theorem Issued.hidden (won : (recorded P row).Issued before after) (path : Path after sample)
-    (current : sample.pendingDispatch (P.call row).key = some (P.handle row).dispatch)
-    (outcome : Outcome) :
-    let committed := sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome
-    committed.1 = .committed ∧ ∀ last, Path committed.2 last →
-      last.authority (P.call row).key = .terminal (P.assignment row) outcome ∧
-      last.pendingDispatch (P.call row).key = none ∧
-      last.grant (P.call row).key (P.call row).operation (P.call row).request =
-        (.recorded (.granted (P.assignment row)), last) ∧
-      last.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome =
-        (.alreadyCommitted, last) := by
-  obtain ⟨commit, done, latest, _, record⟩ := GrantRecovery.State.resolve_pending current outcome
-  refine ⟨commit, fun last later => ?_⟩
-  obtain ⟨terminal, same, kept⟩ := GrantRecovery.State.terminal_grant later done latest record
-  have replay := (won.recover.2 last ((path.tail (.resolve _ _ _ _ _)).trans later)).2
-  exact ⟨terminal, by simp [GrantRecovery.State.pendingDispatch, terminal], replay,
-    by simp [GrantRecovery.State.resolve_terminal terminal same kept, PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle]⟩
+  unfold Ready.task
+  rw [← via, v.picked]
+  have dispatch := v.current
+  rw [current] at dispatch
+  have results {result t} (progress :
+      v.client.advance grant (pure <| Replay.matchesOutput v.work ·) v.bindAt = .ok result t) :=
+    poll_advanced (assignment := P.assignment row) v.via v.verifiedAtEntry receipt
+      (by rw [same]; rfl)
+      (by rw [same]; exact v.charged) v.verified (by rw [same]; exact v.descriptor)
+      (by rw [same]; exact dispatch) progress release
+  refine ⟨fun _ _ lost => (results (v.failed same lost)).1 _ rfl, ?_⟩
+  intro r u t w resp ok active check
+  rw [(results (v.advanced same resp active)).2 _ _ _ rfl, same]
+  erw [EIO.bind_of_ok _ check]
+  simp [ok, EIO.pure_eq]
 
 /-- A return from the configured Start transport, including an error. -/
 public def Ready.Attempt {sample : State} (v : Ready P scan clients row sample)
@@ -246,6 +214,45 @@ private theorem Ready.attempt {sample : State} (v : Ready P scan clients row sam
   exact ⟨result.val, result.state, Hydra.WP.BaseIO.toIO_eq_ok.mpr rfl,
     same.trans (Hydra.WP.BaseIO.toIO_eq_ok.mpr rfl), fun cause failed release =>
       (done release).1 cause result.state (by rw [← failed]; exact Hydra.WP.BaseIO.toIO_eq_ok.mpr rfl)⟩
+
+/-- The original receipt survives every extension. While the dispatch is still
+current, a prepared task yields an attempt against the configured worker route,
+including a lost reply. Resolving at that sample would commit irrevocably and
+idempotently; this does not assert that the attempt actually resolved. -/
+public theorem Issued.eligibility_correspondence
+    {K : Type} {P : PreparedRowVisit K} {scan : P.Scan} {connect : Route → ScopedTransport}
+    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
+    {row : P.Row} {before after sample : State}
+    (won : (recorded P row).Issued before after)
+    (path : Path after sample)
+    (opened : P.openClients (P.scanConfig scan) connect = .ok clients)
+    (current : sample.pendingDispatch (P.call row).key = some (P.handle row).dispatch)
+    (v : Ready P scan clients row sample)
+    (outcome : Outcome) :
+    (after.pendingDispatch (P.call row).key = some (P.handle row).dispatch ∧
+      sample.records ((P.call row).key, (P.call row).operation) =
+        some ⟨(P.call row).request, .granted (P.assignment row)⟩ ∧
+      sample.grant (P.call row).key (P.call row).operation (P.call row).request =
+        (.recorded (.granted (P.assignment row)), sample)) ∧
+    v.Dispatched connect ∧
+    v.Attempt connect ∧
+    (let committed := sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome
+     committed.1 = .committed ∧ ∀ last, Path committed.2 last →
+       last.authority (P.call row).key = .terminal (P.assignment row) outcome ∧
+       last.pendingDispatch (P.call row).key = none ∧
+       last.grant (P.call row).key (P.call row).operation (P.call row).request =
+         (.recorded (.granted (P.assignment row)), last) ∧
+       last.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome =
+         (.alreadyCommitted, last)) := by
+  have recovered := won.recover
+  have disp := Issued.dispatch won path opened current v
+  refine ⟨⟨recovered.1, recovered.2 sample path⟩, disp, v.attempt disp, ?_⟩
+  obtain ⟨commit, done, latest, _, record⟩ := GrantRecovery.State.resolve_pending current outcome
+  refine ⟨commit, fun last later => ?_⟩
+  obtain ⟨terminal, same, kept⟩ := GrantRecovery.State.terminal_grant later done latest record
+  have replay := (recovered.2 last ((path.tail (.resolve _ _ _ _ _)).trans later)).2
+  exact ⟨terminal, by simp [GrantRecovery.State.pendingDispatch, terminal], replay,
+    by simp [GrantRecovery.State.resolve_terminal terminal same kept, PreparedRowVisit.handle, Hydra.GrantProposal.Call.handle]⟩
 
 end Hydra.Controller.NamedRealizationConsumer.Dispatch
 
@@ -327,231 +334,9 @@ public theorem realization
     obtain ⟨start, later, cut, wins, keep⟩ := window infinite pending
     obtain ⟨d, le, read, mem⟩ := P.exact_row wins auth
     exact ⟨start, later, _, keep, d, le, read, mem⟩
-  have reachable (j : Nat) : Path GrantRecovery.State.empty (history j) := by
-    induction j with | zero => exact initial | succ j ih => exact ih.trans (order j)
+  have reachable (j : Nat) : Path GrantRecovery.State.empty (history j) :=
+    initial.trans (path_to_sample order ⟨j, rfl⟩)
   obtain ⟨v, cut, scheduled, placed⟩ := serve i reached visit
   exact ⟨i, reached, visit, v, cut, scheduled, placed, v.confirmed placed opened (reachable _)⟩
 
 end Hydra.Controller.HeldService
-
-namespace Hydra.Controller.NamedRealizationConsumer.Dispatch
-
-open Hydra.Agent Hydra.Completion WorkerDispatch Relation
-open Hydra.WP Std.WP
-
-local notation "State" => GrantRecovery.State UInt64 UInt64 String Outcome
-local notation "Path" => ReflTransGen GrantRecovery.State.Step
-
-/-- From a fresh authoritative comparison `(recorded P row).Issued before after`, the
-grant receipt and pending dispatch survive across retries and replacements;
-a prepared `Ready` task yields a concrete `Dispatched` and `Attempt` exchange
-against the configured worker route (including error/lost replies), and any
-terminal `resolve` commit becomes permanently irrevocable and idempotent. -/
-public theorem Issued.eligibility_correspondence
-    {K : Type} {P : PreparedRowVisit K} {scan : P.Scan} {connect : Route → ScopedTransport}
-    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
-    {row : P.Row} {before after sample : State}
-    (won : (recorded P row).Issued before after)
-    (path : Path after sample)
-    (opened : P.openClients (P.scanConfig scan) connect = .ok clients)
-    (current : sample.pendingDispatch (P.call row).key = some (P.handle row).dispatch)
-    (v : Ready P scan clients row sample)
-    (outcome : Outcome) :
-    (after.pendingDispatch (P.call row).key = some (P.handle row).dispatch ∧
-      sample.records ((P.call row).key, (P.call row).operation) =
-        some ⟨(P.call row).request, .granted (P.assignment row)⟩ ∧
-      sample.grant (P.call row).key (P.call row).operation (P.call row).request =
-        (.recorded (.granted (P.assignment row)), sample)) ∧
-    v.Dispatched connect ∧
-    v.Attempt connect ∧
-    (let committed := sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome
-     committed.1 = .committed ∧ ∀ last, Path committed.2 last →
-       last.authority (P.call row).key = .terminal (P.assignment row) outcome ∧
-       last.pendingDispatch (P.call row).key = none ∧
-       last.grant (P.call row).key (P.call row).operation (P.call row).request =
-         (.recorded (.granted (P.assignment row)), last) ∧
-       last.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome =
-         (.alreadyCommitted, last)) := by
-  have recovered := won.recover
-  have disp := Issued.dispatch won path opened current v
-  exact ⟨⟨recovered.1, recovered.2 sample path⟩, disp, v.attempt disp, Issued.hidden won path current outcome⟩
-
-/-- Joint dispatch and eventual service refinement on a single ledger history. -/
-public theorem joint_transaction_and_eventual_dispatch
-    {S L : Type} {K : Type} [LinearOrder K]
-    {P : PreparedRowVisit K}
-    {ts : Cslib.LTS S L} {states : Cslib.ωSequence S} {labels : Cslib.ωSequence L}
-    {w : Watch S}
-    {scan : P.Scan} {connect : Route → ScopedTransport}
-    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
-    {row : P.Row} {before after sample : State}
-    (won : (recorded P row).Issued before after)
-    (opened : P.openClients (P.scanConfig scan) connect = .ok clients)
-    (current : sample.pendingDispatch (P.call row).key = some (P.handle row).dispatch)
-    (v : Ready P scan clients row sample)
-    (outcome : Outcome)
-    (run : Maximal ts states labels)
-    (fair : w.Fair (HeldService.realizationHit P scan row) ts states labels)
-    (history : Nat → State)
-    (initial : Path GrantRecovery.State.empty (history 0))
-    (history_after : history 0 = after)
-    (sample_at : ∃ k, sample = history k)
-    (order : ∀ j, Path (history j) (history (j + 1)))
-    (auth : P.Authentic scan row)
-    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
-      ∃ start ≥ w.next (states 0), ∃ cut, P.Wins scan row start cut ∧
-        Keeps w.eligible (HeldService.realizationHit P scan row) start
-          (P.delay scan row start cut))
-    (executed : Nat → Service.Visit P scan clients row → Prop)
-    (serve : ∀ i, Reached ts states labels (i + 1) →
-      w.Visit (HeldService.realizationHit P scan row) (states i) (states (i + 1)) →
-        ∃ visit cut, executed i visit ∧
-          visit.AtCut (history (w.next (states i))) cut (history (w.next (states i) + 1))) :
-    (after.pendingDispatch (P.call row).key = some (P.handle row).dispatch ∧
-      sample.records ((P.call row).key, (P.call row).operation) =
-        some ⟨(P.call row).request, .granted (P.assignment row)⟩ ∧
-      sample.grant (P.call row).key (P.call row).operation (P.call row).request =
-        (.recorded (.granted (P.assignment row)), sample)) ∧
-    v.Dispatched connect ∧
-    v.Attempt connect ∧
-    (let committed := sample.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome
-     committed.1 = .committed ∧ ∀ last, Path committed.2 last →
-       last.authority (P.call row).key = .terminal (P.assignment row) outcome ∧
-       last.pendingDispatch (P.call row).key = none ∧
-       last.grant (P.call row).key (P.call row).operation (P.call row).request =
-         (.recorded (.granted (P.assignment row)), last) ∧
-       last.resolve (P.call row).key (P.call row).request.claimant (P.assignment row) outcome =
-         (.alreadyCommitted, last)) ∧
-    ∃ i, Reached ts states labels (i + 1) ∧
-      w.Visit (HeldService.realizationHit P scan row) (states i) (states (i + 1)) ∧
-      ∃ visit cut, executed i visit ∧
-        visit.AtCut (history (w.next (states i))) cut (history (w.next (states i) + 1)) ∧
-        visit.Confirmed cut connect ∧
-        ∀ last, Path (history (w.next (states i) + 1)) last →
-          last.authority (P.call row).key = .terminal (P.assignment row) .succeeded ∧
-          last.grant (P.call row).key (P.call row).operation (P.call row).request =
-            (.recorded (.granted (P.assignment row)), last) := by
-  have path : Path after sample := by
-    obtain ⟨k, rfl⟩ := sample_at
-    rw [← history_after]
-    have step : ∀ m, Path (history 0) (history m) := fun m => by
-      induction m with
-      | zero => exact .refl
-      | succ m ih => exact ih.trans (order m)
-    exact step k
-  have h := Issued.eligibility_correspondence won path opened current v outcome
-  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, HeldService.realization run fair opened history initial order auth window executed serve⟩
-
-end Hydra.Controller.NamedRealizationConsumer.Dispatch
-
-/-!
-# Controller-worker trace refinement
-
-Compose controller dispatch/retirement traces, paired gRPC listener
-invocations, managed quiescence confirmation, and supervised drain receipts
-for a single dispatch handle and execution occurrence.
--/
-
-namespace Hydra.Controller.NamedRealizationConsumer.TraceRefinement
-
-open Hydra.Agent
-open Hydra.Agent.Control (CompletionReply DispatchHandle Evidence Snapshot)
-open Hydra.Agent.ExecutionAuthority (Settlement Worker)
-open Hydra.Agent.ExecutionAuthority.Worker (QuietRead confirm_pending_quiescent)
-open Hydra.Agent.SupervisedExecution (Binding Executor Fence Join check)
-open Hydra.Controller.WorkerDispatch
-open Hydra.Controller.WorkerDispatch.Client.NamedControl (Listener Paired Permitted)
-open Hydra.WorkerExecution (StartResult)
-open Hydra.WP (World)
-
-local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
-
-/-- An observed controller `advance` that reaches `Start` paired against an
-installed gRPC listener attributes the `Bind`, initial `Observe`, and `Start`
-exchanges to the exact dispatch handle and serving worker; on `.started` with
-a journaled worker it also records acquisition and handoff boundaries. -/
-public theorem start_paired_trace
-    {client : Client} {grant : Grant} {accept : Evidence → IO Bool}
-    {snapshot : Snapshot} {result : StartResult} {completion : Option CompletionReply}
-    {s t : World}
-    {l : Listener} {server : _root_.Grpc.Server} {call : Call}
-    {scope : String} {a b u0 t0 : World}
-    (adv : client.advance grant accept s =
-      .ok (.ok (.observed (some snapshot) (some result) completion)) t)
-    (pair : Paired server call ⟨grant.handle, .start⟩ scope a b u0 t0)
-    (installed : l.Installed server) (active : scope.isEmpty = false)
-    (received : (ScopedTransport.viaGrpc call).send scope grant.handle .start a =
-      .mk (.ok (.start result)) b) :
-    snapshot.replyFitsPhase = true ∧
-    (∃ b0 u v,
-      Sent client grant.handle .bind (.binding .bound) s b0 ∧
-      CheckedBeforeObservation client grant.handle snapshot (some result) b0 u ∧
-      Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
-      Proposal client grant.handle accept snapshot completion v t) ∧
-    ∃ u1,
-      Permitted l ⟨grant.handle, .start⟩ scope u0 u1 ∧
-      l.worker.start grant.handle u1 = .ok result t0 ∧
-      (result = .started → l.worker.Journaled →
-        ∃ acquired submitted,
-          l.worker.Acquired grant.handle acquired submitted ∧
-          l.worker.Handoff grant.handle u1 acquired submitted t0) :=
-  by have obs := advance_observed_iff.mp adv; exact ⟨obs.1, obs.2, pair.start installed active received⟩
-
-/-- A positive controller `retire` yields the ordered `Bind`, `Revoke`,
-`ConfirmQuiescence`, and `Settle` sequence; confirming quiescence from a
-pending cache entry into the `Settle` exchange entry state `u0` forces a
-managed `RetirementRoute` and `QuietRead`, and pairing the `Settle` exchange
-attributes settlement to `l.worker.settle`. -/
-public theorem retirement_paired_trace
-    {client : Client} {grant : Grant} {result : Settlement} {s t : World}
-    {l : Listener} {server : _root_.Grpc.Server} {call : Call}
-    {scope : String} {a b u0 t0 v0 vRead : World}
-    (retired : client.retire grant s = .ok (.ok (.settlement result)) t)
-    (confirmOk : l.worker.confirmQuiescence grant.handle v0 = .ok (some .quiescent) u0)
-    (pending : l.worker.PendingConfirmation grant.handle v0 vRead)
-    (pair : Paired server call ⟨grant.handle, .settle⟩ scope a b u0 t0)
-    (installed : l.Installed server) (active : scope.isEmpty = false)
-    (received : (ScopedTransport.viaGrpc call).send scope grant.handle .settle a =
-      .mk (.ok (.settlement result)) b) :
-    (∃ u, GrpcHistory.BeforeSettlement client grant.handle s u ∧
-      Sent client grant.handle .settle (.settlement result) u t) ∧
-    (∃ launches journal boundary,
-      l.worker.RetirementRoute launches journal boundary ∧
-      QuietRead grant.handle launches journal boundary vRead) ∧
-    ∃ u1, Permitted l ⟨grant.handle, .settle⟩ scope u0 u1 ∧
-      l.worker.settle grant.handle u1 = .ok result t0 :=
-  ⟨GrpcHistory.retire_sent retired,
-   confirm_pending_quiescent confirmOk pending,
-   pair.settle installed active received⟩
-
-/-- Supervised quiescence confirmation traces either to a quiescent cache read
-or to matching `Executor.Evidence` on the exact binding `⟨executor.managed.identity h, h⟩`
-and fence; whenever that supervised fence and join receipt match, the fenced
-physical history remains empty at every later settlement cut. -/
-public theorem supervised_quiescence_covers_effect
-    {Output Decision Physical : Type}
-    {executor : Executor UInt64 UInt64 String Output}
-    {worker : Worker UInt64 UInt64 String Output Decision}
-    {boundary : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Output}
-    {h : DispatchHandle} {launches journal} {s t : World}
-    (route : worker.RetirementRoute launches journal boundary)
-    (identity : boundary.identity h = executor.managed.identity h)
-    (supervised : boundary.quiesce = executor.managed.quiesce)
-    (confirmed : worker.confirmQuiescence h s = .ok (some .quiescent) t)
-    {closed : Fence UInt64 UInt64 String} {joined : Join UInt64 UInt64 String}
-    {receipt : Recovery.Quiescence}
-    (accepted : check ⟨executor.managed.identity h, h⟩ closed joined = some receipt)
-    (history : Nat → Hydra.WorkerRecovery.Inventory Physical)
-    {observedAt effect : Nat}
-    (fenced : closed.binding = ⟨executor.managed.identity h, h⟩ →
-      Hydra.WorkerRecovery.RoutedQuiescence.NoNewOutstanding history Set.univ observedAt)
-    (drained : joined.binding = ⟨executor.managed.identity h, h⟩ → joined.fence = closed.reference →
-      (history observedAt).outstanding = ∅)
-    (later : observedAt ≤ effect) :
-    (∃ v phase, worker.ConfirmationRead h s v phase ∧
-      (phase = .quiescent ∨ executor.Evidence h launches journal v)) ∧
-    (history effect).outstanding = ∅ :=
-  ⟨executor.confirmed route identity supervised confirmed,
-   Hydra.Agent.SupervisedExecution.checked_quiet_at_effect accepted history fenced drained later⟩
-
-end Hydra.Controller.NamedRealizationConsumer.TraceRefinement

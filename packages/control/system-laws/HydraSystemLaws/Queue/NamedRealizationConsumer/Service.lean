@@ -46,55 +46,11 @@ public def poll {id : Identity} (ledger : Ledger id) (verify : IO Unit)
     IO Unit :=
   advanceWith ledger verify tr (some release) call assignment
 
-private theorem poll_observed {id : Identity} {ledger : Ledger id} {verify : Identity → IO Unit}
+variable {id : Identity} {ledger : Ledger id} {verify : Identity → IO Unit}
     {tr : ScopedTransport} {client : Client} {grant : Grant}
     {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
     {work : LaunchDescriptor.Expected} {payload : String}
-    {snapshot : Hydra.Agent.Control.Snapshot} {started decision}
-    {a b c d e f g : World}
-    (via : Projected.VerifiedClient ledger verify tr client)
-    (entry : verify id a = .ok () b)
-    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
-    (same : grant.handle.dispatch.assignment = assignment)
-    (charged : ledger.store.winnerWhileHeld grant.handle c =
-      .ok (some grant.handle.dispatch) d)
-    (verified : verify id d = .ok () e)
-    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
-      .ok (payload, work))
-    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
-    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
-      .ok (.ok (.observed (some snapshot) started decision)) g)
-    (release : Hydra.Agent.Control.DispatchHandle → IO Unit) :
-    poll ledger (verify id) (some tr) release call assignment a =
-      (ledger.store.authority.dispatch grant.handle.key >>= fun next =>
-        if next = some grant.handle.dispatch then
-          if started == some .unavailable || snapshot.localReply.isSome then
-            throw (IO.userError "realization unavailable or without an accepted decision")
-          else pure ()
-        else
-          client.retire grant >>= fun
-          | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
-          | _ => throw (IO.userError "unconfirmed realization retirement")) g := by
-  unfold Replay.matchesOutput at advanced; unfold poll advanceWith
-  erw [EIO.bind_of_ok _ entry, EIO.bind_of_ok _ recovered]; simp only [same, beq_self_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ charged]; dsimp only; erw [EIO.bind_of_ok _ verified]; rw [descriptor, IO.ofExcept_ok_eq]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq (payload, work) e), EIO.bind_of_ok _ current]; simp only [↓reduceIte]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ f)]
-  have adv := advanced; rw [via.checked] at adv
-  erw [EIO.bind_of_ok _ adv]
-  refine congrArg (· g) (congrArg (ledger.store.authority.dispatch grant.handle.key >>= ·) (funext fun next => ?_))
-  split
-  · simp only [Option.isNone_some, Option.bind_some, Bool.or_false]
-    split <;> [exact funext fun w => (EIO.bind_throw_eq _ _ w).trans (EIO.throw_eq _ w).symm; rfl]
-  · rw [pure_bind, via.checked]; rfl
-
-/-- After the active local reply, a successful return requires a second
-dispatch read and a retirement response on the same checked client. -/
-public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {verify : Identity → IO Unit}
-    {tr : ScopedTransport} {client : Client} {grant : Grant}
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
-    {assignment : Authorized.Assignment}
-    {work : LaunchDescriptor.Expected} {payload : String} {output : Hydra.Agent.Control.Evidence}
+    {result : Except Error Progress} {output : Hydra.Agent.Control.Evidence}
     {a b c d e f g t : World}
     (via : Projected.VerifiedClient ledger verify tr client)
     (entry : verify id a = .ok () b)
@@ -106,6 +62,47 @@ public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {verify : Identi
     (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
       .ok (payload, work))
     (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
+
+include via entry recovered same charged verified descriptor current
+
+/-- The same prefix verifies the row, recovers the receipt, checks the charge,
+verifies again, then checks the current dispatch. A failed command stops here;
+an observed snapshot requires a second dispatch read on this same grant. -/
+private theorem poll_advanced
+    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
+      .ok result g)
+    (release : Hydra.Agent.Control.DispatchHandle → IO Unit) :
+    (∀ err, result = .error err → poll ledger (verify id) (some tr) release call assignment a =
+      .error (IO.userError "unconfirmed realization worker command") g) ∧
+    ∀ snapshot started decision, result = .ok (.observed (some snapshot) started decision) →
+      poll ledger (verify id) (some tr) release call assignment a =
+        (ledger.store.authority.dispatch grant.handle.key >>= fun next =>
+          if next = some grant.handle.dispatch then
+            if started == some .unavailable || snapshot.localReply.isSome then
+              throw (IO.userError "realization unavailable or without an accepted decision")
+            else pure ()
+          else
+            client.retire grant >>= fun
+            | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
+            | _ => throw (IO.userError "unconfirmed realization retirement")) g := by
+  unfold Replay.matchesOutput at advanced; unfold poll advanceWith
+  erw [EIO.bind_of_ok _ entry, EIO.bind_of_ok _ recovered]; simp only [same, beq_self_eq_true, ↓reduceIte]
+  erw [EIO.bind_of_ok _ charged]; dsimp only; erw [EIO.bind_of_ok _ verified]; rw [descriptor, IO.ofExcept_ok_eq]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq (payload, work) e), EIO.bind_of_ok _ current]; simp only [↓reduceIte]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq _ f)]
+  have adv := advanced; rw [via.checked] at adv
+  erw [EIO.bind_of_ok _ adv]
+  refine ⟨fun _ eq => eq ▸ EIO.bind_throw_eq _ _ g, ?_⟩
+  rintro snapshot started decision rfl
+  refine congrArg (· g) (congrArg (ledger.store.authority.dispatch grant.handle.key >>= ·) (funext fun next => ?_))
+  split
+  · simp only [Option.isNone_some, Option.bind_some, Bool.or_false]
+    split <;> [exact funext fun w => (EIO.bind_throw_eq _ _ w).trans (EIO.throw_eq _ w).symm; rfl]
+  · rw [pure_bind, via.checked]; rfl
+
+/-- After the active local reply, a successful return requires a second
+dispatch read and a retirement response on the same checked client. -/
+public theorem poll_ok_iff
     (active : client.advance grant (pure <| Replay.matchesOutput work ·) f =
       .ok (.ok (.observed (some ⟨.active, some (.ok output)⟩) none (some (.decided .committed)))) g)
     (release : Hydra.Agent.Control.DispatchHandle → IO Unit) :
@@ -114,7 +111,8 @@ public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {verify : Identi
       next ≠ some grant.handle.dispatch ∧
       ((∃ flag, client.retire grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
        (∃ phase, client.retire grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
-  rw [poll_observed via entry recovered same charged verified descriptor current active release, EIO.bind_ok_iff]
+  have results := poll_advanced via entry recovered same charged verified descriptor current active release
+  rw [results.2 _ _ _ rfl, EIO.bind_ok_iff]
   refine exists_congr fun next => exists_congr fun u => and_congr_right fun _ => ?_
   split; · simp_all [EIO.throw_eq]
   · rename_i diff; simp only [diff, ne_eq, not_false_eq_true, true_and]; erw [EIO.bind_eq]
@@ -300,7 +298,16 @@ public theorem Visit.confirmed {cut : State} (v : Visit P s clients row)
     (atCut.intervening.trans ((ReflTransGen.single (.resolve _ _ _ _ _)).trans (atCut.later.trans path)))
   exact ⟨kept, by rwa [v.assignment] at replay⟩
 
-variable [LinearOrder K] {run : Nat → State} {available : ωSequence Bool}
+variable {run : Nat → State}
+
+/-- A sample of an ordered ledger extends its initial cut. This relates
+an independently prepared task to that history, not to a particular visit. -/
+public theorem path_to_sample (order : ∀ i, Path (run i) (run (i+1)))
+    (atSample : ∃ i, after = run i) : Path (run 0) after := by
+  obtain ⟨i, rfl⟩ := atSample
+  exact Nat.rel_of_forall_rel_succ_of_le _ order (Nat.zero_le i)
+
+variable [LinearOrder K] {available : ωSequence Bool}
 
 omit [LinearOrder K] in
 /-- Under the given opportunity and service assumptions, one held poll
@@ -328,8 +335,6 @@ public theorem recorded
       ∀ j > i, (run j).authority (P.call row).key = .terminal (P.assignment row) .succeeded ∧
         (run j).grant (P.call row).key (P.call row).operation (P.call row).request =
           (.recorded (.granted (P.assignment row)), run j) := by
-  have later {i j : Nat} (le : i ≤ j) : Path (run i) (run j) := by
-    induction j, le using Nat.le_induction with | base => exact .refl | succ n _ ih => exact ih.trans (order n)
   have progress : ∃ i v, visits i v := by
     by_contra absent
     have always (i : Nat) : (run i).pendingDispatch (P.call row).key = some (P.handle row).dispatch := by
@@ -339,7 +344,8 @@ public theorem recorded
       ((P.recurring_pairs (available := available.get) auth opened routed alt pairs).and_eventually service).exists
     exact absent ⟨i, serve (always i) read mem ready⟩
   obtain ⟨i, v, visit⟩ := progress; obtain ⟨read, mem, ready, cut, placed⟩ := attributed i v visit
-  obtain ⟨confirmed, keep⟩ := v.confirmed placed opened (initial.trans (later (Nat.zero_le i)))
-  exact ⟨i, read, mem, ready, v, cut, visit, placed, confirmed, fun _ lt => keep _ (later lt)⟩
+  obtain ⟨confirmed, keep⟩ := v.confirmed placed opened (initial.trans (path_to_sample order ⟨i, rfl⟩))
+  exact ⟨i, read, mem, ready, v, cut, visit, placed, confirmed,
+    fun _ lt => keep _ (Nat.rel_of_forall_rel_succ_of_le _ order lt)⟩
 
 end Hydra.Controller.NamedRealizationConsumer.Service

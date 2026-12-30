@@ -211,6 +211,67 @@ def main (args : List String) : IO Unit := do
     realizationResourceLimits := newLimits
     lanes := #[⟨recA, newRuleA⟩, ⟨recB, newRuleB⟩] }
   let validate := fun lim => (NamedPlacement.encodeOffer lim).validateRule
+  let changedProfiles := newRuleB.placements.map fun p =>
+    if oldClaimants.contains p.claimant then p else {p with profile := "other"}
+  let conflict := {newRuleB with placements := changedProfiles}
+  let bad := {expandCfg with lanes := #[⟨recA, newRuleA⟩, ⟨recB, conflict⟩]}
+  let .error err ← (GroupExpansion.expandGroup psql bad validate).toBaseIO
+    | throw (IO.userError "accepted conflicting worker profiles")
+  check (err.toString.contains "claimants and profiles" &&
+    (← mTx "SELECT count(*) FROM hydra_resource_reserved.group_migrations" true) == "0")
+    "profile mismatch did not refuse before migration"
+  reject (GroupExpansion.expandGroup psql {expandCfg with lanes := #[⟨recA,newRuleA⟩,⟨recA,newRuleA⟩]} validate)
+    "accepted duplicate lane"
+  let remote := {newRuleB with placements := newRuleB.placements.map (fun p => {p with targetStore := "daemon"})}
+  let .error badStore ← (GroupExpansion.expandGroup psql
+    {expandCfg with lanes := #[⟨recA, newRuleA⟩, ⟨recB, remote⟩]} validate).toBaseIO
+    | throw (IO.userError "accepted incompatible store")
+  check (badStore.toString.contains "local managed worker placements") "wrong store refusal"
+  -- A lane can name the right evaluator and claimants but another selected job.
+  let stale := recB.setObjVal! "jobset" (toJson "other")
+  let .error badLane ← (GroupExpansion.expandGroup psql
+    {expandCfg with lanes := #[⟨recA, newRuleA⟩, ⟨stale, newRuleB⟩]} validate).toBaseIO
+    | throw (IO.userError "accepted changed lane")
+  check (badLane.toString.contains "incompatible evaluator history" &&
+    (← mTx "SELECT count(*) FROM hydra_resource_reserved.group_migrations" true) == "0")
+    "lane mismatch mutated fleet"
+  -- Force admission to own the cursor while waiting on the caller. Expansion
+  -- must not wait for that cursor after locking the pool. These overlapping
+  -- writers are a fault injection, not a supported live-resize protocol.
+  let session := ((target "exp_managed").connection psql).session
+  let expand := GroupExpansion.expandGroup psql expandCfg validate
+  let blocked (table : String) : IO Unit := do
+    let .error err ← expand.toBaseIO | throw (IO.userError s!"expanded over an active {table}")
+    check (err.toString.contains "55P03" && err.toString.contains "could not obtain lock on row" &&
+      err.toString.contains table) s!"expected NOWAIT on {table}, got {err}"
+    IO.println s!"overlap: {err}"
+  let unchanged : IO Unit := do
+    check ((← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true) == "0" &&
+      (← mTx "SELECT count(*) FROM hydra_resource_reserved.group_migrations" true) == "0") "partial expansion"
+  -- The test service bounds the migration itself by statement_timeout.
+  -- A regression that waits instead of refusing must fail with 57014, not hang.
+  let admission ← session.withWrite fun gate => do
+    gate.execParams "SELECT id FROM hydra_grant_proposals.scopes FOR UPDATE"
+    let a ← IO.asTask (prio := .dedicated) do
+      discard <| PostgresAdmission.Enrollment.retainRegistered mTx dCfg oldRuleA preItem preKey
+    gate.execSql "SET LOCAL statement_timeout = '10s'; DO $$ BEGIN LOOP
+      EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)));
+      PERFORM pg_sleep(0.01); END LOOP; END $$;"
+    blocked "registration_cursor"
+    return a
+  IO.ofExcept (← IO.wait admission)
+  unchanged
+  session.withWrite fun gate => do
+    gate.execParams "SELECT id FROM hydra_resource_reserved.held_cursor FOR UPDATE"
+    blocked "held_cursor"
+  unchanged
+  ((target "exp_eval_b").connection psql).session.withWrite fun gate => do
+    gate.execParams "SELECT id FROM hydra_resource_reserved.trigger_cursor FOR UPDATE"
+    blocked "trigger_cursor"
+  check ((← mTx "SELECT completed FROM hydra_resource_reserved.group_migrations" true) == "f" &&
+    (← eTxA "SELECT count(*) FROM hydra_resource_reserved.report_policy_history" true) == "1" &&
+    (← eTxB "SELECT count(*) FROM hydra_resource_reserved.report_policy_history" true) == "0")
+    "wrong partial commit after lane B interruption"
   let updated1 ← GroupExpansion.expandGroup psql expandCfg validate
   let epoch1 ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
   check (epoch1 == "1") s!"expected epoch 1 after first expansion, got {epoch1}"
@@ -252,6 +313,24 @@ def main (args : List String) : IO Unit := do
   -- Historical pre-expansion child resolves through report_policy_history + group_migrations
   -- and observes cleanly against the expanded 8-slot fleet roster!
   let curPolA := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes newLinkA)
+  let hideCompletion (sql : String) := mTx (sql.replace "WHERE m.completed" "WHERE false") true
+  let lookup := GroupExpansion.resolveRuleForItem eCfgA.ledger
+  reject (lookup hideCompletion curPolA newRuleA newLimits preItem) "accepted incomplete migration"
+  reject (GroupExpansion.resolveRuleForItem eCfgB.ledger (mTx · true) curPolA newRuleA newLimits preItem)
+    "accepted another lane's policy history"
+  let changed (sql : String) := mTx (sql.replace "SELECT json_agg(entry ORDER BY depth)"
+    "SELECT json_agg(jsonb_set(entry,'{oldLimits}','[]'::jsonb) ORDER BY depth)") true
+  reject (lookup changed curPolA newRuleA newLimits preItem) "accepted changed migration limits"
+  -- Alter the rows supplied to the real SQL walk, not its boolean result.
+  for extra in ["m.lane_policies", -- duplicate edge
+      "jsonb_build_array(jsonb_set(m.lane_policies->0,'{newPolicy}',to_jsonb('ff'::text)))", -- fork
+      "jsonb_build_array(jsonb_build_object('oldPolicy',m.lane_policies->0->>'newPolicy',
+        'newPolicy',m.lane_policies->0->>'oldPolicy'))"] do -- cycle
+    let withExtra (sql : String) := mTx (sql.replace "jsonb_array_elements(m.lane_policies)"
+      s!"jsonb_array_elements(m.lane_policies || {extra})") true
+    let .error err ← (lookup withExtra curPolA newRuleA newLimits preItem).toBaseIO
+      | throw (IO.userError "accepted ambiguous history")
+    check (err.toString.contains "ambiguous group migration") s!"unexpected history error: {err}"
   let (effRule, effLimits, effPol) ← GroupExpansion.resolveRuleForItem
     eCfgA.ledger (mTx · true) curPolA newRuleA newLimits preItem
   check (effPol == Sql.encodeBlob oldPolA && effLimits == oldLimits &&
@@ -272,10 +351,10 @@ def main (args : List String) : IO Unit := do
   let (_, laneEffRule) ← testGroup.resolveLane (some #[(ScheduledObservation.groupPolicyBytes guardedLinkA, eCfgA.ledger)]) preItem
   check (laneEffRule.placements.map (·.claimant) == oldClaimants)
     "resolveLane did not match pre-expansion rule via ledger DB"
-  let some histPol ← GroupExpansion.lookupHistorical? (mTx · true) (Sql.encodeBlob oldPolA)
-    | throw (IO.userError "lookupHistorical? missed recorded pre-expansion policy")
+  let #[histPol] ← GroupExpansion.historicalChain eCfgA.ledger (mTx · true) curPolA
+    | throw (IO.userError "historicalChain missed recorded pre-expansion policy")
   check (histPol.oldPolicy == Sql.encodeBlob oldPolA && histPol.newPolicy == curPolA)
-    "lookupHistorical? returned mismatched policy entry"
+    "historicalChain returned mismatched policy entry"
   let obs ← NamedRealizationConsumer.Postgres.ManagedObservation.observe
     (mTx · true) dCfgNew wireHistory scope effRule preItem preKey (some newClaimants)
   check (obs.winner.isNone) "unexpected winner on unscheduled pre-expansion child"

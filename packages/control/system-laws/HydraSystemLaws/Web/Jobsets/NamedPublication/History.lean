@@ -118,38 +118,36 @@ private theorem origin {shown : DurableService.Displayed run}
       ∃ grant selected entry v, gateway.evaluation run u = .ok (some (grant, selected)) v ∧
         selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readRun at read
-  simp only [queue, installed, ordinary, Hydra.Web.Jobsets.readScheduledRun,
-    Hydra.Web.Jobsets.readScheduledRunWith, Hydra.Web.Jobsets.classifyScheduled,
-    Hydra.Web.Jobsets.finishRun, Bool.false_eq_true, ↓reduceIte, pure_bind] at read
-  obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read; refine ⟨u, fun index build pub row published => ?_⟩
-  obtain ⟨found, v, inspected, h⟩ := EIO.bind_ok read
-  rcases found with _ | ⟨grant, rows, result⟩ <;>
-    (obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
-     obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h
-     obtain ⟨abandoned?, c0, _, h⟩ := EIO.bind_ok h
-     rcases abandoned? with _ | abandonedStatus)
-  case' none.some => simp only [Hydra.Web.Jobsets.finishAbandoned, Hydra.Web.Jobsets.finalizePendingBuilds] at h
-  case' some.some => simp only [Hydra.Web.Jobsets.finishAbandoned, Hydra.Web.Jobsets.finalizePendingBuilds] at h
-  case' none.none => dsimp only at h; split at h <;> simp only [pure_bind] at h
-  case' some.none =>
-    dsimp only at h
-    rcases answer : (Hydra.Web.Jobsets.classifyEvaluation result).2 with _ | ⟨terminal, session⟩ <;> rw [answer] at h
-    case' some => cases conflict : observed.bind RunObservation.reportConflict <;> rw [conflict] at h
-    all_goals split at h; all_goals simp only [pure_bind] at h
-    case' some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  all_goals
-    peel_eio at h
-    obtain ⟨_, _, _, _, _, second, _, third, hEq⟩ := h; cases hEq
-    obtain ⟨raw, original, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok third)).2 index build row
-    obtain ⟨p, _, _, deferred, finished⟩ := Hydra.WP.Array.mapM_EIO_getElem? second original
-    obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := Hydra.WP.Array.mapM_EIO_getElem? first deferred; simp at entry
-  all_goals
-    have seen : Consulted p raw build pub := by
-      rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
-      · exact .inl published
-      · cases published; exact .inr ⟨read, _, b, c, finish, d, by simpa [deferred] using obs, got, tick, timely, rfl⟩
-    obtain ⟨_, granted⟩ := ScheduledRead.assigned inspected
-    exact ⟨_, _, _, _, granted, entry, worker checked finished seen⟩
+  simp only [queue, installed, ordinary, readScheduledRun, readScheduledRunWith,
+    Bool.false_eq_true, ↓reduceIte, pure_bind] at read
+  obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read
+  obtain ⟨found, _, inspected, h⟩ := EIO.bind_ok read
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+  obtain ⟨pending, _, first, h⟩ := EIO.bind_ok h
+  obtain ⟨abandoned, _, _, h⟩ := EIO.bind_ok h
+  -- Both outcomes finish the same pending rows. No classification of the
+  -- evaluation, accounting or cause of abandonment is needed for their origin.
+  have ⟨_, _, _, done⟩ : ∃ status accounting x,
+      finalizePendingBuilds run status accounting observed pending (some observer) x = .ok shown t := by
+    cases abandoned with
+    | some _ => exact ⟨_, _, _, h⟩
+    | none => obtain ⟨_, _, _, rest⟩ := EIO.bind_ok h; exact ⟨_, _, _, rest⟩
+  unfold finalizePendingBuilds at done
+  peel_eio at done
+  obtain ⟨_, _, _, _, _, second, _, third, hEq⟩ := done; cases hEq
+  refine ⟨u, fun index build pub row published => ?_⟩
+  obtain ⟨raw, original, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok third)).2 index build row
+  obtain ⟨p, _, _, deferred, finished⟩ := Hydra.WP.Array.mapM_EIO_getElem? second original
+  obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := Hydra.WP.Array.mapM_EIO_getElem? first deferred
+  have seen : Consulted p raw build pub := by
+    rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
+    · exact .inl published
+    · cases published; exact .inr ⟨read, _, b, c, finish, d, by simpa [deferred] using obs, got, tick, timely, rfl⟩
+  rcases found with _ | ⟨grant, rows, result⟩
+  · simp at entry
+  obtain ⟨_, granted⟩ := ScheduledRead.assigned inspected
+  exact ⟨_, _, _, _, granted, entry, worker checked finished seen⟩
+
 open Std.Http (URI)
 open Hydra.Web.Http.Observation
 /-- At the scheduled binding the selected key, grant, dispatched worker and

@@ -11,6 +11,7 @@ import HydraQueuePostgresLaws.FleetObservation
 import HydraQueuePostgresLaws.GroupEvaluationBudget.Handoff
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.GroupExpansion
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgresLaws.Progress
 import HydraQueuePostgresLaws.Setup
 import HydraSystemLaws.Delivery.ManagedPublication.IndependentReader
@@ -74,7 +75,7 @@ Seed new claimants. For `19 → 19,20` this does not reconstruct a missing row f
 :::
 
 :::theorem "migration-caller-history" (parent := "recovery-installation") (uses := "migration-seeding") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.callerReplay, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_descriptor, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.returnedTargets, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.aliasSubstitution")
-Preserve recorded proposal answers and validated reindexed charges under their stated hypotheses. The returned lane policies use the first destination. Different service aliases can change the result even when they name the same history.
+Preserve recorded proposal answers and validated reindexed charges under their stated hypotheses. The returned receipts preserve each lane’s own destination while updating its rule and limits. Sharing a protected history does not make service aliases interchangeable.
 :::
 
 :::definition "migration-commit-cuts" (parent := "recovery-installation") (uses := "migration-caller-history") (tags := "open-obligation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.ActivationUpgrade, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.MigrationCut, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.MigratedInventory, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.HistoricalChild")
@@ -85,7 +86,11 @@ Preserve recorded proposal answers and validated reindexed charges under their s
 A successful admission check reads a singleton registration page with the cited attempt and observes the selected item and child key. This implication does not grant permission from inspection alone.
 :::
 
-:::definition "historical-child-transfer" (parent := "recovery-installation") (uses := "historical-transfer-check, migration-commit-cuts") (tags := "open-obligation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.HistoricalChild, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.HistoricalTransfer, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.RejectHistorical")
+:::theorem "recorded-successor-discovery" (parent := "recovery-installation") (uses := "migration-caller-history") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.identified, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.requested")
+Point discovery returning a transfer reconstructs the original request and the same replacement token. A live transfer match, or a definite mismatch followed by successful history lookup with the renderer supplied, precedes the recorded assignment-one comparison. These are ordered adapter observations, not a joint SQL snapshot or fresh launch authority.
+:::
+
+:::definition "historical-child-transfer" (parent := "recovery-installation") (uses := "historical-transfer-check, recorded-successor-discovery, migration-commit-cuts") (tags := "open-obligation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.HistoricalChild, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.HistoricalTransfer, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.RejectHistorical")
 *Open.* After cutover require the same migrated link, original trigger, producer, renderer, selected item and key at recovery, inspection and the scheduler’s transfer check. Reject changed or unavailable predecessor evidence. Seeing the child is not authorization to transfer it.
 :::
 

@@ -93,6 +93,23 @@ tag := "queue-recovery-deployment"
 * *Replace interrupted evaluation.* `hydra-scheduler replace-evaluation ./queue.json ./replacement.json` charges a fresh successor attempt (same journal or independent `nextAt` journal) while keeping the predecessor charged until settled.
 * *Retry sealed managed failure.* `hydra-scheduler retry-evaluation ./queue.json ./retry.json` transfers a failed managed grant after confirming whole-cgroup drain and matching join seal.
 
+## Distinguish a wait from an interrupted effect
+
+A pending assignment is not a PostgreSQL diagnosis. The legacy queue’s last reported “Sending inputs” phase can itself be stale. Record the attempt, step, operation, claimant, journal and backend before intervening. Use a separate read-only connection to the affected primary:
+
+```
+SELECT pid, application_name, state, wait_event_type, wait_event,
+       xact_start, pg_blocking_pids(pid) AS blockers
+FROM pg_stat_activity
+WHERE datname = current_database() AND pid <> pg_backend_pid();
+```
+
+A blocked backend need not form a cycle. Look for a `40P01` victim in the database logs, distinguish lock refusal (`55P03`) and cancellation (`57014`), and check for client-pool exhaustion, store transfer and a missing writer separately. A snapshot without blockers does not rule out an earlier cycle. Use bounded lock waits appropriate to the installation. Retry only an aborted operation under its original identity. An unanswered commit requires authoritative readback or the supported exact retry.
+
+An expiring pooled libpq read checks admission against its original monotonic deadline. It may miss a brief release. This is not a bound on ordinary writers, the CLI fallback or unresponsive external services. A managed launch can wait for the reservation pool even while controller reads succeed. A committed claim with no observed launch is different: an idle backend and a repeated Start do not retire the occurrence.
+
+For input staging, check the protected Begin, source, last committed ordinal and seal. An occupied open attempt can outlive its capture service. Exact replay does not relaunch it, and prelaunch refusal cannot replace it. Use the supported replacement or fenced takeover with the required capacity and termination evidence. A failed RPC, elapsed time or a missing process listing is not authority to release a physical hold. Never clear a busy row, delete the binding or change a winner to force progress.
+
 # Ad hoc build RPCs
 %%%
 tag := "local-build-ingress-deployment"

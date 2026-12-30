@@ -140,7 +140,7 @@ private theorem selected_ok
     have hval := (JournalAuthority.Wire.checked_value eq).2
     dsimp only [selected, readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
       JournalAuthority.Reader.mk]
-    rw [JournalAuthority.Box.get_wrap]; apply Hydra.WP.Triple.ok_of; unfold readOrThrow; vcgen
+    rw [Hydra.Opaque.Representation.unwrap_wrap]; apply Hydra.WP.Triple.ok_of; unfold readOrThrow; vcgen
     all_goals (rw [accepted] at *; simp_all)
 
 /-- The actual page reader returns the reconstructed result. For a

@@ -6,6 +6,7 @@ public import HydraQueuePostgres.GroupEvaluationBudget
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
 public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 
 /-! What must the installed writers establish? `World` orders calls; it is not a
 database image. Supply the actual commit observations, including effects whose

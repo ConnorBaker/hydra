@@ -51,7 +51,7 @@ The caller's `observeTerminal` interpretation identifies outcomes that supply
 an observed termination. A report count accounts for delivered records and
 supplies no coverage evidence about undiscovered names. -/
 public def runStream {Source Event Outcome Report RecordedOutcome : Type}
-    (store : Store Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
+    (store : Writer Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
     (run : (Event → IO Unit) → IO Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) :
     BaseIO (Except Error (Result Outcome)) := do
@@ -90,7 +90,7 @@ public def runStream {Source Event Outcome Report RecordedOutcome : Type}
 
 /-- Capture a named-job backend using its serial event stream. -/
 public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Type}
-    (store : Store Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
+    (store : Writer Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
     (backend : Backend Event Job Diagnostic Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) :
     BaseIO (Except Error (Result Outcome)) :=

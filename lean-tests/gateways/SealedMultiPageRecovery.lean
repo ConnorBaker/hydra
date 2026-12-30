@@ -60,17 +60,9 @@ private def seedAttempt (jStore : Journal.Store ByteArray ByteArray ByteArray)
   while idx < lines.size do
     let stop := min lines.size (idx + batchSize)
     let chunk := lines.extract idx stop
-    match jStore.appendBatch? with
-    | some appendBatch =>
-      match ← appendBatch attempt idx chunk with
-      | .appended | .replayed => pure ()
-      | other => throw (IO.userError s!"unexpected appendBatch result: {repr other}")
-    | none =>
-      for offset in [:chunk.size] do
-        let some line := chunk[offset]? | continue
-        match ← jStore.append attempt (idx + offset) line with
-        | .appended | .replayed => pure ()
-        | other => throw (IO.userError s!"unexpected append result: {repr other}")
+    match ← jStore.appendBatch attempt idx chunk with
+    | .appended | .replayed => pure ()
+    | other => throw (IO.userError s!"unexpected appendBatch result: {repr other}")
     idx := stop
   if shouldSeal then
     let enc := IetsJournal.encodeTerminal .completed

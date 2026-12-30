@@ -61,12 +61,6 @@ private theorem register_scoped (l : Listener) (base : _root_.Grpc.Server) :
       l.control l.allowed (some l.route) := by
   cases l; next _ _ _ winner => cases winner <;> rfl
 
-/-- Invoke the listener's selected Control callback with one message. -/
-public def atControl (server : _root_.Grpc.Server) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) :=
-  match Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
-  | some (.clientStream f) => f #[bytes]
-  | _ => throw (IO.userError "Control callback missing")
-
 /-- The installed table preserves the ordinary or managed callback. -/
 public def Listener.Installed (l : Listener) (server : _root_.Grpc.Server) : Prop :=
   ∀ bytes, atControl server bytes = atControl (l.register _root_.Grpc.Server.empty) bytes
@@ -94,26 +88,11 @@ public def Permitted (l : Listener) (q : Request) (scope : String) (s u : World)
   ∃ history, l.route.read s = .ok (history, some scope) u ∧ l.worker.ledgerIdentity = some history ∧
     l.route.claimant = q.handle.dispatch.claimant ∧ l.allowed q.handle.dispatch.descriptor = true
 
-private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
-    (codec : Refusal.RoundTrip q scope) (active : scope.isEmpty = false)
-    (ran : atControl (l.register _root_.Grpc.Server.empty) (encodeRequest q scope) s = .ok (body, status) t)
-    (good : status.code = .ok) :
-    ∃ u reply, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
-      checkedReply q reply scope = .ok body := by
-  rw [register_scoped] at ran; unfold atControl Agent.Grpc.registerScopedControl at ran
-  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
-  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
-  obtain ⟨u, reply, history, seen, pin, claimant, allowed, applied, encoded⟩ :=
-    Refusal.scoped_ok codec active ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩ good
-  exact ⟨u, reply, ⟨history, seen, pin, claimant, allowed⟩, applied, encoded⟩
-
 /-- This callback response was emitted by this specific Control invocation.
 Satisfying the echoed fields alone is insufficient. -/
 public def Paired (server : _root_.Grpc.Server) (call : Call) (q : Request) (scope : String)
     (a b s t : World) : Prop :=
-  ∀ response, call serviceName methodName (encodeRequest q scope) a = .ok response b →
-    ∃ status, atControl server (encodeRequest q scope) s = .ok (response.message, status) t ∧
-      status.code = response.status.code
+  Transport.Grpc.PairedUnary (call serviceName methodName) (atControl server) (encodeRequest q scope) a b s t
 
 variable {server : _root_.Grpc.Server} {call : Call} {reply : Reply}
 
@@ -126,8 +105,10 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
       ∀ old : Value Request (fun _ => Reply),
         Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t) q old [reply] reply := by
   obtain ⟨response, sent, good, accepted, _⟩ := viaGrpc_answered received
-  obtain ⟨status, run, code⟩ := pair response sent; rw [installed] at run
-  obtain ⟨u, actual, permitted, action, encoded⟩ := invoked (viaGrpc_request received) active run (code.trans good)
+  obtain ⟨_, run, code⟩ := Transport.Grpc.PairedUnary.handler_ok pair sent good
+  rw [installed, register_scoped] at run
+  obtain ⟨u, actual, permitted, action, encoded⟩ :=
+    Refusal.scoped_ok (viaGrpc_request received) active (atControl.ran run) code
   have checked := (Client.checked_reply encoded).2; unfold Accepts at checked accepted
   cases Except.ok.inj (checked.symm.trans accepted)
   exact ⟨u, permitted, action, fun _ => answered_iff.mpr ⟨rfl, rfl, action⟩⟩
@@ -147,9 +128,9 @@ private theorem ordinary_step {cmd : Agent.Control.Command} {α : Type}
     (received : (ScopedTransport.viaGrpc call).send scope h cmd a = ⟨.ok reply, b⟩) :
     ∃ u res, Permitted l ⟨h, cmd⟩ scope s u ∧ step u = .ok res t ∧ wrap res = reply := by
   obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  rw [nonobserve other, eq] at action; change id _; apply Triple.of_ok (P := id _) action
-  set_option experimental.vcgen true in vcgen
-  rename_i res _ hstep hwrap heq; subst heq; exact ⟨u, res, permit, hstep, hwrap⟩
+  rw [nonobserve other, eq] at action
+  obtain ⟨res, hstep, hwrap⟩ := EIO.map_ok_iff.mp action
+  exact ⟨u, res, permit, hstep, hwrap⟩
 
 variable {h : DispatchHandle}
 

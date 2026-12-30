@@ -9,6 +9,7 @@ import all HydraQueuePostgres.Issuer
 import all HydraQueuePostgres.Setup
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all Lean.Data.Json.Basic
 import HydraFoundationProof.WP.Guard
@@ -484,10 +485,10 @@ public theorem inspected_trigger {link render scope token placement authority mk
     (ok : Successor.Observation.inspectAnyGroup link render scope token placement authority mkRender s =
       .ok (some found) t) :
     ∃ tr u, Reconcile.groupTrigger link scope token placement s = .ok tr u := by
-  unfold Successor.Observation.inspectAnyGroup at ok
-  obtain ⟨l, v, verified, rest⟩ := OptionT.bind_some ok
-  obtain ⟨tr, u, lookup, _⟩ := OptionT.bind_some rest
-  exact ⟨tr, u, EIO.bind_ok_iff.mpr ⟨l, v, OptionT.lift_some verified, OptionT.lift_some lookup⟩⟩
+  unfold Successor.Observation.inspectAnyGroup ScheduledObservation.withGroupDecision at ok
+  obtain ⟨l, v, verified, rest⟩ := EIO.bind_ok ok
+  obtain ⟨tr, u, lookup, _⟩ := EIO.bind_ok rest
+  exact ⟨tr, u, EIO.bind_ok_iff.mpr ⟨l, v, verified, lookup⟩⟩
 
 /-- Checking an independent trigger against the inspection's initial read
 also fixes the original evaluator proposal and the exact comparison result
@@ -504,17 +505,16 @@ public theorem checked_trigger {link render placement authority mkRender found w
         l.evaluator.config.pool l.evaluator.config.limits call .ordinary u = .ok view z := by
   rw [Reconcile.groupTrigger] at expected
   obtain ⟨l, v, lookup, expected⟩ := EIO.bind_ok expected
-  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ lookup,
-    OptionT.run_bind_lift, EIO.bind_of_ok _ expected] at ok
-  obtain ⟨⟨call, orig⟩, u, proposal, rest⟩ := OptionT.bind_some ok
-  obtain ⟨view, z, decision, _⟩ := OptionT.bind_some rest
+  rw [Successor.Observation.inspectAnyGroup, ScheduledObservation.withGroupDecision,
+    EIO.bind_of_ok _ lookup, EIO.bind_of_ok _ expected, Scheduled.withDecision] at ok
+  obtain ⟨⟨call, orig⟩, u, proposal, rest⟩ := EIO.bind_ok ok
+  obtain ⟨view, z, decision, _⟩ := EIO.bind_ok rest
   unfold Reconcile.triggerAt at expected
   obtain ⟨_, expected⟩ := EIO.unless_throw_ok expected
   rw [bind_pure_comp, EIO.map_ok_iff] at expected
   obtain ⟨⟨run, reg⟩, seen, same⟩ := expected
   obtain rfl : run = tr.run := congrArg Scheduled.Trigger.run same
-  exact ⟨l, v, reg, call, orig, u, view, z, lookup, seen, OptionT.lift_some proposal,
-    OptionT.lift_some decision⟩
+  exact ⟨l, v, reg, call, orig, u, view, z, lookup, seen, proposal, decision⟩
 
 /-- Authority evidence compared with the original run, producer and child.
 The open and inspection start at the very same states as on the successful

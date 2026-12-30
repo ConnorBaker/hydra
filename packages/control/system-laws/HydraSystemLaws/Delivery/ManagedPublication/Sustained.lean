@@ -137,7 +137,7 @@ public def ContestedTakeover (original : JournalAuthority.Id) (c : Roster.Group.
       (((cut (drop+1)).group.completeSwap winner.q.hold.id).grants.toList.filter (·.held))) ∧
     takeover (atEvent restart) =
       .ok {r with reserved := false, seededCursor := false, releasedPredecessor := false} (atEvent recovered) ∧
-    ∃ d t, Successor.discoverWith c.link c.scope c.placement original target trigger.token
+    ∃ d t, Successor.discover c.link c.scope c.placement original target trigger.token
       (some NamedPlacement.encodeOffer) (atEvent recovered) =
       .ok (some d) t ∧ d.receipt = winner.receipt
 
@@ -258,9 +258,9 @@ public def SustainedRecovery (a : RecoveryAudit Launch)
       recovered < compare ∧ compare < ready ∧ ready < retry ∧ retry < last ∧
       a.deliveries recovered trigger.run.attempt = [] ∧ next.key = previous.call.key ∧
       NamedCapacity.interpret next.request.descriptor = .ok work ∧ work.authority = target.val ∧
-      Successor.discoverWith c.link c.scope c.placement original target trigger.token (some NamedPlacement.encodeOffer)
+      Successor.discover c.link c.scope c.placement original target trigger.token (some NamedPlacement.encodeOffer)
         (a.event recovered) = .ok (some d) (a.event compare) ∧ d.receipt = winner.receipt ∧ d.active ∧
-      Successor.selectGroup c.link render replacement d (a.event compare) = .ok true (a.event ready) ∧
+      Successor.selectGroup c.link render replacement d none (a.event compare) = .ok true (a.event ready) ∧
       physical work.attempt (a.event compare) = [] ∧ events work.attempt (a.event compare) = [] ∧
       fresh.authority = target.val ∧ (∀ n ≥ ready, physical work.attempt (a.event n) = [fresh] ∧
         events work.attempt (a.event n) = [(target.val, work.attempt, work.source)]) ∧

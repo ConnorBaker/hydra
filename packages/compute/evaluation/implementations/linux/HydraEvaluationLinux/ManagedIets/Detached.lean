@@ -134,6 +134,12 @@ private def Handoff.observe [Target α] (request : Handoff α) (wire : String) :
     | .replayed => .replayed
     | .conflict => .conflict
 
+private def acknowledging (begin : IO BeginResult) (publish : BeginResult → IO Unit) : IO BeginResult := do
+  let result ← begin
+  try publish result catch error =>
+    discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
+  return result
+
 /-- Enter in the independent systemd service. Losing the begin reply does not
 undo a committed admission or interrupt a capture that owns it. A telemetry
 attachment takes its identity from the protected open in this process.
@@ -157,18 +163,16 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
       let handle ← SQLiteJournal.openProtected authority.sqlite authority.database id
       let attachment := request.telemetry.map fun config => (⟨config, id⟩ : Telemetry.Attachment)
       pure (handle.store, attachment, some id)
-  let journal := request.publication.elim journal fun publication =>
+  let journal := request.publication.elim journal.toWriterM fun publication =>
     DerivationPublication.onAppend publication request.profile.key journal
   -- The handoff already checked this exact source before consuming the file.
   let limited := SQLiteJournal.withAdmission authority.sqlite authority.database identity
     request.reportAdmissionBytes journal
-  let acknowledging := { limited with begin := fun attempt source => do
-    let result ← journal.begin attempt source
-    try request.acknowledge wire result catch error =>
-      discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
-    return result }
+  let writer := { limited with
+    begin := fun attempt source =>
+      acknowledging (journal.begin attempt source) (request.acknowledge wire) }
   let deterministic ← IO.ofExcept (Profiles.deterministicReports request.profile.bindingDescriptor)
-  let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
+  let result ← ManagedIets.capture authority.execution writer request.attempt request.source
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider prepare
     (identity := identity) (deterministicReports := deterministic)
   return (request.attempt, result)
@@ -177,7 +181,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
 adapter must check the authority, writer generation and admission budget
 on the supplied store. Only its fresh committed begin permits a producer. -/
 public def executeProtected [FromJson α] [ToJson α] (file : String)
-    (openStore : α → JournalAuthority.Id → Option Nat → IO (Store ByteArray ByteArray ByteArray)) :
+    (openWriter : α → JournalAuthority.Id → Option Nat → IO (Writer ByteArray ByteArray ByteArray)) :
     IO (Attempt × Profiles.CaptureResult) := do
   let file : System.FilePath := ⟨file⟩
   let wire ← IO.FS.readFile file
@@ -195,16 +199,14 @@ public def executeProtected [FromJson α] [ToJson α] (file : String)
   let provider ← request.check
   let prepare ← IO.ofExcept (request.profile.prepareInput request.inputStaging)
   IO.FS.removeFile file
-  let opened ← openStore request.authority.locator id request.reportAdmissionBytes
+  let opened ← openWriter request.authority.locator id request.reportAdmissionBytes
   let journal := request.publication.elim opened fun publication =>
     DerivationPublication.beforeAppend publication request.reportAdmissionBytes opened
-  let acknowledging := { journal with begin := fun attempt source => do
-    let result ← journal.begin attempt source
-    try request.acknowledge wire result catch error =>
-      discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
-    return result }
+  let writer := { journal with
+    begin := fun attempt source =>
+      acknowledging (journal.begin attempt source) (request.acknowledge wire) }
   let deterministic ← IO.ofExcept (Profiles.deterministicReports request.profile.bindingDescriptor)
-  let result ← ManagedIets.capture request.authority.execution acknowledging request.attempt request.source
+  let result ← ManagedIets.capture request.authority.execution writer request.attempt request.source
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) none provider prepare
     (identity := some id) (deterministicReports := deterministic)
   return (request.attempt, result)

@@ -89,7 +89,7 @@ public structure Service where
   private staging : Std.ExtTreeMap String (IO Unit) compare
   private mixed : Std.ExtTreeMap String MixedProfile compare
   private executable : String
-  private journal : Store ByteArray ByteArray ByteArray
+  private journal : Writer ByteArray ByteArray ByteArray
   private lifecycle : Std.Mutex LifecycleState
   private observeCapture : Attempt → CaptureResult → BaseIO Unit
 
@@ -100,7 +100,7 @@ public def prepareService (executable : String)
     (observeCapture : Attempt → CaptureResult → BaseIO Unit := fun _ _ => pure ())
     (controlledScratch : Option System.FilePath := none)
     (managedIets : Option ManagedStart := none)
-    (inputStaging : Array InputStaging.Route := #[]) : IO (Store ByteArray ByteArray ByteArray → IO Service) := do
+    (inputStaging : Array InputStaging.Route := #[]) : IO (Writer ByteArray ByteArray ByteArray → IO Service) := do
   unless (System.FilePath.mk executable).isAbsolute do
     throw (IO.userError "evaluation profile worker requires an absolute Iets executable path")
   let mut byKey : Std.ExtTreeMap String Profile compare := {}
@@ -140,7 +140,7 @@ public def prepareService (executable : String)
 
 /-- Build a worker with one immutable profile per key. The observer receives
 capture outcomes separately from the begin observation. -/
-public def openService (journal : Store ByteArray ByteArray ByteArray) (executable : String)
+public def openService (journal : Writer ByteArray ByteArray ByteArray) (executable : String)
     (profiles : Array Profile)
     (observeCapture : Attempt → CaptureResult → BaseIO Unit := fun _ _ => pure ())
     (controlledScratch : Option System.FilePath := none)

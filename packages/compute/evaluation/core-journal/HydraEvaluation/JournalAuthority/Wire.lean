@@ -29,7 +29,7 @@ public theorem Wire.checked_value {id : Id} {echo : String} {α : Type} {a : α}
   split at ok
   · rename_i same
     cases ok
-    exact ⟨beq_iff_eq.mp same, (box id α).get_wrap a⟩
+    exact ⟨beq_iff_eq.mp same, (box id α).unwrap_wrap a⟩
   · cases ok
 
 end Hydra.Evaluator.JournalAuthority

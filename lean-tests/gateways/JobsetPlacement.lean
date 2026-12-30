@@ -6,7 +6,7 @@ import HydraTestSupport.Assertions
 open Hydra.Controller.JobsetDispatch
 open Hydra.Scheduler (Snapshot)
 open Std.Async Std.Net
-open Hydra.TestSupport (require)
+open Hydra.TestSupport (require rejectWith)
 
 private def workers : Array Worker := #[
   ⟨"first", "first-store", #["linux"], 1⟩,
@@ -19,14 +19,29 @@ private def choose (snapshot : Snapshot) (machine : String) : Except String Snap
     | throw s!"worker {machine} was not offered"
   return ⟨snapshot.id, #[⟨request.id, request.kind, alternative⟩]⟩
 
-private def advisory : IO Unit := do
-  let localPool ← Pool.open workers
-  let .ok defaults ← localPool.run "linux" (fun worker => pure worker.store)
-    | throw (IO.userError "the local planner failed to place eligible work")
+private def localContention : IO Unit := do
+  rejectWith (Pool.open (workers.push ⟨"first", "distinct-store", #["linux"], 1⟩))
+    (·.toString == "duplicate realization worker name or store for \"first\"") "duplicate worker accepted"
+  let pool ← Pool.open workers
+  let .ok defaults ← pool.run "linux" (fun worker => do
+    let competing ← BaseIO.asTask (prio := .dedicated) <| pool.run "linux" fun other => do
+      require ((← pool.load).map (·.held) == #[1, 1, 0]) "overlapping calls did not retain both charges"
+      return other.store
+    let .ok placed ← IO.wait competing | throw (IO.userError "competing local call failed")
+    require (placed.worker == "second" && placed.value == "second-store") "local choice reused a full worker"
+    return worker.store) | throw (IO.userError "the local planner failed to place eligible work")
   require (defaults.worker == "first" && defaults.value == "first-store")
     "the local planner changed its default worker choice"
+  let .error (.workerFailed "other" _) ← pool.run "darwin" (Value := Unit) (fun _ => throw (IO.userError "failed"))
+    | throw (IO.userError "the failed call did not reach its compatible worker")
+  require ((← pool.load).all (·.held == 0)) "local calls leaked a charge"
 
-  let advised ← Pool.openWith workers fun snapshot => pure (choose snapshot "second")
+private def advisory : IO Unit := do
+  let advised ← Pool.openWith workers fun snapshot => do
+    require (snapshot == ⟨"jobset-dispatch/0", #[⟨"first", 1, 0⟩, ⟨"second", 1, 0⟩, ⟨"other", 1, 0⟩],
+      #[⟨"selected-output", .realization, #[⟨"first", "first", #[1, 0, 0]⟩, ⟨"second", "second", #[0, 1, 0]⟩]⟩]⟩)
+      "advice did not receive the ordered, fully charged offers"
+    return choose snapshot "second"
   let .ok placed ← advised.run "linux" (fun worker => pure worker.store)
     | throw (IO.userError "advice did not place eligible work")
   require (placed.worker == "second" && placed.value == "second-store")
@@ -34,21 +49,31 @@ private def advisory : IO Unit := do
 
   let calls ← IO.mkRef 0
   let count (_ : Worker) := calls.modify (· + 1)
+  let localPool ← Pool.open workers
+  let .error (.noEligibleWorker "freebsd") ← localPool.run "freebsd" count " "
+    | throw (IO.userError "unsupported system did not preempt request validation")
+  let .error (.placementFailed (.userError "request has a blank identifier")) ← localPool.run "linux" count " "
+    | throw (IO.userError "blank request did not fail validation")
   let incompatible ← Pool.openWith workers fun snapshot =>
     pure (.ok ⟨snapshot.id, #[⟨"selected-output", .realization, ⟨"other", "other", #[0, 0, 1]⟩⟩]⟩)
   let .error (.placementFailed _) ← incompatible.run "linux" count
     | throw (IO.userError "an unoffered platform passed placement validation")
+
+  let uncharged ← Pool.openWith workers fun snapshot =>
+    pure (.ok ⟨snapshot.id, #[⟨"selected-output", .realization, ⟨"first", "first", #[0, 0, 0]⟩⟩]⟩)
+  let .error (.placementFailed _) ← uncharged.run "linux" count
+    | throw (IO.userError "a worker with a forged charge passed placement validation")
 
   let defer ← Pool.openWith workers fun snapshot => pure (.ok ⟨snapshot.id, #[]⟩)
   let .error (.deferred "linux") ← defer.run "linux" count
     | throw (IO.userError "an empty plan did not report deferral")
 
   let unavailable ← Pool.openWith workers fun _ => pure (.error "planner unavailable")
-  let .error (.placementFailed _) ← unavailable.run "linux" count
+  let .error (.placementFailed (.userError "planner unavailable")) ← unavailable.run "linux" count
     | throw (IO.userError "an unavailable planner did not report its failure")
-  require ((← calls.get) == 0) "rejected advice invoked a worker"
-  for pool in #[incompatible, defer, unavailable] do
-    require ((← pool.load).all (·.held == 0)) "rejected advice charged a worker"
+  require ((← calls.get) == 0) "rejected placement invoked a worker"
+  for pool in #[localPool, incompatible, uncharged, defer, unavailable] do
+    require ((← pool.load).all (·.held == 0)) "rejected placement charged a worker"
 
 private def contention : IO Unit := do
   let planning ← IO.Promise.new (α := Unit)
@@ -130,6 +155,7 @@ private def native : IO Unit := do
     listener.close
 
 def main : IO Unit := do
+  localContention
   advisory
   contention
   native

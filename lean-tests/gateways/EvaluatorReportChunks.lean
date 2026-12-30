@@ -105,6 +105,14 @@ private def checkRecoveryPrefix (sqlite : String) : IO Unit := IO.FS.withTempDir
     let wrongOrdinal := retained.reports.modify 1 fun row => { row with ordinal := 2 }
     let .error (.crossed 1) ← compare wrongOrdinal 3
       | throw (IO.userError "changed ordinal confirmed a prefix")
+    let bound := Remote.RecoveryPrefix.compareBound id reader next
+    let .ok (some zero) ← bound replacementSource #[] 0
+      | throw (IO.userError "zero-frontier binding refused")
+    require (zero.page.reports.isEmpty && zero.page.terminal == some later) "zero consumed the suffix or lost its seal"
+    let .error (.read .wrongSource) ← bound source #[] 0
+      | throw (IO.userError "vacuous equality accepted a crossed replacement binding")
+    let .error (.crossed 1) ← bound replacementSource crossed 3
+      | throw (IO.userError "grouped comparison lost nonempty prefix checks")
     let .error (.read .wrongSource) ←
       Remote.RecoveryPrefix.compare id reader next source retained.reports 3
       | throw (IO.userError "predecessor source confirmed the successor")

@@ -200,7 +200,7 @@ A matching observed command exit can still supply the logical marker by itself.
 Only the fresh capture owner prepares the input, before launching the command.
 For a protected capture, use the identity of the opened journal to archive the
 same confirmed join. An archive failure preserves the original terminal observation. -/
-public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
+public def capture (config : Configuration) (store : Writer ByteArray ByteArray ByteArray)
     (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
     (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets)
     (prepare : IO Unit := pure ()) (identity : Option JournalAuthority.Id := none)

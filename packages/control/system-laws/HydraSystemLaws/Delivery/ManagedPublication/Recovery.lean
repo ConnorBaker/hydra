@@ -11,13 +11,12 @@ public import HydraWorkerServerLaws.Grpc
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraStoreNixLaws.DurablePublication
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
+import HydraQueuePostgresLaws.FleetObservation
 import all HydraQueuePostgres.Issuer
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
 import all HydraWeb.Bootstrap
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.Setup
-import all HydraWorkerServer.Grpc.Completion
-import all HydraWorkerServerLaws.Grpc
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueuePostgres.GroupEvaluationBudget
@@ -59,13 +58,11 @@ public theorem read_trigger {eff}
     (ok : Successor.Observation.inspectAnyGroup link eff scope token placement id (some render) s = .ok (some result) t) :
     ∃ checked a b raw, verifiedGroup link s = .ok checked a ∧
       Reconcile.triggerAt link.evaluator scope token placement a = .ok ⟨scope, token, raw⟩ b := by
-  unfold Successor.Observation.inspectAnyGroup at ok
-  obtain ⟨l, _, verified, ok⟩ := OptionT.bind_some ok
-  obtain ⟨trigger, _, found, _⟩ := OptionT.bind_some ok
-  have seen := OptionT.lift_some found
-  rw [(ScheduledObservation.pinned (OptionT.lift_some verified)).1] at seen
+  obtain ⟨_, _, read⟩ := Setup.FleetObservation.inspected_trigger ok
+  obtain ⟨l, _, verified, seen⟩ := EIO.bind_ok read
+  rw [(ScheduledObservation.pinned verified).1] at seen
   obtain ⟨rfl, rfl⟩ := ScheduledObservation.requested seen
-  exact ⟨l, _, _, _, OptionT.lift_some verified, seen⟩
+  exact ⟨l, _, _, _, verified, seen⟩
 
 /-- Missing is established by an absent row, not a transport error. -/
 public theorem missing_trigger {eff reg}
@@ -81,8 +78,8 @@ public theorem missing_trigger {eff reg}
     simp only [served, ↓reduceIte]
     apply EIO.bind_of_error
     rw [EIO.bind_of_ok _ opened, EIO.bind_of_ok _ missing]; exact EIO.throw_eq _ _
-  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ verified,
-    OptionT.run_bind_lift, EIO.bind_of_error _ h]
+  rw [Successor.Observation.inspectAnyGroup, ScheduledObservation.withGroupDecision,
+    EIO.bind_of_ok _ verified, EIO.bind_of_error _ h]
 
 end Trigger
 
@@ -339,23 +336,24 @@ public theorem failed_evaluation {run : DurableReceipt} {observed pending observ
   apply Triple.of_ok ok
   set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp [displayRun, verdict]
 
+/-- The publication hook configured by the managed worker. -/
+public def publishTo (nix : System.FilePath) (target : Target) : Grpc.Completion.PublicationGate .named :=
+  fun _ bundle _ captured => discard <| DurablePublication.publish nix bundle.client captured target
+
 /-- Successful classification with the configured durable worker hook is
 strictly stronger than a successful build or upload alone. It still does not
 say whether this proposal won the authority race. -/
 public theorem published_proposal {nix target h echo reply bytes}
-    (ok : Hydra.Agent.Grpc.Completion.publishedClassifier .named nix
-      (fun _ bundle _ captured => discard <| DurablePublication.publish nix bundle.client captured target)
-      h echo reply s = .ok (some (.succeeded bytes)) t) :
+    (ok : Grpc.Completion.classify .named nix (some (publishTo nix target)) h echo reply s =
+      .ok (some (.succeeded bytes)) t) :
     ∃ bundle a, ∃ (r : NativeResult.Receipt h .named), ∃ origin, ∃ (remote : PublishedReceipt origin),
       reply = .ok bundle ∧ NativeResult.captureWithClosureIn .named nix h echo bundle s =
         .ok (some (r, origin)) a ∧ r.encode = bytes ∧ r.result.evidence = echo ∧
       r.closureSha256 = closureSha256 origin.table ∧
       DurablePublication.publish nix bundle.client origin target a = .ok remote t ∧
       target.policy.readSelector = .ok remote.destinationSelector := by
-  apply Triple.of_ok ok; unfold Hydra.Agent.Grpc.Completion.publishedClassifier
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;> try contradiction
-  rename_i bundle a r source remote z published eq captured
-  obtain ⟨_, echoed, _, digest⟩ := Hydra.Agent.Grpc.Completion.capture_with_closure_in captured
+  obtain ⟨bundle, r, source, a, rfl, captured, passed, eq, _, echoed, digest⟩ := Grpc.Completion.classified ok
+  obtain ⟨remote, published⟩ := EIO.discard_ok passed
   cases eq; exact ⟨bundle, a, r, source, remote, rfl, captured, rfl, echoed, digest, published, (publish_checked published).1⟩
 
 /-- The historical winner may outlive its original worker, independently
@@ -814,12 +812,10 @@ public theorem not_yet_granted {link checked scope token placement id eff trigge
         .ok view t)
     (fresh : view.winner = none) :
     Successor.Observation.inspectAnyGroup link eff scope token placement id (some render) s = .ok none t := by
-  rw [Successor.Observation.inspectAnyGroup, OptionT.run_bind_lift, EIO.bind_of_ok _ verified,
-    OptionT.run_bind_lift, EIO.bind_of_ok _ registered, OptionT.run_bind_lift, EIO.bind_of_ok _ planned]
+  rw [Successor.Observation.inspectAnyGroup, ScheduledObservation.withGroupDecision,
+    EIO.bind_of_ok _ verified, EIO.bind_of_ok _ registered, Scheduled.withDecision, EIO.bind_of_ok _ planned]
   dsimp only
-  rw [OptionT.run_bind_lift, EIO.bind_of_ok _ decision, fresh, OptionT.run_bind, OptionT.run_mk,
-    Option.elimM, pure_bind]
-  exact EIO.pure_eq _ _
+  rw [EIO.bind_of_ok _ decision, fresh]; exact EIO.pure_eq _ _
 
 /-- A plausible physical successor report cannot be substituted for the
 original evaluator. Successful grouped history requires a distinct,

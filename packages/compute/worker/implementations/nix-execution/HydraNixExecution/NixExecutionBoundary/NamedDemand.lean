@@ -13,11 +13,19 @@ namespace Hydra.Agent.NixExecutionBoundary.NamedDemand
 
 open Lean Hydra.Store Hydra.Evaluator Hydra.Completion Hydra.Agent.ExecutionBoundary
 
-/-- Exactly the selected names, independently of the report and declared siblings. -/
-public def Work.request (work : Work) : Capabilities.Request String String :=
-  ⟨work.derivation, [], work.names.toFinset⟩
+/-- Decode already checked the order. For raw, even malformed work, preserve
+exactly the set of selected names, independently of the report and siblings. -/
+public def Work.request (work : Work) (order : Decidable (Outputs.ordered work.names) := inferInstance) :
+    Capabilities.Request String String :=
+  ⟨work.derivation, [], match order with
+    | .isTrue ok => ⟨work.names, ((Outputs.ordered_iff _).mp ok).2.nodup⟩
+    | .isFalse _ => work.names.toFinset⟩
 
-public def Work.installable (work : Work) : String :=
+public theorem Work.request_eq (work : Work) (order : Decidable (Outputs.ordered work.names) := inferInstance) :
+    work.request order = ⟨work.derivation, [], work.names.toFinset⟩ := by
+  cases order <;> simp only [request, List.toFinset_eq]
+
+@[inline] public def Work.installable (work : Work) : String :=
   work.derivation ++ "^" ++ String.intercalate "," work.names
 
 /-- With distinct terminal names and one matching declaration each, equal
@@ -41,7 +49,7 @@ public def Work.prepare (work : Work) (doc : DerivationJson.Document) : Except S
   let job := work.job
   let reported := Outputs.prepare job.outputs job.outputs.size
   let prepared := Thunk.mk fun _ => DerivationEvidence.prepare doc job.drvPath job.outputs.size
-  for name in work.names do
+  for (name, _) in work.outputs do
     let request ← DerivationEvidence.request "/nix/store" job name (reported.named name)
     let observed ← DerivationEvidence.observe request doc prepared.get
     if BuildMode.ofDeclaration observed.declaration = .floating then mode := .floating
@@ -84,11 +92,12 @@ public def Terminal.reference (terminal : Terminal) : ByteArray :=
   (toJson (terminal.owner, terminal.rows)).compress.toUTF8
 
 /-- Name by name, read the exact artifact from a single checked selection. -/
-public def rows (work : Work) (selection : Capabilities.Selection work.request PublicationEvidence.Artifact) :
-    List Row :=
-  work.names.attach.map fun name =>
-    let root := selection.output ⟨name.val, List.mem_toFinset.mpr name.property⟩
-    ⟨name.val, root.path, root.narHash, root.narSize⟩
+public def rows (work : Work) {order}
+    (selection : Capabilities.Selection (work.request order) PublicationEvidence.Artifact) : List Row :=
+  work.outputs.attach.map fun ⟨(name, _), mem⟩ =>
+    let root := selection.output ⟨name, by
+      rw [work.request_eq order]; exact List.mem_toFinset.mpr (List.mem_map_of_mem (f := Prod.fst) mem)⟩
+    ⟨name, root.path, root.narHash, root.narSize⟩
 
 /-- Interpret a retained transcript against an independently supplied capture.
 Equality of the unordered root sets would miss a swap of two floating outputs. -/
@@ -96,11 +105,11 @@ public structure Confirmed (expected : Subject) (terminal : Terminal) (client : 
     (capture : PublicationEvidence.Receipt) where
   private mk ::
   /-- The admitted static local demand. -/
-  work : Work
+  work : Demand
   /-- The single terminal report under that demand. -/
   chain : Realization.ChainObservation
   /-- The exact named answer obtained from the independent capture. -/
-  selected : PublicationRefinement.Selected work.request chain capture
+  selected : PublicationRefinement.Selected (work.request (.isTrue work.ordered)) chain capture
   /-- The ledger, boundary and complete dispatch match. -/
   attributed : terminal.owner = expected
   /-- The immutable descriptor decodes to this demand. -/
@@ -108,7 +117,7 @@ public structure Confirmed (expected : Subject) (terminal : Terminal) (client : 
   /-- The retained document and stdout yield exactly this terminal report. -/
   interpreted : work.interpret client terminal.derivation terminal.report = .ok chain
   /-- Every retained row agrees with the independent named selection, in order. -/
-  same : terminal.rows = rows work selected.result
+  same : terminal.rows = rows work.toWork selected.result
   /-- The capture covers exactly these rows, including shared paths. -/
   roots : capture.roots = terminal.roots
 
@@ -121,9 +130,9 @@ public def confirm (expected : Subject) (terminal : Terminal) (client : Nix.Clie
     match interpreted : work.interpret client terminal.derivation terminal.report with
     | .error _ => none
     | .ok chain =>
-      let selected ← PublicationRefinement.select work.request chain capture
+      let selected ← PublicationRefinement.select (work.request (.isTrue work.ordered)) chain capture
       if checks : terminal.owner = expected ∧
-          terminal.rows = rows work selected.result ∧ capture.roots = terminal.roots then
+          terminal.rows = rows work.toWork selected.result ∧ capture.roots = terminal.roots then
         some ⟨work, chain, selected, checks.1, admitted, interpreted,
           checks.2.1, checks.2.2⟩
       else none

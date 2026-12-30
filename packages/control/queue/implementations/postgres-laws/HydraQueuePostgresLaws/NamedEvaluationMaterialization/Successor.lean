@@ -119,8 +119,8 @@ public theorem retained {l : Transfer grouped} {i : Intent} {id : JournalAuthori
   rcases r with ⟨orig, ret, succ⟩; apply Triple.of_ok found; unfold retainedPage frozenPage
   have hne : (i.frontier == 0) = false := beq_false_of_ne (Nat.ne_of_gt nonempty)
   simp only [hne, Bool.false_eq_true, ↓reduceIte]; vcgen invariants · fun _ _ _ _ => True
-  subst_vars; obtain ⟨range, raw, count, unrelated⟩ := ‹Range.valid _ _ ∧ _ ∧ _ ∧ _›
-  exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, rfl, rfl, rfl, rfl, count, by simp only [Range.valid, Bool.and_eq_true, decide_eq_true_eq] at range; rw [← count]; exact range.1.2.2.2.1, unrelated, raw⟩
+  subst_vars; obtain ⟨range, raw, count⟩ := ‹Range.valid _ _ ∧ _ ∧ _›
+  exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, rfl, rfl, rfl, rfl, count, by simp only [Range.valid, Bool.and_eq_true, decide_eq_true_eq] at range; rw [← count]; exact range.1.2.2.2.1, ‹_›, raw⟩
 
 end Base
 
@@ -139,11 +139,13 @@ public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.
 
 private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : World}
-    (ok : recover l i route row s = .ok (some (r, work)) t) :
+    {policy} (ok : recover l i route row none s = .ok (some ((r, work), policy)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
   apply Triple.of_OptionT_some ok; unfold guard; vcgen [Spec.lift_OptionT]
+  all_goals try (exfalso; simp only [Option.isSome_none, Bool.or_false] at *; contradiction)
   all_goals
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (r, work)›
+    obtain ⟨a, rfl⟩ := Prod.mk.inj ‹(_, _) = ((r, work), policy)›
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj a
     simp only [beq_iff_eq, OptionT.run, IO.ofExcept_ok_iff, Except.bind_ok_iff, pure, Except.pure,
       Except.ok.injEq, Option.some.injEq, exists_eq_right] at *
     subst_vars
@@ -158,7 +160,7 @@ the comparison on that journal and a final exact dispatch observation.
 Even this last read cannot authorize a later registration. -/
 public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {result} {s t : World}
-    (ok : visit l i route row s = .ok (.matched result) t) :
+    (ok : visit l i route row none s = .ok (.matched result) t) :
     let e := l.evaluator
     let c := e.config
     let r := result.receipt
@@ -169,11 +171,12 @@ public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthorit
         .ok store b ∧
       NamedCapacity.begin (restricted store r.successor) (.bound route) r.successor b =
         .ok (.ok result.admission) d ∧
-      Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8) (IetsJournal.reader route.reader.reader)
+      (if grouped then Remote.RecoveryPrefix.compareBound else Remote.RecoveryPrefix.compare)
+        (fun report => report.2.toUTF8) (IetsJournal.reader route.reader.reader)
         work.attempt work.source r.retained.reports i.frontier d = .ok (.ok (some result.confirmed)) f ∧
       store.authority.dispatch r.successor.key f = .ok (some (expected r.successor)) t := by
   unfold visit at ok
-  obtain ⟨⟨rec, work⟩, store, admission, confirmed, a, b, d, f, hrec, hreopen, hbegin, hcmp, hdisp, hfin⟩ :=
+  obtain ⟨⟨⟨rec, work⟩, policy⟩, store, admission, confirmed, a, b, d, f, hrec, hreopen, hbegin, hcmp, hdisp, hfin⟩ :=
     NamedEvaluationMaterialization.Successor.visitM_ok_matched ok
   obtain ⟨hassign, hcall, checked⟩ := recovered hrec
   have hbeg' : NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor b =
@@ -213,7 +216,8 @@ section Discovery
 transfer and comparison. The retained page carries its own producer and
 the observed replacement is the one from the stored grant descriptor. -/
 public def Identified (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
-    (original target : JournalAuthority.Id) (token : ByteArray) (d : Discovery) (s t : World) : Prop :=
+    (original target : JournalAuthority.Id) (token : ByteArray) (d : Discovery) (s t : World)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : Prop :=
   let i := d.intent
   let r := d.receipt
   let c := l.evaluator.config
@@ -226,29 +230,41 @@ public def Identified (l : Transfer grouped) (scope : String) (placement : Evalu
     i.attempt = d.producer.attempt.number ∧ i.token = d.producer.operation ∧
     Reconcile.originalGrant l i.trigger original placement.claimant h = .ok r.original u ∧
     candidate i r.original target = .ok (d.producer, r.successor) ∧
-    frozenPage l i r.original u = .ok r.retained v ∧ recorded l i r v = .ok true w ∧
+    frozenPage l i r.original u = .ok r.retained v ∧
+    (recorded l i r v = .ok true w ∨ ∃ cut policy, mkRender.isSome ∧
+      recorded l i r v = .ok false cut ∧ historical l i r mkRender cut = .ok policy w) ∧
     ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits r.successor .ordinary w =
       .ok d.decision t ∧ d.decision.receipt = some (.recorded (.granted 1))
 
 /-- Every successful discovery of a transfer witnesses the ordered reads.
 A hint alone cannot supply a new intent. -/
-private theorem identified {l : Transfer grouped} {scope placement original target token d s t}
-    (ok : discover l scope placement original target token s = .ok (some d) t) :
-    Identified l scope placement original target token d s t := by
-  unfold discover at ok; apply Triple.of_OptionT_some ok
-  vcgen [Spec.lift_OptionT]
-  obtain ⟨rfl, rfl, rfl⟩ := ‹g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor›
-  subst_vars
-  simp only [OptionT.run_mk] at *
-  obtain ⟨scopeEq, tokenEq⟩ := checked_trigger ‹checkedTrigger _ _ _ _ _ = EST.Out.ok _ _›
-  exact ⟨_, _, _, _, _, _, _, by unfold Registered; rw [Discovery.request, tokenEq]; assumption,
-    scopeEq, tokenEq, rfl, ‹_›, ‹_›, ‹_›, rfl, rfl, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
+public theorem identified {l : Transfer grouped} {scope placement original target token d s t mkRender}
+    (ok : discover l scope placement original target token mkRender s = .ok (some d) t) :
+    Identified l scope placement original target token d s t mkRender := by
+  apply Triple.of_ok ok; unfold discover checkedProposal; vcgen
+  all_goals try (exfalso; grind)
+  all_goals
+    obtain rfl := Option.some.inj ‹_ = some d›
+    obtain ⟨rfl, rfl, rfl⟩ := ‹g.call = call ∧ producer = work ∧ next.request.descriptor = _›
+    subst_vars
+    obtain ⟨scopeEq, tokenEq⟩ := checked_trigger ‹checkedTrigger _ _ _ _ _ = EST.Out.ok _ _›
+    refine ⟨_, _, _, _, _, _, _, by unfold Registered; rwa [Discovery.request, tokenEq],
+      scopeEq, tokenEq, rfl, ‹_›, ‹_›, ‹_›, rfl, rfl, ‹_›, ‹_›, ‹_›, ?_, ‹_›, ‹_›⟩
+
+    first
+    | exact .inl (by assumption)
+    | apply Or.inr
+      simp only [Bool.not_eq_true] at *; subst_vars
+      refine ⟨_, _, ?_, ‹_›, ‹_›⟩
+      cases mkRender
+      · unfold historical at *; simp_all [EIO.throw_eq]
+      · rfl
 
 /-- The reconstructed visit request names the original registered key.
 Rebinding that request to the same registration recovers the precise
 intent, including the producer token allocated before the interruption. -/
-public theorem requested {l : Transfer grouped} {scope placement original target token d s t}
-    (ok : discover l scope placement original target token s = .ok (some d) t) :
+public theorem requested {l : Transfer grouped} {scope placement original target token d s t mkRender}
+    (ok : discover l scope placement original target token mkRender s = .ok (some d) t) :
     d.request.trigger = token ∧
     d.request.request = d.intent.trigger.run.attempt.invocation ∧
     d.request.generation = d.intent.trigger.run.attempt.number ∧
@@ -270,7 +286,7 @@ public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAutho
     (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
   row.assignment = 1 ∧
     ∃ m page item offer a b c d e,
-      visit l i route row s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
+      visit l i route row none s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
       Remote.pollFresh (IetsJournal.reader route.reader.reader) m.work.attempt m.work.source
         i.frontier m.confirmed.page.terminal 1 a = .ok (.ok page) b ∧
       Comparison.propose ⟨m.receipt, m.confirmed.page, page⟩ render l.policyBytes l.rule = .ok item ∧
@@ -278,7 +294,7 @@ public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAutho
       item.registered.evidence = item.producer.evidence ∧
       Early.validateOffer l.destination.config l.rule item.registered b = .ok offer c ∧
       ManagedWarm.inventory l m.work.attempt c = .ok #[] d ∧
-      commit l i m.receipt (Comparison.encode ⟨m.receipt, m.confirmed.page, page⟩ i.trigger l.policyBytes item.registered)
+      commit l l i m.receipt (Comparison.encode ⟨m.receipt, m.confirmed.page, page⟩ i.trigger l.policyBytes item.registered)
         d = .ok () e ∧ e = t
 
 /-- A successful singleton acceptance witnesses those ordered checks. -/
@@ -347,7 +363,7 @@ public def Repaired (l : Link) (render : Render) (i : Intent) (id : JournalAutho
 public theorem repaired {l : Link} {render i id claimant item child s t}
     (ok : repair l render i id claimant s = .ok (item, child) t) :
     Repaired l render i id claimant item child s t := by
-  apply Triple.of_ok ok; unfold repair repairUsing single Delivery.Repair.repairM deliveredChild; vcgen; all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold repair repairUsing load single Delivery.Repair.repairM deliveredChild; vcgen; all_goals try (exfalso; grind)
   all_goals
     subst_vars
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
@@ -473,15 +489,15 @@ public def Routed (c : Roster.Config) (render : Render) (original : JournalAutho
     (result : Poll) (s t : World) : Prop :=
   ∃ repair, c.successor = some (id, repair) ∧ route.claimant = c.placement.claimant ∧
     match result with
-    | .ordinary => discover c.link c.scope c.placement original id token s = .ok none t
+    | .ordinary => discover c.link c.scope c.placement original id token none s = .ok none t
     | other => ∃ d a b,
-        discover c.link c.scope c.placement original id token s = .ok (some d) a ∧
+        discover c.link c.scope c.placement original id token none s = .ok (some d) a ∧
         match other with
         | .repaired => repair = true ∧ ticket c.link repair d.receipt a = .ok true b ∧
             ∃ item, Selection.repair c.link render d.intent id route.claimant b = .ok item t
         | .inactive => ticket c.link repair d.receipt a = .ok false b ∧ d.active = false ∧ b = t
         | .visited v => ticket c.link repair d.receipt a = .ok false b ∧ d.active = true ∧
-            visitScheduled c.link c.scope c.placement original route d.request b = .ok v t
+            visitScheduled c.link c.scope c.placement original route d.request none b = .ok v t
         | .ordinary => False
 
 /-- Successful polling witnesses the exact policy, discovery and action. -/

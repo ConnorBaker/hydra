@@ -17,28 +17,6 @@ for the native WorkerDispatch gRPC client and registered Control handler. -/
 
 namespace Hydra.Controller.WorkerDispatch
 
-namespace GrpcObservation
-
-open Hydra.Agent.Control (DispatchHandle Snapshot)
-open Hydra.WP Std.WP
-
-variable {call : String → String → ByteArray → IO _root_.Grpc.CallResult}
-    {h : DispatchHandle} {snap : Snapshot} {s t : World}
-
-/-- A successful observation by the scoped client has the same handle,
-scope, snapshot and IO boundaries at the native unary adapter. -/
-public theorem via_observation {scope : String}
-    (sent : ((ScopedTransport.viaGrpc call).send scope h .observe).toIO s =
-      .ok (.ok (.observation (some snap))) t) :
-    Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s =
-      .ok (.ok (.observation (some snap))) t := by
-  simp only [ScopedTransport.viaGrpc, Client.viaGrpc, BaseIO.toIO_eq_ok,
-    BaseIO.bind_eq, EIO.toBaseIO_eq] at sent
-  cases hcall : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s <;>
-    simp_all [BaseIO.pure_mk_iff]
-
-end GrpcObservation
-
 namespace Client
 
 open Hydra.Agent.Control (DispatchHandle Command Reply Failure)
@@ -144,7 +122,25 @@ public theorem viaGrpc_answered (run : (viaGrpc call scope).send handle command 
   obtain ⟨_, _, result, called, good, accepted⟩ := call_ok (client_ok run)
   exact ⟨result, called, good, accepted, fun _ _ _ _ read old => (unaryResult_answered _ _ old read good).mpr accepted⟩
 
+/-- Invoke the listener's selected Control callback with one message. -/
+public def NamedControl.atControl (server : _root_.Grpc.Server) (bytes : ByteArray) : IO (ByteArray × Status) :=
+  match Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
+  | some (.clientStream f) => f #[bytes]
+  | _ => throw (IO.userError "Control callback missing")
+
+/-- A reply identifies the singleton invocation of this method in the table. -/
+public theorem NamedControl.atControl.ran {server : _root_.Grpc.Server} {input body : ByteArray} {status : Status}
+    (ok : atControl server input s = .ok (body, status) t) :
+    Transport.Grpc.Routes.Ran server "/hydra.worker.v1.RealizationWorker/Control" #[input] body status s t := by
+  unfold atControl at ok
+  cases found : Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
+  | none => rw [found] at ok; exact (EIO.throw_ok_absurd ok).elim
+  | some handler =>
+    rw [found] at ok; cases handler <;> first | exact ⟨_, found, ok⟩ | exact (EIO.throw_ok_absurd ok).elim
+
 namespace Refusal
+
+open NamedControl (atControl)
 
 public abbrev Call := String → String → ByteArray → IO CallResult
 public abbrev Handler := Request → IO Reply
@@ -172,16 +168,11 @@ public def RoundTrip (q : Request) (scope : String) : Prop :=
 Delivery must select this registration on the intended listener. -/
 public def serve (pinned : Option String) (allowed : String → Bool) (route : Option RouteAuthority)
     (handle : Handler) (bytes : ByteArray) : IO (ByteArray × Status) :=
-  let server := Agent.Grpc.registerControl _root_.Grpc.Server.empty pinned handle allowed route
-  match Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
-  | some (.clientStream f) => f #[bytes]
-  | _ => throw (IO.userError "Control callback missing")
+  atControl (Agent.Grpc.registerControl _root_.Grpc.Server.empty pinned handle allowed route) bytes
 
 private theorem serve_register (f : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
-    (match Transport.Grpc.Routes.lookup (registerUnary _root_.Grpc.Server.empty serviceName methodName f)
-        "/hydra.worker.v1.RealizationWorker/Control" with
-      | some (.clientStream g) => g #[bytes]
-      | _ => throw (IO.userError "Control callback missing")) = f bytes := by
+    atControl (registerUnary _root_.Grpc.Server.empty serviceName methodName f) bytes = f bytes := by
+  unfold atControl
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
   rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty]
   exact Transport.Grpc.oneRequest_singleton f bytes
@@ -295,8 +286,8 @@ public theorem scoped_ok {pinned : Option String} {handle : String → Request �
       (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty pinned handle allowed (some authority))
       "/hydra.worker.v1.RealizationWorker/Control" #[encodeRequest q scope] body status s t)
     (good : status.code = .ok) :
-    ∃ u reply history, authority.read s = .ok (history, some scope) u ∧ pinned = some history ∧
-      authority.claimant = q.handle.dispatch.claimant ∧ allowed q.handle.dispatch.descriptor = true ∧
+    ∃ u reply, (∃ id, authority.read s = .ok (id, some scope) u ∧ pinned = some id ∧
+        authority.claimant = q.handle.dispatch.claimant ∧ allowed q.handle.dispatch.descriptor = true) ∧
       handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body := by
   unfold RoundTrip at codec; obtain ⟨_, found, ran⟩ := ran
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
@@ -309,12 +300,31 @@ public theorem scoped_ok {pinned : Option String} {handle : String → Request �
   obtain ⟨pin, checked⟩ := Agent.ReservationScope.permitsWorker_iff.mp ‹Agent.ReservationScope.permitsWorker _ _ _ _ _ _ = true›
   cases ‹Option String› with
   | none => simp [Agent.ReservationScope.permits, active] at checked
-  | some _ => obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked; exact ⟨_, _, _, ‹_›, pin, claimant, ‹_›, ‹_›, ‹_›⟩
+  | some _ => obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked; exact ⟨_, _, ⟨_, ‹_›, pin, claimant, ‹_›⟩, ‹_›, ‹_›⟩
 
 end
 
 end Refusal
 
 end Client
+
+namespace GrpcObservation
+
+open Hydra.Agent.Control (DispatchHandle Snapshot)
+open Hydra.WP Std.WP
+
+variable {call : String → String → ByteArray → IO _root_.Grpc.CallResult}
+    {h : DispatchHandle} {snap : Snapshot} {s t : World}
+
+/-- A successful observation by the scoped client has the same handle,
+scope, snapshot and IO boundaries at the native unary adapter. -/
+public theorem via_observation {scope : String}
+    (sent : ((ScopedTransport.viaGrpc call).send scope h .observe).toIO s =
+      .ok (.ok (.observation (some snap))) t) :
+    Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s =
+      .ok (.ok (.observation (some snap))) t :=
+  Client.client_ok (BaseIO.toIO_eq_ok.mp sent)
+
+end GrpcObservation
 
 end Hydra.Controller.WorkerDispatch

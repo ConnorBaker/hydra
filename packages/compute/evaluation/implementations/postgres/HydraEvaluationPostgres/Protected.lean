@@ -187,8 +187,8 @@ public def openProtectedSession (session : Hydra.Sql.Session) (config : Config)
   let storeImpl : Store ByteArray ByteArray ByteArray :=
     { «begin» := fun attempt source => withAuthWrite (beginAttemptConn · attempt source)
       append := fun attempt ordinal report => withAuthWrite (appendReportConn · attempt ordinal report)
-      appendBatch? := some fun attempt start reports =>
-        withAuthWrite (appendReportsBatchConn · attempt start reports)
+      appendBatch? := some fun attempt start reports nonempty =>
+        withAuthWrite (appendReportsBatchConn · attempt start reports nonempty)
       «seal» := fun attempt terminal => withAuthWrite (sealAttemptConn · attempt terminal)
       reader := ⟨fun attempt start maxCount => withAuthRead (readPageConn · attempt start maxCount)⟩ }
   let prelaunchImpl : Prelaunch ByteArray ByteArray :=

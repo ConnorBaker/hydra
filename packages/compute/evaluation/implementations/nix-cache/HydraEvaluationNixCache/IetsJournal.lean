@@ -21,7 +21,7 @@ public def observeTerminal : Except Iets.RunError Unit → Option ByteArray
 
 /-- Capture an invocation under the caller's immutable source binding. The
 generic capture operation commits each report and handles uncertain writes. -/
-public def capture {Source : Type} (store : Store Source ByteArray ByteArray) (attempt : Attempt)
+public def capture {Source : Type} (store : Writer Source ByteArray ByteArray) (attempt : Attempt)
     (source : Source) (executable : String) (args : Array String) (controlled : Option IetsContext.Launch := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) :=
   Capture.run store attempt source (Iets.backend executable args (controlled := controlled)) encodeReport observeTerminal

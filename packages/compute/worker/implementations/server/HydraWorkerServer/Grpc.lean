@@ -76,60 +76,35 @@ def register (server : _root_.Grpc.Server) (worker : NixWorker)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
   registerControl server worker.ledgerIdentity (ordinaryControl worker) launchAllowed authority
 
+/-- Interpret a retained successful decision for one exact dispatch and submitted evidence. -/
+def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray)
+    (mode : NativeResult.DescriptorMode := .exact) : CompletionReply :=
+  match NativeResult.read h bytes mode with
+  | none => .unknown
+  | some receipt => .decided (if receipt.result.evidence = e then .alreadyCommitted else .conflict)
+
+/-- Read this generation first. Failed and successful decisions never call
+into the worker, even on malformed receipt bytes. Cancellation, pending and
+unknown still go through observation, classification and the guard. -/
 def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
-    (handle : DispatchHandle) (echo : Evidence) (mode : NativeResult.DescriptorMode := .exact) :
-    IO CompletionReply := do
-  let history ← read handle.key
-  match history with
-  | .terminal (.succeeded bytes) =>
-    let some receipt := NativeResult.read handle bytes mode | return .unknown
-    return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
+    (handle : DispatchHandle) (echo : Evidence) (mode : NativeResult.DescriptorMode := .exact)
+    (publish : Option (Completion.PublicationGate mode) := none) : IO CompletionReply := do
+  match ← read handle.key with
+  | .terminal (.succeeded bytes) => return terminalReply handle echo bytes mode
   | .terminal .failed => return .unknown
-  | _ =>
-    completionReply (← worker.complete handle fun result => do
-      let .ok bundle := result | return none
-      let receipt ← NativeResult.captureIn mode nix handle echo bundle
-      return receipt.map fun attested => .succeeded attested.encode)
+  | _ => completionReply (← worker.complete handle (Completion.classify mode nix publish handle echo))
 
-/-- Register a native worker whose guarded completion stores the exact result
-and verified artifact identity atomically. Supply the terminal read from the
-same reservation authority. Exact historical completion replay uses the
-retained receipt independently of live availability. -/
+/-- Read and resolve against the same reservation authority. If configured,
+publication of the fresh closure must succeed before proposing its receipt.
+Historical replay neither uploads again nor establishes live availability. -/
 def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
-    (mode : NativeResult.DescriptorMode := .exact) : _root_.Grpc.Server :=
-  registerControl server worker.ledgerIdentity
-    (interpret worker fun handle echo => completeEvidenced worker read nix handle echo mode)
-    launchAllowed authority
-
-def completePublished (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
-    {mode : NativeResult.DescriptorMode} (publish : Completion.PublicationGate mode)
-    (handle : DispatchHandle) (echo : Evidence) :
-    IO CompletionReply := do
-  let history ← read handle.key
-  match history with
-  | .terminal (.succeeded bytes) =>
-    let some receipt := NativeResult.read handle bytes mode | return .unknown
-    return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
-  | .terminal .failed => return .unknown
-  | _ =>
-    completionReply (← worker.complete handle
-      (Completion.publishedClassifier mode nix publish handle echo))
-
-/-- Register an evidenced native worker that must complete durable publication
-custody on the freshly captured closure before committing terminal success.
-Historical replays read the retained receipt without re-uploading. -/
-def registerPublishedEvidenced (server : _root_.Grpc.Server)
-    (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
-    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
     (mode : NativeResult.DescriptorMode := .exact)
-    (publish : Completion.PublicationGate mode) : _root_.Grpc.Server :=
+    (publish : Option (Completion.PublicationGate mode) := none) : _root_.Grpc.Server :=
   registerControl server worker.ledgerIdentity
-    (interpret worker fun handle echo => completePublished worker read nix publish handle echo)
+    (interpret worker fun handle echo => completeEvidenced worker read nix handle echo mode publish)
     launchAllowed authority
 
 end Hydra.Agent.Grpc

@@ -251,7 +251,10 @@ exactly; throws on any mismatch. -/
 public def provisionPool (managedSession : Session) (wireHistory scope : String) (policy : Policy) :
     IO Unit := do
   let policy ← validatePolicy policy
-  let ddl := withSchemaLockSql s!"{table}.group_evaluation_pool" s!"
+  -- Keep the schema advisory lock through commit. Even CREATE INDEX IF NOT
+  -- EXISTS can hold ShareLock on grants; admission holds the pool row before
+  -- inserting there. Only create the pool itself ahead of that common lock.
+  let pool := withSchemaLockSql s!"{table}.group_evaluation_pool" s!"
     CREATE TABLE IF NOT EXISTS {table}.group_evaluation_pool (
       singleton boolean PRIMARY KEY CHECK (singleton),
       wire_history text NOT NULL,
@@ -259,7 +262,8 @@ public def provisionPool (managedSession : Session) (wireHistory scope : String)
       pool text NOT NULL,
       resource_limits jsonb NOT NULL,
       max_per_lane bigint CHECK (max_per_lane IS NULL OR max_per_lane > 0)
-    );
+    );"
+  let dependents := s!"
     CREATE TABLE IF NOT EXISTS {table}.group_evaluation_lanes (
       project text NOT NULL,
       jobset text NOT NULL,
@@ -288,8 +292,7 @@ public def provisionPool (managedSession : Session) (wireHistory scope : String)
       ON {table}.group_evaluation_grants (ledger_history, request_id, generation, swapping_from)
       WHERE held AND swapping_from IS NOT NULL;"
   managedSession.withWrite fun tx => do
-    tx.execSql ddl
-    ensureStageTokensColumn tx
+    tx.execSql pool
     tx.execParams s!"
       INSERT INTO {table}.group_evaluation_pool (singleton, wire_history, scope, pool, resource_limits, max_per_lane)
       VALUES (true, $1, $2, $3, $4::jsonb, $5::bigint)
@@ -297,6 +300,8 @@ public def provisionPool (managedSession : Session) (wireHistory scope : String)
       #[.text wireHistory, .text scope, .text policy.pool,
         .text (toJson policy.canonicalLimits).compress, optTextParam policy.maxPerLane]
     lockPoolAndCheck tx policy (some (wireHistory, scope))
+    tx.execSql dependents
+    ensureStageTokensColumn tx
     tx.execSql <|
       immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_pool"
         "group_evaluation_pool" "immutable group evaluation pool" (ifMissing := true)

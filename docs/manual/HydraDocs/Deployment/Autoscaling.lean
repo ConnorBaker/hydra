@@ -39,7 +39,7 @@ Assign distinct claimant numbers to workers and unrelated evaluators, checking r
   * Safety invariant
 * * Expand fleet slots
   * `hydra-managed-warm-setup-postgres --expand-group`
-  * Rejects overlapping, duplicate, or empty claimants; preserves existing members and bumps fleet epoch
+  * Preserves old placements, rejects duplicates, and bumps the fleet epoch once per change
 * * {ref "warm-worker-refresh"}[Refresh worker route]
   * `refresh-managed-warm` / `advertise-managed-warm-group`
   * Requires matching challenge-verified `RouteCheck` before directory update
@@ -53,6 +53,8 @@ Assign distinct claimant numbers to workers and unrelated evaluators, checking r
   * `scalerElection` (`electionQuietMs > intervalMs`)
   * Epoch-fenced writes and `resourceVersion` preconditions block delayed zero-replica patches
 :::
+
+Keep all writers fenced through expansion and every retry. The managed transaction commits before the lane switches; this is not live resizing. A busy cursor can abort a transaction with `55P03`. Check the fence, then retry the same plan, not a new enrollment. Recovery reads at most 64 completed predecessor edges per lane. Do not expand past that horizon while work, tickets or historical reads still require an older policy. Restore the original migration chain and evaluator history if either is missing. Use the returned per-lane targets. Different names can address one destination, but the shared scheduler requires identical service targets and the same ordered worker profiles and claimants across lanes. Keep the original local stores. Recovery checks the live roster and dispatch independently of the recorded alternatives. An old ticket can be delivered without granting newly added workers that job.
 
 # Refresh an enrolled worker
 %%%
@@ -82,7 +84,7 @@ tag := "eks-worker-design"
 
 On AWS/EKS or multi-host PostgreSQL clusters, `PostgresHostGroup` manages an elected host-group lifecycle controller:
 
-* *Membership:* Duplicate member claimants are rejected; expansion uses `--expand-group` against the active elected epoch.
+* *Membership:* Duplicate member claimants are rejected; fence all writers externally through `--expand-group` and every retry. The plan checks the binding and roster, not an elected-epoch pin. A new expansion advances the epoch.
 * *Fencing:* A successor fences prior epochs before mutating idle or closed gates; held claimants are never closed while charged.
 * *Reopening:* Reconciliation reopens an unheld, non-draining gate only for a route-confirmed live `WorkerInstance`.
 

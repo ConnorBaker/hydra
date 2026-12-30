@@ -259,7 +259,7 @@ open DerivationPublication in
 publication of that exact report. The underlying append receives the
 original bytes and position and determines the entire verdict. -/
 public theorem beforeAppend_selected {config : DerivationPublication.Config} {cap : Option Nat}
-    {store : Store ByteArray ByteArray ByteArray} {attempt ordinal bytes report raw verdict} {s t : World}
+    {store : Writer ByteArray ByteArray ByteArray} {attempt ordinal bytes report raw verdict} {s t : World}
     (decoded : IetsJournal.decodeReport bytes = .ok (report, raw))
     (positive : report.result.isOk = true)
     (selected : config.selections.any (·.name == report.name) = true)
@@ -273,7 +273,7 @@ private theorem openProtected_store
     handle.store.reader.readPage = SQLiteJournal.readPage authority.sqlite authority.database (some id) false ∧
     handle.store.begin = SQLiteJournal.beginAttempt authority.sqlite authority.database (some id) := by
   apply Triple.of_ok opened; unfold SQLiteJournal.openProtected SQLiteJournal.openAt SQLiteJournal.Protected
-  vcgen; all_goals (subst_vars; unfold SQLiteJournal.Protected.store; rw [JournalAuthority.Box.get_wrap])
+  vcgen; all_goals (subst_vars; unfold SQLiteJournal.Protected.store; rw [Hydra.Opaque.Representation.unwrap_wrap])
 
 private theorem lookup
     (opened : SQLiteJournal.openProtected authority.sqlite authority.database id o = .ok handle s)
@@ -333,12 +333,6 @@ Only creation allows the run to continue. -/
 private def cleanup (observer : IO.Ref Observer) : BaseIO Unit := do
   if let some task ← observer.get then IO.cancel task
 
-private def acknowledging (begin : IO BeginResult) (publish : BeginResult → IO Unit) : IO BeginResult := do
-  let result ← begin
-  try publish result catch error =>
-    discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
-  return result
-
 /-- After a noncreating begin the remaining effects are those of the
 best-effort acknowledgement and observer cleanup for this same handoff. -/
 public def Stopped (wire : String) (begin : IO BeginResult) (s t : World) : Prop :=
@@ -347,7 +341,7 @@ public def Stopped (wire : String) (begin : IO BeginResult) (s t : World) : Prop
     let reply := (acknowledging begin (request.acknowledge wire)).toBaseIO observer.state
     (cleanup observer.val reply.state).state = t
 
-private theorem seal_trace {Event Outcome : Type} {store : Store ByteArray ByteArray ByteArray} {src n}
+private theorem seal_trace {Event Outcome : Type} {store : Writer ByteArray ByteArray ByteArray} {src n}
     {outcome : Outcome} {run : (Event → IO Unit) → IO Outcome} {encode : Event → ByteArray}
     {marker : Outcome → Option ByteArray}
     (ok : (Capture.runStream store attempt src run encode marker s).val = .ok (.sealed n outcome)) :
@@ -360,13 +354,13 @@ private theorem seal_trace {Event Outcome : Type} {store : Store ByteArray ByteA
 
 /-- The capture result hides the optional unit. Keep both possibilities
 when identifying the acknowledged bytes at the protected store. -/
-public def Acknowledged (store : Store ByteArray ByteArray ByteArray)
+public def Acknowledged (store : Writer ByteArray ByteArray ByteArray)
     (attempt : Attempt) (src : ByteArray) (n : Nat) (outcome : Except Iets.RunError Unit) : Prop :=
   ∃ marker bytes a b receipt, IetsJournal.observeTerminal outcome = some marker ∧
     (bytes = marker ∨ ∃ unit, IetsJournal.encodeJoined attempt src unit marker = some bytes) ∧
     store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧ (receipt = .sealed ∨ receipt = .replayed)
 
-private theorem capture_seal {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
+private theorem capture_seal {cfg : Configuration} {store : Writer ByteArray ByteArray ByteArray}
     {src args telemetry provider prepare identity det n outcome}
     (ok : (capture cfg store attempt src exe args telemetry provider prepare identity det s).val = .ok (.sealed n outcome)) :
     Acknowledged store attempt src n outcome := by
@@ -382,15 +376,15 @@ private theorem capture_seal {cfg : Configuration} {store : Store ByteArray Byte
     | some marker => rw [logical] at marked; refine ⟨marker, bytes, a, b, receipt, logical, ?_, ack, accepted⟩; cases unit with
       | none => cases marked; exact .inl rfl | some name => exact .inr ⟨name, marked⟩
 
-private theorem onAppend_preserves (j : Store ByteArray ByteArray ByteArray)
+private theorem onAppend_preserves (j : Writer ByteArray ByteArray ByteArray)
     (publication : Option DerivationPublication.Config) (key : String) :
     (publication.elim j fun p => DerivationPublication.onAppend p key j).begin = j.begin ∧
     (publication.elim j fun p => DerivationPublication.onAppend p key j).seal = j.seal := by
   cases publication with | none => exact ⟨rfl, rfl⟩ | some p => dsimp only [Option.elim]; unfold DerivationPublication.onAppend; split <;> exact ⟨rfl, rfl⟩
 
-private theorem acknowledged_at {j : Store ByteArray ByteArray ByteArray} {key : String}
+private theorem acknowledged_at {j : Writer ByteArray ByteArray ByteArray} {key : String}
     {publication : Option DerivationPublication.Config} {cap : Option Nat} {src n outcome}
-    {wrapped : Store ByteArray ByteArray ByteArray}
+    {wrapped : Writer ByteArray ByteArray ByteArray}
     (same : wrapped.seal = (SQLiteJournal.withAdmission c.sqlite c.database (some id) cap
       (publication.elim j fun p => DerivationPublication.onAppend p key j)).seal)
     (accepted : Acknowledged wrapped attempt src n outcome) : Acknowledged j attempt src n outcome := by
@@ -403,7 +397,7 @@ private theorem acknowledged_at {j : Store ByteArray ByteArray ByteArray} {key :
     · rcases good with rfl | rfl <;> contradiction
     · subst_vars; exact ⟨marker, bytes, _, _, _, observed, encoded, by assumption, good⟩
 
-private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
+private theorem captured {cfg : Configuration} {store : Writer ByteArray ByteArray ByteArray}
     {src args telemetry provider prepare identity det}
     (run : capture cfg store attempt src exe args telemetry provider prepare identity det s = .mk result t) :
     let observer := IO.mkRef (none : Observer) s

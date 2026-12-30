@@ -49,53 +49,57 @@ variable {Id Key Provenance Name Job Diagnostic Terminal : Type*}
   positions := ∅
   agreesByName := by simp
 
-/-- The unique answer at a reported name. -/
+/-- The unique answer at a reported name. An empty inbox needs no traversal;
+otherwise stop at the first matching position. -/
 @[expose] public def report [DecidableEq Name] (reports : Reports Name Job Diagnostic) (name : Name) :
     Option (Except Diagnostic Job) :=
-  reports.positions.toList.findSome? fun (_, (n, ans)) => if n = name then some ans else none
+  if reports.positions.isEmpty then none else
+    forIn (m := _root_.Id) reports.positions none fun (_, n, ans) _ =>
+      if n = name then .done (some ans) else .yield none
 
 /-- A projected answer corresponds to a received report at some position. -/
 public theorem report_eq_some_iff [DecidableEq Name] (reports : Reports Name Job Diagnostic)
     (name : Name) (answer : Except Diagnostic Job) :
     reports.report name = some answer ↔
       ∃ position : Nat, reports.positions[position]? = some (name, answer) := by
-  constructor
-  · intro found
-    obtain ⟨⟨pos, n, ans⟩, mem, eq⟩ := List.exists_of_findSome?_eq_some found
-    simp only at eq
-    split at eq
-    · subst n; cases eq; exact ⟨pos, Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem⟩
-    · cases eq
-  · rintro ⟨position, recorded⟩
-    cases h : reports.report name with
-    | none =>
-      have absurd := List.findSome?_eq_none_iff.mp h (position, (name, answer))
-        (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr recorded)
-      simp at absurd
-    | some other =>
-      obtain ⟨⟨pos, n, ans⟩, mem, eq⟩ := List.exists_of_findSome?_eq_some h
-      simp only at eq
-      split at eq
-      · subst n; cases eq
-        rw [reports.agreesByName pos position name other answer
-          (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem) recorded]
-      · cases eq
+  rw [report]
+  split
+  · rename_i empty
+    simp [Std.ExtTreeMap.isEmpty_iff.mp empty]
+  rw [Std.ExtTreeMap.forIn_eq_forIn_toList]
+  simp only [← Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some]
+  generalize rows : reports.positions.toList = xs
+  have sub : xs ⊆ reports.positions.toList := rows ▸ List.Subset.refl _
+  clear rows
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    obtain ⟨i, n, a⟩ := x
+    rw [List.forIn_cons]
+    by_cases same : n = name
+    · subst n
+      simp only [ite_true]
+      change some a = some answer ↔ _
+      refine ⟨fun eq => ⟨i, by cases eq; exact .head _⟩, ?_⟩
+      rintro ⟨j, mem⟩
+      exact congrArg some (reports.agreesByName i j name a answer
+        (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp (sub (.head _)))
+        (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp (sub mem)))
+    · simp only [same, ↓reduceIte, List.mem_cons, Prod.mk.injEq, Ne.symm same, false_and,
+        and_false, false_or]
+      exact ih (List.cons_subset.mp sub).2
+
+/-- The initial inbox has no visible answers. -/
+@[simp] public theorem report_empty [DecidableEq Name] (name : Name) :
+    (empty : Reports Name Job Diagnostic).report name = none := by
+  simp [report, empty]
 
 private theorem all_compatible_iff [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
     (reports : Reports Name Job Diagnostic) (name : Name) (answer : Except Diagnostic Job) :
-    (reports.positions.toList.all fun (_, (n, prior)) =>
-        if n = name then decide (prior = answer) else true) ↔
+    ((reports.report name).all fun prior => decide (prior = answer)) ↔
       ∀ (other : Nat) prior, reports.positions[other]? = some (name, prior) → prior = answer := by
-  rw [List.all_eq_true]
-  constructor
-  · intro h other prior recorded
-    simpa using h (other, (name, prior)) (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr recorded)
-  · intro h ⟨other, n, prior⟩ mem
-    dsimp only
-    split
-    · subst n
-      exact decide_eq_true (h other prior (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem))
-    · rfl
+  simp only [Option.all_eq_true, decide_eq_true_eq, report_eq_some_iff, forall_exists_index]
+  exact forall_comm
 
 /-- Record a previously unseen position with a compatible answer. The caller passes the
 report count once it has the marker. An occupied or out-of-range position leaves the
@@ -106,8 +110,7 @@ public def receive [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
     (position : Nat) (name : Name) (answer : Except Diagnostic Job) : Reports Name Job Diagnostic :=
   if fresh : bound.all (fun count => decide (position < count)) ∧
       reports.positions[position]? = none ∧
-      (reports.positions.toList.all fun (_, (n, prior)) =>
-        if n = name then decide (prior = answer) else true) then
+      (reports.report name).all (fun prior => decide (prior = answer)) then
     { positions := reports.positions.insert position (name, answer)
       agreesByName := by
         have compatible := (reports.all_compatible_iff name answer).mp fresh.2.2
@@ -161,10 +164,11 @@ public theorem receive_replay [DecidableEq Name] [DecidableEq Job] [DecidableEq 
     reports.receive bound position name answer = reports :=
   reports.receive_occupied bound position (name, answer) recorded name answer
 
-/-- Receipt accounts for exactly the report positions declared by the producer. -/
+/-- Exactly the declared positions: the cached size counts distinct ordinals,
+and a bound on the greatest excludes extras that could mask gaps. -/
 public def Complete (reports : Reports Name Job Diagnostic) (reportCount : Nat) : Prop :=
-  (∀ position : Fin reportCount, (reports.positions[position.val]?).isSome) ∧
-    reports.positions.keys.all (fun position => decide (position < reportCount))
+  reports.positions.size = reportCount ∧
+    reports.positions.maxKey?.all (fun i => decide (i < reportCount))
 
 private instance (reports : Reports Name Job Diagnostic) (reportCount : Nat) :
     Decidable (reports.Complete reportCount) := by
@@ -174,16 +178,27 @@ private instance (reports : Reports Name Job Diagnostic) (reportCount : Nat) :
 /-- The domain of a complete inbox is exactly the producer's half-open range. -/
 public theorem complete_iff (reports : Reports Name Job Diagnostic) (reportCount : Nat) :
     reports.Complete reportCount ↔
-      ∀ position : Nat, (reports.positions[position]?).isSome ↔ position < reportCount :=
-  ⟨fun ⟨covered, bounded⟩ position =>
-    ⟨fun recorded => by
-      simpa using List.all_eq_true.mp bounded position
-        (Std.ExtTreeMap.mem_keys.mpr (Std.ExtTreeMap.isSome_getElem?_iff_mem.mp recorded)),
-     fun within => covered ⟨position, within⟩⟩,
-   fun exactDomain =>
-    ⟨fun position => (exactDomain position).mpr position.isLt, List.all_eq_true.mpr fun position memKeys => by
-      simpa using (exactDomain position).mp
-        (Std.ExtTreeMap.isSome_getElem?_iff_mem.mpr (Std.ExtTreeMap.mem_keys.mp memKeys))⟩⟩
+      ∀ position : Nat, (reports.positions[position]?).isSome ↔ position < reportCount := by
+  let t := reports.positions
+  simp only [Complete, Option.all_eq_true, decide_eq_true_eq, Std.ExtTreeMap.isSome_getElem?_iff_mem]
+  constructor
+  · rintro ⟨size, bounded⟩ i
+    have inside {k} (mem : k ∈ t) : k < reportCount := by
+      have maxKey := Option.eq_some_of_isSome (Std.ExtTreeMap.isSome_maxKey?_of_mem mem)
+      have le := (Std.ExtTreeMap.maxKey?_eq_some_iff_mem_and_forall.mp maxKey).2 k mem
+      exact Nat.lt_of_le_of_lt (Nat.isLE_compare.mp le) (bounded _ maxKey)
+    refine ⟨inside, fun lt => ?_⟩
+    -- A missing ordinal would yield n+1 distinct elements in a range of length n.
+    by_contra missing
+    have distinct : (i :: t.keys).Nodup := List.nodup_cons.mpr ⟨by simpa using missing, t.nodup_keys⟩
+    have sub : i :: t.keys ⊆ List.range reportCount := List.cons_subset.mpr
+      ⟨List.mem_range.mpr lt, fun _ m => List.mem_range.mpr (inside (Std.ExtTreeMap.mem_keys.mp m))⟩
+    exact Nat.not_succ_le_self reportCount (by simpa [t, size] using distinct.length_le_of_subset sub)
+  · intro exactDomain
+    have perm : t.keys.Perm (List.range reportCount) :=
+      (List.perm_ext_iff_of_nodup t.nodup_keys List.nodup_range).mpr fun i => by
+        simpa using exactDomain i
+    exact ⟨by simpa using perm.length_eq, fun i h => (exactDomain i).mp (Std.ExtTreeMap.maxKey?_mem h)⟩
 
 /-- Once a marker can seal discovery, further receipt under that marker preserves the inbox.
 An in-range position is already occupied, and an out-of-range report cannot enter. -/
@@ -197,29 +212,23 @@ public theorem receive_after_complete [DecidableEq Name] [DecidableEq Job] [Deci
     exact reports.receive_occupied (some bound) position record recorded name answer
   · simp [receive, inRange]
 
-private def openPrefix [DecidableEq Name] (reports : Reports Name Job Diagnostic)
-    (source : InputObservation Id Key Provenance) :
-    Prefix Id Key Provenance Name Job Diagnostic Terminal :=
-  ⟨source, reports.report, .open⟩
+private def readyMarker (reports : Reports Name Job Diagnostic) (marker : Option (EndMarker Name Terminal)) :
+    Option (EndMarker Name Terminal) :=
+  marker.filter fun m => decide (reports.Complete m.reportCount)
 
 /-- A terminal marker can seal discovery once all its report positions are present.
 Received reports are visible throughout discovery. -/
 public def project [DecidableEq Name] (reports : Reports Name Job Diagnostic)
     (source : InputObservation Id Key Provenance) (marker : Option (EndMarker Name Terminal)) :
     Prefix Id Key Provenance Name Job Diagnostic Terminal :=
-  match marker with
-  | none => openPrefix reports source
-  | some endMarker =>
-    if reports.Complete endMarker.reportCount then
-      (openPrefix reports source).finish endMarker.terminal endMarker.certificate
-    else openPrefix reports source
+  ⟨source, reports.report, match reports.readyMarker marker with
+    | none => .open
+    | some m => .sealed m.terminal m.certificate⟩
 
 /-- The marker and delivery completeness have no effect on observations of received reports. -/
 public theorem project_report [DecidableEq Name] (reports : Reports Name Job Diagnostic)
     (source : InputObservation Id Key Provenance) (marker : Option (EndMarker Name Terminal)) :
-    (reports.project source marker).report = reports.report := by
-  cases marker <;> simp [project, openPrefix]
-  split <;> rfl
+    (reports.project source marker).report = reports.report := by rfl
 
 /-- Matching received positions give the same discovery prefix for a fixed source and marker,
 regardless of how the reports arrived. -/
@@ -249,11 +258,10 @@ public theorem lookup_absent_iff [DecidableEq Name] (reports : Reports Name Job 
     (reports.project source (some marker)).discovery.lookup name = .absent ↔
       reports.Complete marker.reportCount ∧ reports.report name = none ∧
         name ∈ marker.certificate.getD ∅ := by
-  by_cases complete : reports.Complete marker.reportCount
-  · simpa [project, complete, openPrefix] using
-      (openPrefix reports source).finish_lookup_absent_iff marker.terminal marker.certificate rfl name
-  · have empty : name ∉ (∅ : Set Name) := id
-    simp [project, complete, Discovery.lookup_absent_iff, Prefix.discovery, openPrefix, Phase.coverage, empty]
+  rw [Discovery.lookup_absent_iff]
+  have empty : name ∉ (∅ : Set Name) := id
+  by_cases complete : reports.Complete marker.reportCount <;>
+    simp [project, readyMarker, Option.filter_some, complete, Prefix.discovery, Phase.coverage, empty]
 
 /-- A terminal marker arriving ahead of a declared report cannot establish absence. -/
 public theorem lookup_not_absent_of_gap [DecidableEq Name] (reports : Reports Name Job Diagnostic)
@@ -262,7 +270,7 @@ public theorem lookup_not_absent_of_gap [DecidableEq Name] (reports : Reports Na
     (name : Name) : (reports.project source (some marker)).discovery.lookup name ≠ .absent := by
   intro absent
   have complete := ((reports.lookup_absent_iff source marker name).mp absent).1
-  simpa [missing] using complete.1 position
+  simpa [missing] using ((reports.complete_iff _).mp complete position.val).mpr position.isLt
 
 /-- A marker inconsistent with an already received position cannot establish absence. -/
 public theorem lookup_not_absent_of_out_of_range [DecidableEq Name] (reports : Reports Name Job Diagnostic)
@@ -294,20 +302,14 @@ public theorem terminal_before_report_example :
     let marker : EndMarker Bool Unit := ⟨2, (), some Set.univ⟩
     (inbox.project source (some marker)).discovery.lookup true = .present () ∧
       (inbox.project source (some marker)).discovery.lookup false ≠ .absent := by
-  let empty : Reports Bool Unit Unit := Reports.empty
-  let inbox := empty.receive none 1 true (.ok ())
-  let source : InputObservation Unit Unit Unit := ⟨(), (), ()⟩
-  let marker : EndMarker Bool Unit := ⟨2, (), some Set.univ⟩
-  change (inbox.project source (some marker)).discovery.lookup true = .present () ∧
-    (inbox.project source (some marker)).discovery.lookup false ≠ .absent
-  have jobReceived : inbox.positions[1]? = some (true, .ok ()) :=
-    empty.receive_fresh none 1 true (.ok ()) rfl (by simp [empty, Reports.empty])
-      (by simp [empty, Reports.empty])
-  have zeroMissing : inbox.positions[0]? = none := by
-    change (empty.receive none 1 true (.ok ())).positions[0]? = none
-    rw [empty.receive_other none 1 0 true (.ok ()) (by decide)]
-    simp [empty, Reports.empty]
-  exact ⟨inbox.lookup_present_of_received source (some marker) 1 true () jobReceived,
-    inbox.lookup_not_absent_of_gap source marker ⟨0, by decide⟩ zeroMissing false⟩
+  intro inbox source marker
+  have received : inbox.positions[1]? = some (true, .ok ()) :=
+    Reports.receive_fresh _ _ _ _ _ rfl (by simp [Reports.empty]) (by simp [Reports.empty])
+  have missing : inbox.positions[0]? = none := by
+    unfold inbox
+    rw [Reports.receive_other _ _ _ _ _ _ (by decide)]
+    simp [Reports.empty]
+  exact ⟨inbox.lookup_present_of_received source (some marker) 1 true () received,
+    inbox.lookup_not_absent_of_gap source marker ⟨0, by decide⟩ missing false⟩
 
 end Hydra.Evaluator.ReportStream

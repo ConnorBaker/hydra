@@ -12,6 +12,10 @@ path = "../direct"
 name = "hydra-lib-ingestion"
 path = "../../../../compute/evaluation/core-ingestion"
 
+[[require]]
+name = "hydra-lib-placement"
+path = "../../../../compute/placement/core"
+
 [[lean_lib]]
 globs = [ "HydraDirectLaws.+" ]
 name = "HydraDirectLaws"

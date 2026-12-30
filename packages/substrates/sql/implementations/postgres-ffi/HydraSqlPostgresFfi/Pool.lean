@@ -8,8 +8,8 @@ public import HydraSqlPostgresFfi.Persistent
 `(serviceFile, serviceName)`. Avoids per-transaction `psql` fork/exec and
 TCP/TLS reconnect overhead while reusing idle connections first (keeping
 prepared-statement caches warm and connection counts minimal when uncontended)
-and scaling up to 4 concurrent writers / 8 concurrent readers with overflow
-round-robin under contention. New connections are opened outside the global
+and scaling up to 4 concurrent writers / 8 concurrent readers. Overflow
+waits for any idle slot. New connections are opened outside the global
 cache mutex. -/
 
 namespace Hydra.Sql.PostgresFfi.Pool
@@ -35,20 +35,20 @@ private def openEntry (config : ClientConfig) : IO PoolEntry := do
     writers.closeAll
     throw err
 
-private def withClient (serviceFile : System.FilePath) (service : String)
-    (readOnly : Bool) (k : PersistentClient → IO α) : IO α := do
+private def selectPool (serviceFile : System.FilePath) (service : String)
+    (readOnly : Bool) : IO (TrackedSlots PersistentClient) := do
   validateService serviceFile service
   let entry ← cache.getOrOpen (serviceFile.toString, service) (openEntry { serviceFile, service })
-  (if readOnly then entry.readers else entry.writers).withSlot k
+  return if readOnly then entry.readers else entry.writers
 
 private def withTransaction (serviceFile : System.FilePath) (service : String)
-    (readOnly repeatableReadOnReadOnly : Bool) (act : Connection → IO α) : IO α :=
-  withClient serviceFile service readOnly fun client =>
+    (readOnly repeatableReadOnReadOnly : Bool) (act : Connection → IO α) : IO α := do
+  (← selectPool serviceFile service readOnly).withSlot fun client =>
     client.withTransaction act readOnly (readOnly && repeatableReadOnReadOnly)
 
 /-- Execute trusted adapter SQL through the cached persistent `libpq` client
 for `(serviceFile, service)`. Read-only transactions use the reader pool; writes
-use the writer pool, reusing idle connections first and overflowing round-robin
+use the writer pool, reusing idle connections first and waiting for any release
 under contention. When `repeatableReadOnReadOnly` is true, read-only
 transactions run at `REPEATABLE READ READ ONLY`. -/
 public def pooledTransaction (serviceFile : System.FilePath) (service : String)
@@ -77,10 +77,11 @@ public def pooledTransactionCells {α : Type} (serviceFile : System.FilePath)
     run c.queryCellsPrepared c.exec
 
 /-- Execute trusted read-only SQL before `deadline` (`IO.monoMsNow`) through
-the cached persistent `libpq` reader pool for `(serviceFile, service)`. -/
+the cached persistent `libpq` reader pool, including the wait for a slot. -/
 public def pooledReadUntil (serviceFile : System.FilePath) (service : String)
-    (deadline : Nat) (sql : String) : IO String :=
-  withClient serviceFile service true (·.readUntil deadline sql)
+    (deadline : Nat) (sql : String) : IO String := do
+  (← selectPool serviceFile service true).withSlot (·.readUntil deadline sql)
+    (some (deadline, PersistentClient.readExpired))
 
 /-- Close and evict all cached persistent clients. -/
 public def closeAll : IO Unit :=

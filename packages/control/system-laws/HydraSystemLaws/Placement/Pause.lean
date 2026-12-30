@@ -6,7 +6,6 @@ public import HydraPlanning.HeldLoad
 public import HydraWorkerSession.Protocol.WorkerControl
 public import HydraCompletionApi.LaunchRecovery
 public import HydraWorker.Control
-public import HydraNixExecutionLaws.RealizationTelemetry
 public import Mathlib.Order.Interval.Finset.Nat
 import all HydraPlanning.HeldLoad
 import all HydraMetering.PhaseSampler
@@ -239,23 +238,19 @@ public def Accepted (history : List Decision) (attempt : Option Window) : Prop :
 public def exposure (history : List Decision) : Set Nat :=
   {t | ∃ w, Accepted history (some w) ∧ t ∈ w.exposure}
 
-private def firstSpend : List Decision → Option (Option Window)
-  | [] => none
-  | .skip :: rest => firstSpend rest
-  | .spend w :: _ => some w
-
-private theorem Accepted.first {history : List Decision} {attempt : Option Window}
-    (ok : Accepted history attempt) : firstSpend history = some attempt := by
-  obtain ⟨before, after, rfl, clear⟩ := ok
-  induction before with
-  | nil => rfl
-  | cons d ds ih => rw [clear d (by simp), List.cons_append, firstSpend]; exact ih fun x hx => clear x (by simp [hx])
+/-- Keep the first spend itself: spending without issuing is not a skip. -/
+private theorem accepted_iff {history : List Decision} {attempt : Option Window} :
+    Accepted history attempt ↔
+      history.find? (fun | .skip => false | .spend _ => true) = some (.spend attempt) := by
+  rw [List.find?_eq_some_iff_append, and_iff_right rfl]
+  refine exists_congr fun _ => exists_congr fun _ => and_congr_right fun _ => ?_
+  exact forall_congr' fun d => forall_congr' fun _ => by cases d <;> simp
 
 /-- One registration admits at most one result. Rejection after spending
 cannot be followed by a successful issue. -/
 public theorem Accepted.unique {history : List Decision} {a b : Option Window}
     (left : Accepted history a) (right : Accepted history b) : a = b :=
-  Option.some.inj (left.first.symm.trans right.first)
+  Decision.spend.inj (Option.some.inj ((accepted_iff.mp left).symm.trans (accepted_iff.mp right)))
 
 variable {history : List Decision} {w : Window} {lease : Nat} {l : Limits}
 
@@ -463,11 +458,13 @@ variable {log : List (Decision × Option (Target Pin))} {i : Nat}
 /-- Erasing the launcher and handle preserves the original spend decision. -/
 public theorem Spent.accepted (spent : Spent log i target attempt) :
     Accepted (log.map Prod.fst) attempt := by
-  obtain ⟨lt, atSpend⟩ := List.getElem?_eq_some_iff.mp spent.1
-  refine ⟨(log.take i).map Prod.fst, (log.drop (i + 1)).map Prod.fst, ?_, fun d mem => ?_⟩
-  · have split := List.take_append_drop i log; rw [List.drop_eq_getElem_cons lt, atSpend] at split; exact (congrArg (List.map Prod.fst) split).symm.trans (by simp)
-  · obtain ⟨j, lt, eq⟩ := List.mem_iff_getElem.mp mem; have key := List.getElem?_eq_some_iff.mpr ⟨lt, eq⟩; have prior : j < i := by simp at lt; omega
-    rw [List.getElem?_map, List.getElem?_take, ite_eq_left prior] at key; exact Option.some.inj (key.symm.trans (spent.2 _ prior))
+  rw [accepted_iff, List.find?_eq_some_iff_getElem, and_iff_right rfl]
+  have found := List.getElem?_eq_some_iff.mp (show (log.map Prod.fst)[i]? = some (.spend attempt) by
+    rw [List.getElem?_map, spent.1]; rfl)
+  refine ⟨i, found.1, found.2, fun j earlier => ?_⟩
+  have prior := spent.2 j earlier
+  rw [← List.getElem?_map, List.getElem?_eq_getElem (earlier.trans found.1)] at prior
+  rw [Option.some.inj prior]; rfl
 
 /-- Replacement adds decisions to the history without rewriting earlier
 positions. -/
@@ -641,91 +638,3 @@ public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budg
   grind
 
 end Hydra.Scheduler.HeldLoad
-
-namespace Hydra.Usage.Pause
-
-open Hydra.Agent.Control (DispatchHandle)
-open Hydra.Agent.Recovery (ExecutionIdentity)
-open Hydra.Protocol.WorkerControl.Managed (Quiescence State session)
-open Hydra.WorkerRecovery (Inventory)
-open Hydra.WP (World)
-
-/-- Tie realization telemetry registration and cgroup epoch pinning to an
-unjoined admission lookup on the protected execution boundary, preserve a
-unique spent marker per serialized watchdog registration history, and bound
-suspension so that after the runtime deadline plus physical lag elapse the
-bound occurrence is either absent from `actual.live` or eligible (not paused)
-with its hold intact and no second start issued. All conjuncts share the exact
-same execution identity (`wtarget.binding.occurrence = target.identity`) and
-invocation (`wtarget.invocation = pin.invocation`). -/
-public theorem cpu_arbitration_refinement
-    {boundary : Hydra.Agent.ExecutionBoundary.Boundary}
-    {binding : Hydra.Agent.Control.DispatchHandle}
-    {worker workKey : String}
-    {target : Hydra.Agent.RealizationTelemetry.Target}
-    {s0 t0 : World}
-    (opened : Hydra.Agent.RealizationTelemetry.Target.openAdmitted boundary binding worker workKey s0 =
-      .ok target t0)
-    {pin : Hydra.Agent.RealizationTelemetry.Pin}
-    {ctl root : System.FilePath} {limit : Nat} {wait : IO Unit}
-    {recording : PhaseRecording.Recording} {s1 t1 : World}
-    (collected : pin.collect ctl root target limit wait s1 = .ok (some recording) t1)
-    {Pin : Type} {log : List (Watchdog.Decision × Option (Watchdog.Target Pin))}
-    {i j : Nat} {wtarget other : Watchdog.Target Pin}
-    {w : Watchdog.Window} {later : Option Watchdog.Window}
-    (sameOccurrence : wtarget.binding.occurrence = target.identity)
-    (sameInvocation : wtarget.invocation = pin.invocation)
-    (spent : Watchdog.Spent log i wtarget (some w))
-    (next : Watchdog.Spent log j other later)
-    (more : List (Watchdog.Decision × Option (Watchdog.Target Pin)))
-    {steps : Nat → Option (Watchdog.Restore Pin)} {ready : Nat}
-    {l : Watchdog.Limits} {lease : Nat}
-    {required : Set ExecutionIdentity}
-    {closed : Quiescence DispatchHandle ExecutionIdentity → Prop}
-    {after : State DispatchHandle ExecutionIdentity} {labels} {now lag : Nat}
-    (progress : Watchdog.Progress wtarget.pin steps ready l)
-    (fresh : w.opened ≤ w.checked ∧ w.checked < w.opened + lease)
-    (issue : w.checked ≤ w.poll ∧ w.poll ≤ w.checked + l.issue)
-    (wake : w.poll ≤ ready ∧ ready ≤ w.poll + (w.stop lease - w.poll))
-    (trace : (session wtarget.binding required closed).MTr .initial labels after)
-    (actual : Inventory ExecutionIdentity)
-    (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
-    (coverage : actual.outstanding ⊆ required)
-    (requests : Nat → Pin → Set Nat) (paused : Nat → Set ExecutionIdentity)
-    (response : Responsive (Watchdog.outstanding (log ++ more) requests)
-      {t | wtarget.binding.occurrence ∈ paused t} lag)
-    (provider : ∀ k t r, Watchdog.Due wtarget.pin steps ready k t → steps k = some r →
-      r.pin = wtarget.pin →
-      (r.reply = .cleared → requests i wtarget.pin ⊆ Set.Iio r.finished) ∧
-      (r.reply = .gone → r.finished ≤ now → wtarget.binding.occurrence ∉ actual.live))
-    (past : w.opened + lease + l.issue + l.wake + l.attempt +
-      l.failures * (l.retry + l.attempt) + lag ≤ now) :
-    (boundary.observesUnjoinedAdmission binding s0 = .ok true t0 ∧
-      wtarget.binding.occurrence = boundary.identity binding ∧
-      target.identity = wtarget.binding.occurrence ∧
-      target.unit = Hydra.Agent.NixExecutionBoundary.buildUnitName wtarget.binding.occurrence ∧
-      target.attempt = s!"{binding.key.request}/{binding.key.generation}" ∧
-      target.worker = worker ∧ target.workKey = workKey) ∧
-    (pin.complete target limit recording ∧
-      ∃ attached a b c,
-        SystemdTelemetry.attachPinned ctl root target.unit wtarget.invocation (some pin.stat) s1 =
-          .ok (some attached) a ∧
-        attached.unit = target.unit ∧ attached.invocation = wtarget.invocation ∧
-        attached.epoch.isSome ∧ attached.scope = pin.scope ∧
-        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit wtarget.invocation a =
-          .ok (some pin.launchUsec) b ∧
-        PhaseRecording.collectFrom (Hydra.Agent.RealizationTelemetry.sourceFor target attached)
-          .launch pin.launchUsec limit wait b = .ok (some recording) c ∧
-        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit wtarget.invocation c =
-          .ok (some pin.launchUsec) t1) ∧
-    (i = j ∧ wtarget = other ∧ some w = later) ∧
-    (wtarget.binding.occurrence ∉ actual.live ∨
-      wtarget.binding.occurrence ∈ actual.live ∧
-      wtarget.binding.occurrence ∉ paused now ∧
-      after.retained.phase.holds ∧ .start .started ∉ labels) := by
-  have ⟨obs, idEq, unitEq, attEq, wrkEq, keyEq⟩ := Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened
-  refine ⟨⟨obs, sameOccurrence.trans idEq, sameOccurrence.symm, sameOccurrence ▸ unitEq, attEq, wrkEq, keyEq⟩,
-    by simpa only [sameInvocation] using Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected,
-    spent.unique next, spent.resume more progress fresh issue wake trace actual coherent coverage requests paused response provider past⟩
-
-end Hydra.Usage.Pause

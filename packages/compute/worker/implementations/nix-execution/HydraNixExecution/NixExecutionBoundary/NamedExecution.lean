@@ -31,7 +31,7 @@ public def scope (id : Recovery.ExecutionIdentity) (stage : String) : Publicatio
 same command before it returns. The subsequent joint capture verifies NAR
 bytes and metadata. The deployment supplies continuity across those calls. -/
 private def build (target : Local) (owner : Subject) (id : Recovery.ExecutionIdentity)
-    (work : Work) : IO String := do
+    (work : Work) (order : Decidable (Evaluator.Outputs.ordered work.names)) : IO String := do
   let config := target.config
   let first :: _ := work.names | throw (IO.userError "empty joint demand")
   let request ← IO.ofExcept (Evaluator.DerivationEvidence.request "/nix/store" work.job first)
@@ -48,7 +48,7 @@ private def build (target : Local) (owner : Subject) (id : Recovery.ExecutionIde
     OutputRoot.check config.directory id name path target.client
     return path
   let capture ← PublicationEvidence.capturePaths config.nix target.client (scope id "joined") paths.toArray
-  let some selected := PublicationRefinement.select work.request chain capture
+  let some selected := PublicationRefinement.select (work.request order) chain capture
     | throw (IO.userError "incomplete joint NAR capture")
   let terminal : Terminal := ⟨owner, doc.json, command.report, rows work selected.result⟩
   unless terminal.roots = capture.roots do throw (IO.userError "changed joint root ordering")
@@ -97,7 +97,7 @@ public def openSession (target : Local) (ledger : Ledger)
       unless claim.identity = expected ∧ expected = dir.identity h ∧ claim.quiescence = none do
         throw (IO.userError "wrong or retired managed occurrence")
       let some result ← dir.runRetaining h (do
-        let value ← build target ⟨h, origin, dir.name⟩ expected work
+        let value ← build target ⟨h, origin, dir.name⟩ expected work.toWork (.isTrue work.ordered)
         return (value, some value)) | throw (IO.userError "joint launch already reserved or retired")
       return result }
   let worker ← openManagedWorker ledger launches adapter

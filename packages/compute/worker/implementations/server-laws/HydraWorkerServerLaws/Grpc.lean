@@ -27,8 +27,7 @@ open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WP Std.WP
 open Hydra.Agent.Control (DispatchHandle)
 local notation "Evidence" => Hydra.Agent.Control.Evidence
 
-local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
-  (Evidenced.Decision ByteArray)
+local notation "Native" => NixWorker (Evidenced.Decision ByteArray)
 
 variable {worker : Native} {handle : DispatchHandle} {echo : Evidence}
     {nix : System.FilePath} {s t : World}
@@ -99,39 +98,49 @@ private theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
   · exact ⟨_, ‹_›⟩
   · rfl
 
-private theorem capture_in_pair {bundle : Store.Realization.Bundle}
-    {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
-    (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
-    ∃ captured,
-      NativeResult.captureWithClosureIn mode nix handle echo bundle s =
-        .ok (some (receipt, captured)) t := by
-  apply Triple.of_ok checked; unfold NativeResult.captureIn; vcgen; all_goals simp_all
+variable {mode : NativeResult.DescriptorMode} {publish : Option (PublicationGate mode)}
+  {decision : Evidenced.Decision ByteArray} {result : Authorized.ResolveResult}
 
-/-- A successful capture checks the bundle's sole output against the
-echo and binds the receipt to that address. Physical store coherence
-and availability are separate obligations. -/
-private theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : NativeResult.DescriptorMode}
-    {receipt : NativeResult.Receipt handle mode}
-    (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
-    NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
-  let ⟨_, hcap⟩ := capture_in_pair checked
-  let h := capture_with_closure_in hcap; ⟨h.1, h.2.1⟩
+/-- The same capture supplied the receipt and (when configured) the closure
+passed to the gate. Neither an upload alone nor a local error suffices. -/
+public theorem classified {reply : Except IO.Error Store.Realization.Bundle}
+    (ok : classify mode nix publish handle echo reply s = .ok (some decision) t) :
+    ∃ bundle receipt captured u, reply = .ok bundle ∧
+      NativeResult.captureWithClosureIn mode nix handle echo bundle s = .ok (some (receipt, captured)) u ∧
+      (match publish with
+        | none => u = t
+        | some gate => gate handle bundle receipt captured u = .ok () t) ∧
+      decision = .succeeded receipt.encode ∧ NativeResult.evidenceOf bundle = some echo ∧
+      receipt.result.evidence = echo ∧
+      receipt.closureSha256 = Store.PublicationEvidence.closureSha256 captured.table := by
+  apply Triple.of_ok ok; unfold classify; vcgen
+  all_goals try contradiction
+  all_goals
+    subst_vars; cases ‹some _ = some decision›
+    have cap := ‹NativeResult.captureWithClosureIn _ _ _ _ _ _ = .ok _ _›
+    obtain ⟨named, echoed, _, digest⟩ := capture_with_closure_in cap
+    refine ⟨_, _, _, _, rfl, cap, ?_, rfl, named, echoed, digest⟩
+    first | assumption | (split <;> first | rfl | solve_by_elim)
 
 /-- The precise observation, capture and guarded proposal in the fresh
 branch. The observed success may itself be recovered by the worker.
-Keep the public capture operation for each mode visible to callers
-without unfolding the implementation of either operation. -/
+Without a gate use the public capture for each mode. With a gate
+retain the exact closure and both boundaries of the publication call. -/
 @[expose] public def Fresh (worker : Native) (nix : System.FilePath) (handle : DispatchHandle)
     (echo : Evidence) {mode : NativeResult.DescriptorMode} (receipt : NativeResult.Receipt handle mode)
     (result : Authorized.ResolveResult)
-    (s t : World) : Prop :=
+    (s t : World) (publish : Option (PublicationGate mode) := none) : Prop :=
   ∃ phase bundle u v,
     worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
     (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
     NativeResult.evidenceOf bundle = some echo ∧
-    (show IO (Option (NativeResult.Receipt handle mode)) from match mode with
-      | .exact => NativeResult.capture nix handle echo bundle
-      | .named => NativeResult.captureIn .named nix handle echo bundle) u = .ok (some receipt) v ∧
+    (match publish with
+      | none => (show IO (Option (NativeResult.Receipt handle mode)) from match mode with
+        | .exact => NativeResult.capture nix handle echo bundle
+        | .named => NativeResult.captureIn .named nix handle echo bundle) u = .ok (some receipt) v
+      | some gate => ∃ captured w,
+        NativeResult.captureWithClosureIn mode nix handle echo bundle u = .ok (some (receipt, captured)) w ∧
+        gate handle bundle receipt captured w = .ok () v) ∧
     worker.Guard handle (.succeeded receipt.encode) result v t
 
 /-- The initial read either supplied the whole checked receipt on replay,
@@ -139,74 +148,50 @@ or control reached the fresh branch. Even this latter branch can replay
 a concurrent decision. -/
 @[expose] public def Source (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+    (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact)
+    (publish : Option (Completion.PublicationGate mode) := none) : Prop :=
   ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
     ((result = .alreadyCommitted ∧
       read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
       NativeResult.read handle receipt.encode mode = some receipt) ∨
     ∃ history u, read handle.key s = .ok history u ∧
       (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) ∧
-      Fresh worker nix handle echo receipt result u t)
+      Fresh worker nix handle echo receipt result u t publish)
 
-private theorem proposed_bundle
-    {cls : Except IO.Error Store.Realization.Bundle → IO (Option (Evidenced.Decision ByteArray))}
-    {decision : Evidenced.Decision ByteArray} {result : Authorized.ResolveResult}
-    (returned : worker.complete handle cls s = .ok (.proposed decision (.ok result)) t)
-    (herr : ∀ err u v d, cls (.error err) u = .ok (some d) v → False) :
-    ∃ phase bundle u v,
-      worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
-      (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
-      cls (.ok bundle) u = .ok (some decision) v ∧
-      worker.Guard handle decision result v t := by
-  obtain ⟨⟨phase, _⟩, err | bundle, u, v, obs, cached, rfl, classifier, guard⟩ :=
-    Worker.complete_proposed returned
-  · exact (herr err u v decision classifier).elim
-  · exact ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩
-
-/-- A proposal from the adapter's specific classifier has a successful
-capture for the submitted evidence. An arbitrary policy need not check it. -/
-private theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
-    {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
-    (returned : worker.complete handle (fun reply => do
-      let .ok bundle := reply | return none
-      let receipt ← NativeResult.captureIn mode nix handle echo bundle
-      return receipt.map fun attested => .succeeded attested.encode) s =
-        .ok (.proposed decision (.ok result)) t) :
+private theorem fresh_proposal
+    (returned : worker.complete handle (classify mode nix publish handle echo) s =
+      .ok (.proposed decision (.ok result)) t) :
     ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
-      decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t := by
-  obtain ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩ :=
-    proposed_bundle returned (fun _ _ _ _ h => by cases (EIO.pure_ok h).1)
-  obtain ⟨receipt, hcap, rfl⟩ : ∃ receipt : NativeResult.Receipt handle mode,
-      NativeResult.captureIn mode nix handle echo bundle u = .ok (some receipt) v ∧
-      decision = .succeeded receipt.encode := by
-    apply Triple.of_ok classifier; vcgen; simp_all
-    obtain ⟨a, rfl, rfl⟩ := ‹∃ a, _›; exact ⟨a, rfl, rfl⟩
-  obtain ⟨named, same⟩ := capture_in_echo hcap
+      decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t publish := by
+  obtain ⟨⟨phase, _⟩, reply, u, v, obs, cached, rfl, policy, guard⟩ := Worker.complete_proposed returned
+  obtain ⟨bundle, receipt, captured, w, rfl, cap, passed, rfl, named, same, _⟩ := classified policy
   refine ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, ?_, guard⟩
-  cases mode <;> exact hcap
-
-open CompletionHistory
+  cases publish with
+  | some => exact ⟨captured, w, cap, passed⟩
+  | none =>
+    have h : NativeResult.captureIn mode nix handle echo bundle u = .ok (some receipt) v := by
+      unfold NativeResult.captureIn
+      rw [EIO.bind_of_ok _ cap, show w = v from passed]; exact EIO.pure_eq _ _
+    cases mode <;> exact h
 
 end Hydra.Agent.Grpc.Completion
 
 namespace Hydra.Agent.Grpc
 open Hydra.Agent.Control (DispatchHandle)
-
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution Hydra.WP Std.WP
 
-local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
-  (Evidenced.Decision ByteArray)
+local notation "Native" => NixWorker (Evidenced.Decision ByteArray)
 
 /-- The native interpreter returned a snapshot for this handle.
 Delivery of the reply to any particular caller is a separate premise. -/
-public def Interpreted (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
+public def Interpreted (worker : NixWorker Decision)
     (handle : DispatchHandle) (snap : Snapshot) (s t : World) : Prop :=
   ∃ complete, interpret worker complete ⟨handle, .observe⟩ s =
     .ok (.observation (some snap)) t
 
 /-- The interpreter preserves the exact worker phase and IO boundaries.
 Only a bundle with selected evidence becomes a positive local reply. -/
-public theorem interpreted_observation {worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+public theorem interpreted_observation {worker : NixWorker Decision}
     {handle : DispatchHandle} {snap : Snapshot} {s t : World}
     (h : Interpreted worker handle snap s t) :
     ∃ observed, worker.observe handle s = .ok (some observed) t ∧ observed.phase = snap.phase ∧
@@ -248,79 +233,81 @@ section Completion
 `registerEvidenced`. Route checks and delivery happen outside this call. -/
 public def InterpretedCommand (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (command : Command) (reply : Reply)
-    (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
-  interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, command⟩ s = .ok reply t
+    (s t : World) (mode : NativeResult.DescriptorMode := .exact)
+    (publish : Option (Completion.PublicationGate mode) := none) : Prop :=
+  interpret worker (fun h e => completeEvidenced worker read nix h e mode publish) ⟨handle, command⟩ s = .ok reply t
 
 /-- The interpreter returned a guard status for this exact request through
 the evidenced callback installed by `registerEvidenced`. The supplied read
 must observe the same history as the worker for a ledger interpretation. -/
 public def InterpretedCompletion (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
-  interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, .complete echo⟩ s =
-    .ok (.completion (.decided result)) t
+    (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact)
+    (publish : Option (Completion.PublicationGate mode) := none) : Prop :=
+  InterpretedCommand worker read nix handle (.complete echo) (.completion (.decided result)) s t mode publish
 
 variable {worker : Native} {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
     {nix : System.FilePath} {handle : DispatchHandle} {s t : World}
+    {mode : NativeResult.DescriptorMode} {publish : Option (Completion.PublicationGate mode)}
+    {echo : Evidence} {result : Authorized.ResolveResult} {bytes : ByteArray}
 
 /-- The binding result comes from this worker at precisely these boundaries. -/
 public theorem InterpretedCommand.bind {result}
-    (call : InterpretedCommand worker read nix handle .bind (.binding result) s t) :
+    (call : InterpretedCommand worker read nix handle .bind (.binding result) s t mode publish) :
     worker.bind handle s = .ok result t := by
-  apply Triple.of_ok call; simp only [interpret]; vcgen; grind
+  obtain ⟨_, run, eq⟩ := EIO.map_ok_iff.mp call; cases eq; exact run
 
 /-- The launch result comes from this worker at precisely these boundaries. -/
 public theorem InterpretedCommand.start {result}
-    (call : InterpretedCommand worker read nix handle .start (.start result) s t) :
+    (call : InterpretedCommand worker read nix handle .start (.start result) s t mode publish) :
     worker.start handle s = .ok result t := by
-  apply Triple.of_ok call; simp only [interpret]; vcgen; grind
+  obtain ⟨_, run, eq⟩ := EIO.map_ok_iff.mp call; cases eq; exact run
 
 /-- A snapshot reply gives the original interpreter observation. -/
 public theorem InterpretedCommand.observation {snap}
-    (call : InterpretedCommand worker read nix handle .observe (.observation (some snap)) s t) :
+    (call : InterpretedCommand worker read nix handle .observe (.observation (some snap)) s t mode publish) :
     Interpreted worker handle snap s t :=
-  ⟨completeEvidenced worker read nix, call⟩
+  ⟨_, call⟩
 
-private theorem obs_branch {o : Completion.Observation (Evidenced.Decision ByteArray)}
-    (h1 : ∀ b, o = .terminal (.succeeded b) → False) (h2 : o = .terminal .failed → False) :
-    o = .unknown ∨ o = .pending ∨ o = .terminal .cancelled := by
-  cases o with
-  | unknown => exact .inl rfl
-  | pending => exact .inr (.inl rfl)
-  | terminal d => cases d <;> first | exact .inr (.inr rfl) | exact (h2 rfl).elim | exact (h1 _ rfl).elim
+/-- After a terminal success read the whole reply is pure. This holds for
+both gate policies, including corrupt bytes and conflicting echoes. -/
+public theorem InterpretedCommand.terminal {u : World} {reply : Reply}
+    (seen : read handle.key s = .ok (.terminal (.succeeded bytes)) u) :
+    InterpretedCommand worker read nix handle (.complete echo) reply s t mode publish ↔
+      reply = .completion (terminalReply handle echo bytes mode) ∧ t = u := by
+  simp only [InterpretedCommand, interpret, completeEvidenced]
+  rw [EIO.map_eq, EIO.bind_of_ok _ seen]
+  simp only [EIO.pure_eq, EST.Out.ok.injEq, eq_comm]
 
-private theorem replay_branch {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
-    {handle : DispatchHandle} {echo : Evidence} {mode : NativeResult.DescriptorMode}
-    {bytes : ByteArray} {receipt : NativeResult.Receipt handle mode}
-    {res : Authorized.ResolveResult} {s t : World} {Branch : NativeResult.Receipt handle mode → Prop}
-    (hread : read handle.key s = .ok (.terminal (.succeeded bytes)) t)
-    (heq : NativeResult.read handle bytes mode = some receipt)
-    (hres : res = if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
-    (pos : res = .committed ∨ res = .alreadyCommitted) :
-    ∃ r : NativeResult.Receipt handle mode, r.result.evidence = echo ∧
-      ((res = .alreadyCommitted ∧ read handle.key s = .ok (.terminal (.succeeded r.encode)) t ∧
-        NativeResult.read handle r.encode mode = some r) ∨ Branch r) := by
-  subst hres; by_cases h : receipt.result.evidence = echo <;> simp_all
-  have henc := Completion.read_encode heq
-  exact ⟨receipt, h, .inl ⟨henc.symm, by rwa [henc]⟩⟩
+/-- A positive historical reply is necessarily a replay of these exact
+bytes, never evidence of a fresh guard call. -/
+public theorem terminal_positive_iff (positive : result = .committed ∨ result = .alreadyCommitted) :
+    terminalReply handle echo bytes mode = .decided result ↔
+      result = .alreadyCommitted ∧ ∃ receipt, NativeResult.read handle bytes mode = some receipt ∧
+        receipt.result.evidence = echo ∧ receipt.encode = bytes := by
+  constructor
+  · intro terminal; unfold terminalReply at terminal; split at terminal <;> try contradiction
+    rename_i receipt decoded
+    split at terminal <;> cases terminal
+    · exact ⟨rfl, receipt, decoded, ‹_›, Completion.read_encode decoded⟩
+    · rcases positive with h | h <;> cases h
+  · rintro ⟨rfl, _, read, same, _⟩; simp only [terminalReply, read, same, ↓reduceIte]
 
 /-- Historical success requires the exact canonical receipt and echoed
 evidence. A fresh proposal instead comes from this worker's observation,
 successful capture and guarded call. Either branch can report replay. -/
-public theorem interpreted_completion {worker : Native}
-    {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
-    {nix : System.FilePath} {handle : DispatchHandle} {echo : Evidence}
-    {result : Authorized.ResolveResult} {s t : World} {mode : NativeResult.DescriptorMode}
-    (called : InterpretedCompletion worker read nix handle echo result s t mode)
+public theorem interpreted_completion
+    (called : InterpretedCompletion worker read nix handle echo result s t mode publish)
     (positive : result = .committed ∨ result = .alreadyCommitted) :
-    Completion.Source worker read nix handle echo result s t mode := by
+    Completion.Source worker read nix handle echo result s t mode publish := by
   apply Triple.of_ok called; unfold interpret completeEvidenced completionReply; vcgen
   all_goals simp only [Control.Reply.completion.injEq, Control.CompletionReply.decided.injEq] at *
   all_goals try contradiction
   all_goals subst_vars
-  · exact replay_branch ‹_› ‹_› rfl positive
-  · obtain ⟨_, same, _, fresh⟩ := Completion.fresh_proposal_in ‹_›
-    exact ⟨_, same, .inr ⟨_, _, ‹_›, obs_branch ‹_› ‹_›, fresh⟩⟩
+  · obtain ⟨rfl, receipt, decoded, same, rfl⟩ := (terminal_positive_iff positive).mp ‹_›
+    exact ⟨receipt, same, .inl ⟨rfl, ‹_›, decoded⟩⟩
+  · obtain ⟨receipt, same, _, fresh⟩ := Completion.fresh_proposal ‹_›
+    exact ⟨receipt, same, .inr ⟨_, _, ‹_›, by grind [Hydra.Completion.Observation, Evidenced.Decision], fresh⟩⟩
 
 end Hydra.Agent.Grpc.Completion
 

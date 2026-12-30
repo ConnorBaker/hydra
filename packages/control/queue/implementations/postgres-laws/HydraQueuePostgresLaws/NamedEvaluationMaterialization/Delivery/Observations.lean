@@ -61,7 +61,7 @@ public theorem classified {l : Transfer grouped} {render g} {page : Page} {item}
       row.report.1.result = .ok job ∧ (l.rule.output, path) ∈ job.outputs ∧
       item.origin = ⟨page.attempt, l.rule.name, l.rule.output⟩ ∧ item.ordinal = row.ordinal := by
   rcases page with ⟨attempt, source, start, ⟨rows⟩, marker⟩
-  simp only [classify, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
+  simp only [classify, classifyWithPolicy, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
   obtain ⟨_, h, _, _, _, _, rfl⟩ := ok
   unfold Early.classifyAt at h
   dsimp only [Bind.bind, Except.bind] at h
@@ -232,10 +232,10 @@ open NamedRealizationConsumer.Postgres
 public def AssociatedGroup (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) (g : Grant)
     (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
-    ∃ link : GroupLink, ∃ tx work a rows b snapshot c page o,
-      groupGrantContext l scope token placement id s = .ok (some (link, tx, g, work)) a ∧
+    ∃ link : GroupLink, ∃ work a rows b snapshot c page o,
+      groupGrantContext l scope token placement id s = .ok (some (link, g, work)) a ∧
       ManagedWarm.inventory link work.attempt a = .ok rows b ∧ rows.toList = [(item, key)] ∧
-      selectionStatus tx link.policy g b = .ok (false, snapshot) c ∧
+      selectionStatus link.evaluator.readTx link.policy g b = .ok (false, snapshot) c ∧
       ManagedWarm.lastPage work snapshot = .ok page ∧ ManagedWarm.classify link render g page = .ok item ∧
       ManagedObservation.Observed (link.destination.writer · true) link.destination.config
         link.route.history link.route.scope link.rule item key o c t
@@ -250,7 +250,7 @@ public theorem groupAssociation {l : GroupLink} {render scope token placement id
   all_goals try (exfalso; grind)
   simp only [Option.some.injEq, Prod.mk.injEq, decide_eq_true_eq, Bool.not_eq_true'] at *
   obtain ⟨rfl, rfl, rfl⟩ := ‹_ = g ∧ _ = item ∧ _ = key›
-  subst_vars; exact ⟨_, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ManagedObservation.observedGroup ‹_›⟩
+  subst_vars; exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ManagedObservation.observedGroup ‹_›⟩
 
 end ScheduledObservation
 
@@ -417,8 +417,8 @@ public theorem authenticated {l render scope placement item key mk s t}
       JournalAuthority.parse l.rule.authority = .ok id ∧
       Successor.Observation.inspectAnyGroup l render scope token placement id mk u =
         .ok (some (producer, some (item, key))) t := by
-  apply Triple.of_ok ok; unfold PostgresAdmission.ManagedWarm.Group.authenticateTransfer; vcgen
-  obtain ⟨rfl, rfl⟩ := ‹_ = item ∧ _ = key›
-  subst_vars; exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
+  obtain ⟨token, run, u, id, producer, read, exactAttempt, parsed, inspected⟩ :=
+    PostgresAdmission.ManagedWarm.Group.transfer ok
+  exact ⟨token, id, producer, u, _, run, read, rfl, exactAttempt, parsed, inspected⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

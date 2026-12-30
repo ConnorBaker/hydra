@@ -209,7 +209,7 @@ private theorem received {page : Journal.Page ByteArray ByteArray ByteArray}
       IO (JournalAuthority.Receipt id BytesResult)) :
       (JournalAuthority.Wire.ofChecked id op).reader =
         ⟨fun attempt start limit => do return (← op attempt start limit).value⟩ :=
-    JournalAuthority.Box.get_wrap (JournalAuthority.readerBox id) _
+    Hydra.Opaque.Representation.unwrap_wrap (JournalAuthority.readerBox id) _
   unfold readerAtAuthority at got; rw [unwrap] at got
   apply Triple.of_ok got; unfold readOrThrow; vcgen; simp_all
 

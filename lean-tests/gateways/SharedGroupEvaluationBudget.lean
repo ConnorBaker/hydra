@@ -352,13 +352,46 @@ private def writerCuts (managed : Sql.Session) (readManaged a b : Transaction) (
   discard <| sync
   charged "post-upgrade clean" 0 0
 
-private def legacyLane (managedSess : Sql.Session) (ledgerC : Transaction) (policy : Policy)
+-- A replay of setup must not take a grants-table lock ahead of a pool
+-- owner. Pause the real owner after its scalar row read, run real provisioning
+-- until blocked on it, then resume the owner (including the eventual INSERT).
+private def overlap (s : Sql.Session) (replay : IO Unit) (run : Sql.Session → IO Unit) : IO Unit := do
+  let job ← IO.mkRef (none : Option (Task (Except IO.Error Unit)))
+  let owner : Sql.Session := ⟨fun ro rr act => s.withTx ro rr fun tx => do
+    tx.execSql "SET LOCAL statement_timeout = '15s'"
+    let query sql ps := do
+      let cells ← tx.queryCells sql ps
+      if sql.contains "group_evaluation_pool WHERE singleton FOR UPDATE" && (← job.get).isNone then
+        let task ← IO.asTask (prio := .dedicated) replay
+        job.set (some task)
+        tx.execSql "DO $$ BEGIN LOOP
+          EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid'
+            AND pg_backend_pid()=ANY(pg_blocking_pids(pid)));
+          PERFORM pg_sleep(0.01); END LOOP; END $$;"
+        check ((← tx.queryScalar "SELECT NOT EXISTS (SELECT FROM pg_locks WHERE granted AND
+          relation='hydra_resource_reserved.group_evaluation_grants'::regclass AND
+          mode IN ('ShareLock','AccessExclusiveLock') AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))") == "t")
+          "setup replay took grants DDL lock before the budget row"
+      return cells
+    act {tx with queryCells := query}⟩
+  let before ← (run owner).toBaseIO
+  let some task ← job.get | throw (IO.userError "missing budget pool lock")
+  let after ← IO.wait task
+  IO.ofExcept before
+  IO.ofExcept after
+
+private def legacyLane (managedSess : Sql.Session) (replay : IO Unit) (ledgerC : Transaction) (policy : Policy)
     (histC : String) (limits : Array ResourceReservation.Limit) : IO Unit := do
   -- Neither a veto table nor the managed token column existed on this schema.
   managedSess.withWrite fun tx => tx.execSql s!"ALTER TABLE {ResourceReservedPostgres.table}.group_evaluation_grants DROP COLUMN stage_tokens"
   check ((← ledgerC s!"SELECT to_regclass('{ResourceReservedPostgres.table}.takeover_vetoes') IS NULL" true) == "t")
     "legacy lane already provisioned"
+  -- The standalone upgrade must restore the column without help from setup.
   check ((← upgradeDrained managedSess ledgerC policy histC) == 0) "upgrade changed a held primary"
+  -- Separately force replay to meet the old-schema upgrade at the lock cut.
+  managedSess.withWrite fun tx => tx.execSql s!"ALTER TABLE {ResourceReservedPostgres.table}.group_evaluation_grants DROP COLUMN stage_tokens"
+  overlap managedSess replay fun upgrading => do
+    check ((← upgradeDrained upgrading ledgerC policy histC) == 0) "upgrade changed a held primary"
   let oldPrimary : GrantId := ⟨histC, 2001, 0, 0⟩
   cancelTakeoverSwap managedSess (Sql.Transaction.toWrite ledgerC) oldPrimary {oldPrimary with operation := 2} "old"
   Hydra.TestSupport.rejectWith (atomicLocalSwap ledgerC limits 2001 0 0 2 3 1 (some "old"))
@@ -486,10 +519,18 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
     (specC, roLedgerC, some roSourceC)
   ]
 
+  -- Even a replay meeting enrollment on a schema without stage tokens must
+  -- not hold grants DDL locks while waiting for the row.
+  managedSess.withWrite fun tx => tx.execSql s!"ALTER TABLE {ResourceReservedPostgres.table}.group_evaluation_grants DROP COLUMN stage_tokens"
+  overlap managedSess (provisionPool managedSess wireHistory fleetScope policy) fun held =>
+    enrollLane held wireHistory fleetScope policy specA
   -- Admit 4 demo/a producers with b/c idle.
+  let replay := provisionPool managedSess wireHistory fleetScope policy
   for inv in [1, 2, 3, 4] do
     let gid : GrantId := ⟨histA, inv.toUInt64, 0, 0⟩
-    check (← acquireHold managedSess policy gid 0 3 (cpu 1)) s!"failed to acquire a/{inv}"
+    let first (s : Sql.Session) := do
+      check (← acquireHold s policy gid 0 3 (cpu 1)) s!"failed to acquire a/{inv}"
+    if inv == 1 then overlap managedSess replay first else first managedSess
     grantLocal ledgerA limits inv.toUInt64 0 0 3 1
 
   -- Race 2 concurrent reconcilers attempting 5th a AND b/1001 -> BOTH must wait!
@@ -602,7 +643,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check ((← readUsedCpu snapReopen) == 4 && (← readAvailableCpu snapReopen) == 0)
     "expected 4/4 after reopening handles"
 
-  legacyLane managedSess ledgerC policy histC limits
+  legacyLane managedSess replay ledgerC policy histC limits
 
   -- Atomic takeover swap at 4/4 saturation: b/1002 op 0 -> op 1 (cpu:1 -> max(1,1) = 1).
   let predId : GrantId := ⟨histB, 1002, 0, 0⟩

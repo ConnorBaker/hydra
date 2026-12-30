@@ -167,13 +167,9 @@ private def appendReportConn (tx : ConnTx) (attempt : Attempt)
 /-- Pure Lean `append_reports_batch` executed interactively inside `tx` under
 `SELECT ... FOR UPDATE` with binary `bytea` parameter binding. -/
 private def appendReportsBatchConn (tx : ConnTx) (attempt : Attempt)
-    (start : Nat) (reports : Array ByteArray) : IO AppendResult := do
+    (start : Nat) (reports : Array ByteArray)
+    (_nonempty : reports.isEmpty = false) : IO AppendResult := do
   let some (currentNext, currentOutcome) ← lockAttemptRow tx attempt | return .unknown
-  if reports.isEmpty then
-    if start < currentNext then return .replayed
-    if currentOutcome.isSome then return .closed
-    if start > currentNext then return .offsetAhead currentNext
-    return .appended
   let endOrd := start + reports.size
   if start < currentNext then
     let overlapEnd := min endOrd currentNext
@@ -292,8 +288,8 @@ public def openSession (session : Hydra.Sql.Session) : IO (Store ByteArray ByteA
   return {
     «begin» := fun attempt source => withGuardedWrite session (beginAttemptConn · attempt source)
     append := fun attempt ordinal report => withGuardedWrite session (appendReportConn · attempt ordinal report)
-    appendBatch? := some fun attempt start reports =>
-      withGuardedWrite session (appendReportsBatchConn · attempt start reports)
+    appendBatch? := some fun attempt start reports nonempty =>
+      withGuardedWrite session (appendReportsBatchConn · attempt start reports nonempty)
     «seal» := fun attempt terminal => withGuardedWrite session (sealAttemptConn · attempt terminal)
     reader := readerSession session
   }

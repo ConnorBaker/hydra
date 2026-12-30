@@ -39,9 +39,10 @@ public def ticket (l : ManagedWarm.Transfer grouped) (enabled : Bool) (r : Recei
 /-- Check a live discovery before asking for selection. The provider
 rechecks assignment one and the frozen prefix before accepting a row. -/
 public def selectGroup (l : ManagedWarm.GroupLink) (render : Render) {id : JournalAuthority.Id}
-    (route : Protected ε id) (d : Discovery) : IO Bool := do
+    (route : Protected ε id) (d : Discovery)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
   unless d.canSelect do throw (IO.userError "inactive grouped successor")
-  Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩
+  Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩ mkRender
 
 /-- Route one registered token using the authority and repair policy pinned
 in this roster. Never create an evaluator grant or accept a new selection.
@@ -178,10 +179,10 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
           if let .terminal 1 _ := view.entry then
             Reconcile.syncGroupBudget l groupBudget groupService
     let actions : Reconciliation.Ops IO Discovery c.autoSettle := {
-      discover := discoverWith l g.scope g.placement original target token mkRender
+      discover := discover l g.scope g.placement original target token mkRender
       selected := fun d => ticket l true d.receipt
       active := Discovery.canSelect
-      accept := selectGroup l render replacement
+      accept := fun d => selectGroup l render replacement d mkRender
       repair := fun d => discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
       afterDelivery := afterDelivery }
     let runReconcile := Reconciliation.poll actions <| Reconcile.visitOriginal l render g.scope token g.placement source
@@ -190,7 +191,7 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)
       unless unreachable do throw originalErr
-      match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token groupBudget groupService with
+      match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token groupBudget groupService mkRender with
       | .ineligible => throw originalErr
       | .existing _ | .reserved _ => runReconcile
 

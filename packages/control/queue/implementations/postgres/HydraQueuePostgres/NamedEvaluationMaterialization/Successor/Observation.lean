@@ -60,7 +60,7 @@ private def observeDelivered (tx : Sql.Postgres.Transaction) (live : ManagedWarm
   let some child ← Selection.deliveredUsingWith tx live.policy ticketLink d.intent d.receipt bytes none
     | return (producer, none)
   let item := d.selection.registered
-  let key ← Selection.deliveredChild (← Selection.inventory ticketLink d.selection) child
+  let key ← Selection.deliveredChild (← Selection.inventory live d.selection) child
   return (producer, some (item, ← finishChild item key))
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) : IO Result :=
@@ -119,41 +119,44 @@ public def inspectLive (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Producer × Option (SelectedIntent × Call))) :=
   inspectUsing r trigger true
 
-private def groupTicket (l : GroupLink) (trigger : Scheduled.Trigger)
-    (original target : JournalAuthority.Id) (g : Grant) (winner : GrantCall) : IO (Option ByteArray) :=
-  OptionT.run do
-    let whereKey := PostgresSql.parentKey g.call.key
-    let raw ← OptionT.lift <| l.evaluator.readTx s!"SELECT concat(c.frontier, ':', coalesce(
-        (SELECT encode(ticket,'hex') FROM {table}.successor_selection WHERE {whereKey}),
-        (SELECT 'orphan' FROM {table}.successor_delivery WHERE {whereKey}), 'pending'))
-      FROM {table}.report_successors s JOIN {table}.report_cursor c USING (request_id, generation)
-      WHERE {whereKey} AND s.predecessor = {g.call.operation} AND s.successor = {winner.operation}
-        AND c.operation = s.predecessor AND c.frontier BETWEEN 0 AND 256
-        AND c.total IS NULL AND c.outcome IS NULL AND c.pending IS NULL" true
-    let [size, ticket] := raw.splitOn ":" | OptionT.lift <| throw (IO.userError "missing grouped successor transfer")
-    let frontier ← OptionT.lift (Hydra.Sql.parseNatIO "invalid grouped successor frontier" size)
-    let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret winner.request.descriptor))
-    let (producer, next) ← OptionT.lift (IO.ofExcept
-      (candidate ⟨trigger, original, frontier, work.attempt.number, winner.operation, work.operation⟩ g target))
-    unless producer = work ∧ next = winner do OptionT.lift (throw (IO.userError "crossed grouped successor"))
-    guard (ticket != "pending")
-    OptionT.lift (Hydra.Sql.decodeBlobIO "invalid grouped successor ticket" ticket)
-
 private def inspectGroupFetched (link : GroupLink) (render : Render)
     (mkRender : Option (Array ResourceReservation.Limit → Render))
     (trigger : Scheduled.Trigger) (call : GrantCall) (expected : PostgresAdmission.Expected)
-    (view : ResourceReservedPostgres.Decision.View) (original target : JournalAuthority.Id) :
+    (view : ResourceReservedPostgres.Decision.View) (original : JournalAuthority.Id) (pinned : Option JournalAuthority.Id) :
     IO (Option (Producer × Option (SelectedIntent × Key))) :=
   OptionT.run do
     let e := link.evaluator
     let dest := link.destination
     let c := e.config
     let some winner := view.winner | OptionT.lift <| throw (IO.userError "missing grouped evaluator grant")
+    -- Unpinned reads must determine the authority before enrollment; a pinned
+    -- read checks the ticket frontier first. Decode this winner at most once.
+    let decoded := Thunk.mk fun _ => NamedCapacity.interpret winner.row.call.request.descriptor
+    let target ← match pinned with
+      | some id => pure id
+      | none => do
+        let work ← OptionT.lift (IO.ofExcept decoded.get)
+        OptionT.lift (IO.ofExcept (JournalAuthority.parse work.authority))
     let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
     unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some expected do
       OptionT.lift (throw (IO.userError "expected authorized grouped successor"))
     let g : Grant := ⟨call, 0, original.val⟩
-    let bytes ← OptionT.mk (groupTicket link trigger original target g winner.row.call)
+    let whereKey := PostgresSql.parentKey g.call.key
+    let raw ← OptionT.lift <| e.readTx s!"SELECT concat(c.frontier, ':', coalesce(
+        (SELECT encode(ticket,'hex') FROM {table}.successor_selection WHERE {whereKey}),
+        (SELECT 'orphan' FROM {table}.successor_delivery WHERE {whereKey}), 'pending'))
+      FROM {table}.report_successors s JOIN {table}.report_cursor c USING (request_id, generation)
+      WHERE {whereKey} AND s.predecessor = {g.call.operation} AND s.successor = {winner.row.call.operation}
+        AND c.operation = s.predecessor AND c.frontier BETWEEN 0 AND 256
+        AND c.total IS NULL AND c.outcome IS NULL AND c.pending IS NULL" true
+    let [size, ticket] := raw.splitOn ":" | OptionT.lift <| throw (IO.userError "missing grouped successor transfer")
+    let frontier ← OptionT.lift (Hydra.Sql.parseNatIO "invalid grouped successor frontier" size)
+    let work ← OptionT.lift (IO.ofExcept decoded.get)
+    let (producer, next) ← OptionT.lift (IO.ofExcept
+      (candidate ⟨trigger, original, frontier, work.attempt.number, winner.row.call.operation, work.operation⟩ g target))
+    unless producer = work ∧ next = winner.row.call do OptionT.lift (throw (IO.userError "crossed grouped successor"))
+    guard (ticket != "pending")
+    let bytes ← OptionT.lift (Hydra.Sql.decodeBlobIO "invalid grouped successor ticket" ticket)
     let prepared := Selection.prepare trigger g bytes
     let fleetClaimants := mkRender.map fun _ => link.rule.placements.map (·.claimant)
     let attempt (current : Bool) (l : GroupLink) (r : Render) :=
@@ -179,14 +182,8 @@ public def inspectGroup (l : GroupLink) (render : Render) (scope : String) (toke
     (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) :
     IO (Option (Producer × Option (SelectedIntent × Key))) :=
-  OptionT.run do
-    let link ← OptionT.lift (verifiedGroup l)
-    let e := link.evaluator
-    let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
-    let (call, expected) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
-    let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
-    OptionT.mk (inspectGroupFetched link render mkRender trigger call expected view original target)
+  withGroupDecision l scope token placement original fun link trigger call expected view =>
+    inspectGroupFetched link render mkRender trigger call expected view original (some target)
 
 /-- Read the grouped trigger's current assignment-zero or assignment-one
 producer and any delivered child without requiring the caller to pin
@@ -198,23 +195,16 @@ public def inspectAnyGroup (l : GroupLink) (render : Render) (scope : String) (t
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) :
     IO (Option (Producer × Option (SelectedIntent × Key))) :=
-  OptionT.run do
-    let link ← OptionT.lift (verifiedGroup l)
-    let e := link.evaluator
-    let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
-    let (call, expected) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
-    let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
-    let winner ← OptionT.mk (pure view.winner)
-    if winner.row.assignment = 0 then
-      let (g, child) ← OptionT.mk (ScheduledObservation.inspectGroup l render scope token placement original mkRender)
-      let work ← OptionT.lift (IO.ofExcept g.work)
-      return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
-    else if winner.row.assignment = 1 then
-      let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret winner.row.call.request.descriptor))
-      let target ← OptionT.lift (IO.ofExcept (JournalAuthority.parse work.authority))
-      OptionT.mk (inspectGroupFetched link render mkRender trigger call expected view original target)
-    else
-      OptionT.lift (throw (IO.userError "unconfirmed grouped evaluator grant"))
+  withGroupDecision l scope token placement original fun link trigger call expected view => do
+    let some winner := view.winner | return none
+    match winner.row.assignment with
+    | 0 =>
+      -- Do not reuse this view: takeover may win before the second check.
+      let some (g, child) ← ScheduledObservation.inspectGroup l render scope token placement original mkRender
+        | return none
+      let work ← IO.ofExcept g.work
+      return some (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+    | 1 => inspectGroupFetched link render mkRender trigger call expected view original none
+    | _ => throw (IO.userError "unconfirmed grouped evaluator grant")
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation

@@ -51,10 +51,8 @@ public theorem matchesOutputs_iff (outputs : Array (String × Option String)) (a
     exact (distinct.subperm fun name h => List.count_pos_iff.mp (by rw [count name h]; decide)).perm_of_length_le
       (by simp [size])
   · intro perm
-    refine ⟨by simpa using perm.length_eq, List.nodup_iff_count_le_one.mpr fun name => ?_⟩
-    by_cases h : name ∈ actual.toList.map Prod.fst
-    · rw [perm.count_eq, count name h]
-    · simp [List.count_eq_zero_of_not_mem h]
+    exact ⟨by simpa using perm.length_eq,
+      List.nodup_iff_count_eq_one.mpr fun name h => (perm.count_eq name).trans (count name h)⟩
 
 section
 set_option experimental.vcgen true
@@ -64,7 +62,7 @@ variable {session : Session} {h : DispatchHandle} {s t : World} {terminal : Term
 /-- A returned call of the local executor's joint build routine. -/
 public def Built (target : Local) (owner : Subject) (id : Recovery.ExecutionIdentity)
     (work : Work) (text : String) (s t : World) : Prop :=
-  build target owner id work s = .ok text t
+  build target owner id work inferInstance s = .ok text t
 
 /-- A protected read depends on the original managed claim and the full
 admission bytes. The numeric occurrence alone would admit aliases. -/
@@ -77,13 +75,10 @@ public def Joined (session : Session) (h : DispatchHandle) (terminal : Terminal)
 private theorem retained_joined (ok : session.retained h s = .ok (some terminal) t) :
     Joined session h terminal := by
   unfold Session.retained recover at ok; simp only [OptionT.mk, OptionT.run] at ok
-  apply Triple.of_OptionT_some ok; vcgen; repeat cases ‹Unit›
-  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *
-  obtain ⟨_, _⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure ((Json.parse _).bind fromJson?).toOption) : OptionT IO _).run _ = _)
-  obtain ⟨_, _⟩ := (by assumption : True ∧ _); obtain ⟨same, _⟩ := (by assumption : _ = session.directory.identity _ ∧ _)
-  obtain ⟨⟨_, howner, hread⟩, _⟩ := (by assumption : ((toJson _).compress = _ ∧ Terminal.owner _ = _ ∧ readReference _ _ = _) ∧ _)
-  subst_vars; exact ⟨_, _, _, _, _, (by assumption : OptionT.run (session.journal.read _) _ = _), same,
-    recorded (by assumption : OptionT.run (session.directory.recoverResult _) _ = _), howner, howner ▸ hread⟩
+  apply Triple.of_OptionT_some ok; unfold guard; vcgen [Spec.lift_OptionT]; subst_vars
+  obtain ⟨rfl, owner, read⟩ := ‹_ ∧ _ ∧ _›
+  exact ⟨_, _, _, _, _, (by assumption : OptionT.run (session.journal.read _) _ = _), ‹_›,
+    recorded (by assumption : OptionT.run (session.directory.recoverResult _) _ = _), owner, owner ▸ read⟩
 private theorem committed_ok (ok : session.committed h s = .ok (some terminal) t) :
     ∃ a, session.retained h s = .ok (some terminal) a ∧
       session.ledger.read h.key a = .ok (.terminal (.succeeded terminal.reference)) t := by
@@ -95,12 +90,11 @@ private theorem classify_ok {expected reply} {decision : Evidenced.Decision Byte
       PublicationEvidence.capture session.target.config.nix session.target.client
         (scope (session.directory.identity h) "completion") original.roots none u = .ok fresh t ∧
       Nonempty (Confirmed ⟨h, session.origin, session.directory.name⟩ original session.target.client fresh) := by
-  unfold Session.classify at ok; apply Triple.of_OptionT_some ok; vcgen
-  obtain ⟨_, rfl⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure reply.toOption) : OptionT IO _).run _ = _)
-  obtain ⟨checks, rfl⟩ := OptionT.guard_some (by assumption : (guard (_ ∧ _) : OptionT IO Unit).run _ = _)
-  have fresh := OptionT.lift_some (by assumption : (OptionT.lift (PublicationEvidence.capture _ _ _ _)).run _ = _)
-  obtain ⟨_, rfl⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure (confirm _ _ _ _)) : OptionT IO _).run _ = _)
-  subst_vars; exact ⟨_, _, _, retained_joined (by assumption : (OptionT.mk (session.retained _)).run _ = _), checks.2, rfl, fresh, ⟨‹_›⟩⟩
+  unfold Session.classify at ok; apply Triple.of_OptionT_some ok; unfold guard; vcgen [Spec.lift_OptionT]
+  simp only [OptionT.pure_some_iff] at *
+  obtain ⟨_, rfl⟩ := (by assumption : confirm _ _ _ _ = _ ∧ _); subst_vars
+  exact ⟨_, _, _, retained_joined (by assumption : (OptionT.mk (session.retained _)).run _ = _),
+    (‹_ ∧ _ = Terminal.reference _›).2, rfl, ‹_›, ⟨‹_›⟩⟩
 /-- Both the guarded decision and the independent read are explicitly
 required. A successful proposal with a conflicting decision is insufficient. -/
 public theorem completed {expected} (ok : session.complete h expected s = .ok (some terminal) t) :
@@ -113,14 +107,10 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
       session.worker.Guard h (.succeeded terminal.reference) result b c ∧
       (result = .committed ∨ result = .alreadyCommitted) ∧
       session.ledger.read h.key d = .ok (.terminal (.succeeded terminal.reference)) e := by
-  unfold Session.complete at ok; apply Triple.of_OptionT_some ok; vcgen
+  unfold Session.complete at ok; apply Triple.of_OptionT_some ok; unfold guard; vcgen [Spec.lift_OptionT]
   all_goals
-    repeat cases ‹Unit›
-    simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *
-    obtain ⟨accepted, rfl⟩ := (by assumption : (_ = Authorized.ResolveResult.committed ∨ _ = Authorized.ResolveResult.alreadyCommitted) ∧ _)
-    obtain ⟨same, rfl⟩ := (by assumption : (_ == terminal.reference) = true ∧ _); subst_vars
+    have eq := eq_of_beq (by assumption : (_ == terminal.reference) = true); subst_vars
     have proposed : session.worker.complete h (session.classify h expected) s = .ok _ _ := ‹_›
-    rw [eq_of_beq same] at proposed
     obtain ⟨_, reply, _, _, _, _, _, policy, guard⟩ := Worker.complete_proposed proposed
     obtain ⟨original, fresh, _, first, agrees, eqDec, captured, ⟨confirmed⟩⟩ := classify_ok policy
     obtain ⟨_, retained, historical⟩ := committed_ok (by assumption : (OptionT.mk (session.committed _)).run _ = _)
@@ -129,7 +119,7 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
   · exact agrees.trans href.symm
   · exact last
   · exact ⟨original, fresh, _, _, _, _, _, _, first, Option.some.inj ((href ▸ left).symm.trans right),
-      href.symm, captured, ⟨confirmed⟩, guard, accepted, historical⟩
+      href.symm, captured, ⟨confirmed⟩, guard, ‹_›, historical⟩
 end
 end Hydra.Agent.NixExecutionBoundary.NamedDemand
 

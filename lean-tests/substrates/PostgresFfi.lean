@@ -9,6 +9,52 @@ import Std.Async
 open Hydra.Sql.PostgresFfi Std.Async Std.Net
 open Hydra.TestSupport (require requireFailure rejectWith withLoopbackListener removeIfExists)
 
+/-- Hold a reader inside its open transaction. An independent watchdog only
+rescues a broken implementation: it must never release the gate. -/
+private def withHeldReader (file : System.FilePath) (service : String)
+    (k : String → IO α) (prio := Task.Priority.dedicated) : IO α := do
+  let ready ← IO.Promise.new (α := Except IO.Error String)
+  let release ← IO.Promise.new (α := Unit)
+  let holder ← IO.asTask (prio := prio) do
+    try
+      Pool.pooledTransactionPrepared file service (readOnly := true) fun q => do
+        let #[pid] ← q "SELECT pg_backend_pid()" #[] | throw (IO.userError "missing backend PID")
+        ready.resolve (.ok pid)
+        -- The gate and its rescue must not depend on a free regular worker.
+        let rescue := (← IO.monoMsNow) + 60000
+        while !(← release.isResolved) do
+          require ((← IO.monoMsNow) < rescue) "reader gate watchdog fired"
+          IO.sleep 10
+    catch err =>
+      ready.resolve (.error err)
+      throw err
+  try
+    let some result ← IO.wait ready.result? | throw (IO.userError "dropped reader gate")
+    k (← IO.ofExcept result)
+  finally
+    release.resolve ()
+    IO.ofExcept (← IO.wait holder)
+
+private def saturatedReaders (file : System.FilePath) (service : String) : IO Unit := do
+  let readPid := (Pool.pooledReadUntil file service · "SELECT pg_backend_pid()")
+  let rec hold (n : Nat) : IO Unit := do
+    match n with
+    | m + 1 => withHeldReader file service fun _ => hold m
+    | 0 =>
+      let eighth ← withHeldReader file service (prio := .default) fun pid => do
+        let mode ← Pool.pooledTransaction file service false "SHOW transaction_read_only;" false
+        require (mode == "off") "reader saturation changed writer routing"
+        let deadline := (← IO.monoMsNow) + 100
+        rejectWith (readPid deadline) (·.toString == "PostgreSQL read deadline expired")
+          "ninth read did not expire with every gate closed"
+        require ((← IO.monoMsNow) ≥ deadline) "saturation was mistaken for expiry"
+        return pid
+      -- Only the last reader has returned. The missed call cannot steal that
+      -- release, close the holder's handle, or strand the next read on slot 0.
+      let pid ← readPid ((← IO.monoMsNow) + 10000)
+      require (pid == eighth) "did not reuse the only released reader"
+  hold 7
+
 def main (args : List String) : IO Unit := do
   -- Subprocess entry point for testing ambient PGSERVICE neutralization and TLS.
   match args with
@@ -293,6 +339,8 @@ def main (args : List String) : IO Unit := do
       IO.FS.writeFile rotConf rawContents
       let v1 ← Pool.pooledTransaction rotConf serviceName false "SELECT 'pool1';" true
       require (v1 == "pool1") s!"unexpected pooled result: {v1}"
+
+      saturatedReaders rotConf serviceName
 
       -- Hostile PGSERVICE envvar must be scrubbed at FFI init and rejected if re-set.
       let (cmd, subArgs) ← match scriptRunner? with

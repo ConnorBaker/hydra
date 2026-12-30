@@ -17,13 +17,6 @@ open Hydra.Evaluator.ReportStream (EndMarker Reports)
 
 variable {Id Key Provenance Name Job Diagnostic Terminal : Type*}
 
-/-- A row is retained at its exact ordinal with its name and answer.
-A marker is retained with all its fields, including any coverage. -/
-@[expose] public def Retains (s : State Name Job Diagnostic Terminal) :
-    Event Name Job Diagnostic Terminal → Prop
-  | .ended m => s.marker = some m
-  | .report i n a => s.reports.positions[i]? = some (n, a)
-
 /-- A single possible inbox agrees with every event. Its report table
 enforces agreement at each position and on answers for repeated names.
 The bound is required only for markers in the supplied inventory. The
@@ -53,57 +46,36 @@ public theorem retains_iff_mem [DecidableEq Name] [DecidableEq Job] [DecidableEq
     let s : State Name Job Diagnostic Terminal := State.initial.run xs
     have old : ∀ e, Retains s e ↔ e ∈ xs := ih prior
     have hit := ok.1 x (by simp)
-    intro e
-    change Retains (List.foldl State.deliver State.initial (xs ++ [x])) e ↔ _
-    rw [List.foldl_append, List.mem_append, List.mem_singleton]
-    change Retains (s.deliver x) e ↔ _
+    have agrees (e) (kept : s.Retains e) := prior.1 e ((old e).mp kept)
+    suffices now : (s.deliver x).Retains x by
+      intro e
+      rw [List.mem_append, List.mem_singleton, State.run, List.foldl_append]
+      change (s.deliver x).Retains e ↔ _
+      by_cases same : e = x
+      · subst e; exact iff_of_true now (.inr rfl)
+      · simp [retains_deliver_iff, old, same]
     cases x with
     | ended m =>
-      have now : (s.deliver (.ended m)).marker = some m := by
-        cases eq : s.marker with
-        | none => simp [State.deliver, eq]
-        | some t =>
-          have bound := prior.1 _ ((old (.ended t)).mp eq)
-          have same : t = m := Option.some.inj (Eq.trans (Eq.symm bound) hit)
-          simp [State.deliver, eq, same]
-      cases e with
-      | report i n a => simpa [Retains, State.deliver] using old (.report i n a)
-      | ended t =>
-        simp only [Retains, now, Option.some.injEq, Event.ended.injEq]
-        exact ⟨fun h => Or.inr h.symm, fun h => h.elim
-          (fun mem => Option.some.inj (Eq.trans (Eq.symm hit) (prior.1 _ mem))) Eq.symm⟩
+      cases eq : s.marker with
+      | none => simp [Retains, State.deliver, eq]
+      | some t =>
+        have same : t = m := Option.some.inj (Eq.trans (Eq.symm (agrees (.ended t) eq)) hit)
+        simp [Retains, State.deliver, eq, same]
     | report i n a =>
-      have inside : (s.marker.map EndMarker.reportCount).all (fun b => decide (i < b)) := by
-        cases eq : s.marker with
-        | none => rfl
-        | some m =>
-          have h := ok.2 m i n a (List.mem_append_left _ ((old (.ended m)).mp eq)) (by simp)
-          simpa using h
-      have valid : ∀ j : Nat, ∀ b, s.reports.positions[j]? = some (n, b) → b = a :=
-        fun j b row => w.reports.agreesByName j i n b a
-          (prior.1 _ ((old (.report j n b)).mp row)) hit
-      have now : (s.deliver (.report i n a)).reports.positions[i]? = some (n, a) := by
-        cases eq : s.reports.positions[i]? with
-        | none => exact Reports.receive_fresh _ _ _ _ _ inside eq valid
-        | some pair =>
-          obtain ⟨k, b⟩ := pair
-          have prev := prior.1 _ ((old (.report i k b)).mp eq)
-          have same : (k, b) = (n, a) := Option.some.inj (Eq.trans (Eq.symm prev) hit)
-          cases same
-          simp only [State.deliver, Reports.receive_replay _ _ _ _ _ eq, eq]
-      cases e with
-      | ended m => simpa [Retains, State.deliver] using old (.ended m)
-      | report j k b =>
-        by_cases eq : i = j
-        · subst j
-          simp only [Retains, now, Option.some.injEq, Prod.mk.injEq, Event.report.injEq, true_and]
-          constructor
-          · rintro ⟨rfl, rfl⟩; exact Or.inr ⟨rfl, rfl⟩
-          · rintro (prev | ⟨rfl, rfl⟩)
-            · exact Prod.mk.inj (Option.some.inj (Eq.trans (Eq.symm hit) (prior.1 _ prev)))
-            · exact ⟨rfl, rfl⟩
-        · simpa [Retains, State.deliver, Reports.receive_other _ _ _ _ _ _ eq, Ne.symm eq]
-            using old (.report j k b)
+      cases eq : s.reports.positions[i]? with
+      | some row =>
+        obtain ⟨k, b⟩ := row
+        have same : (k, b) = (n, a) :=
+          Option.some.inj (Eq.trans (Eq.symm (agrees (.report i k b) eq)) hit)
+        exact (s.retains_deliver_iff _ _).mpr (.inl (eq.trans (congrArg some same)))
+      | none =>
+        refine Reports.receive_fresh s.reports (s.marker.map EndMarker.reportCount) i n a ?_ eq ?_
+        · cases found : s.marker with
+          | none => rfl
+          | some m =>
+            have mem := List.mem_append_left [Event.report i n a] ((old (.ended m)).mp found)
+            simpa using ok.2 m i n a mem (by simp)
+        · exact fun j b row => w.reports.agreesByName j i n b a (agrees (.report j n b) row) hit
 
 /-- Characterize exact retention under arbitrary finite omissions, retries
 and reorderings of a single invocation. Testing a marker before a report

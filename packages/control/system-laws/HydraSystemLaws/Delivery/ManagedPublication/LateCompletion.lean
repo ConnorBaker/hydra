@@ -87,7 +87,7 @@ open Hydra.Web.Jobsets.DurableService
 
 /-- Open: order the worker's fresh completion, including the exact cache
 publication gate, before its guarded decision. The same two cuts bound
-`publishedClassifier` and the capture/upload in `SignedRecovery`. The
+`classify` and the capture/upload in `SignedRecovery`. The
 ledger observer must reflect the guarded commit on the original history. -/
 public def SignedCommit (worker : Grpc.NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
@@ -95,9 +95,7 @@ public def SignedCommit (worker : Grpc.NixWorker (Evidenced.Decision ByteArray))
     (start signing signed committed : World) (ledger : World → Ledger) : Prop :=
   let h := answer.fst
   let r := answer.snd
-  let hook : Grpc.Completion.PublicationGate .named := fun _ built _ captured =>
-    discard <| DurablePublication.publish nix built.client captured target
-  let classify := Grpc.Completion.publishedClassifier .named nix hook h r.result.evidence
+  let classify := Grpc.Completion.classify .named nix (some (publishTo nix target)) h r.result.evidence
   let decision := Evidenced.Decision.succeeded r.encode
   (∃ a phase, read h.key start = .ok .pending a ∧
     worker.observe h a = .ok (some ⟨phase, some (.ok bundle)⟩) signing) ∧
@@ -110,24 +108,15 @@ public def SignedCommit (worker : Grpc.NixWorker (Evidenced.Decision ByteArray))
 compose to a *fresh* successful completion on the actual worker RPC path. -/
 public theorem SignedCommit.completion {worker read nix target bundle answer start signing signed committed ledger}
     (performed : SignedCommit worker read nix target bundle answer start signing signed committed ledger) :
-    Grpc.completePublished worker read nix (mode := .named)
-      (fun _ built _ captured => discard <| DurablePublication.publish nix built.client captured target)
-      answer.fst answer.snd.result.evidence start = .ok (.decided .committed) committed := by
+    Grpc.completeEvidenced worker read nix answer.fst answer.snd.result.evidence .named
+      (some (publishTo nix target)) start = .ok (.decided .committed) committed := by
   obtain ⟨⟨a, phase, pending, observed⟩, classified, ⟨authority, installed, guard⟩, _, _⟩ := performed
   unfold ExecutionAuthority.Worker.UsesExecutionAt at installed
-  unfold Grpc.completePublished; rw [EIO.bind_of_ok _ pending]; dsimp only
-  have done : worker.complete answer.fst
-      (Grpc.Completion.publishedClassifier .named nix
-        (fun _ built _ captured => discard <| DurablePublication.publish nix built.client captured target)
-        answer.fst answer.snd.result.evidence) a =
-        .ok (.proposed (.succeeded answer.snd.encode) (.ok .committed)) committed := by
-    unfold ExecutionAuthority.Worker.complete
-    rw [EIO.bind_of_ok _ observed]; dsimp only
-    rw [EIO.bind_of_ok _ classified]; dsimp only
-    rw [installed]; apply EIO.bind_ok_iff.mpr
-    refine ⟨.ok .committed, committed, ?_, EIO.pure_eq _ _⟩
-    rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr guard]
-  rw [EIO.bind_of_ok _ done]; simp [Grpc.completionReply, IO.ofExcept_ok_eq, EIO.pure_eq]
+  unfold Grpc.completeEvidenced; rw [EIO.bind_of_ok _ pending]; dsimp only
+  simp only [ExecutionAuthority.Worker.complete, bind_assoc, EIO.bind_of_ok _ observed,
+    EIO.bind_of_ok _ classified, installed, pure_bind, Grpc.completionReply]
+  rw [EIO.bind_eq, EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr guard]
+  exact EIO.map_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)
 
 /-- Even if another request wins a concurrent grant and further reports
 arrive after signing, legal extensions keep both the selected key and the

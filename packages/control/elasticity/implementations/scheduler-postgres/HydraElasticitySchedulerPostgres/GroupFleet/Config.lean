@@ -279,9 +279,7 @@ def validateGroupQueue (routes : Array Route)
     throw "invalid grouped managed configuration"
   unless validGroupRoutes routes &&
       q.rule.placements.map (·.claimant) == routes.map (·.claimant) &&
-      q.rule.storeDir == "/nix/store" && q.rule.originStore == "local" &&
-      q.rule.placements.all (fun p => p.targetStore == "local" &&
-        Hydra.Agent.LaunchDescriptor.validProfile p.profile) do
+      NamedEvaluationMaterialization.Postgres.ScheduledConfig.localWorkers q.rule do
     throw "expected ordered live managed worker routes"
   discard <| NamedEvaluationMaterialization.PlacementSet.validate q.rule
   (NamedPlacement.encodeOffer d.resourceLimits).validateRule q.rule
@@ -330,7 +328,8 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
     let q := lane.managedWarmQueue
     let d := q.destination
     unless !lane.project.isEmpty && !lane.jobset.isEmpty &&
-        q.sameDestination fq && d.registry == fd.registry && d.ledger == fd.ledger do
+        q.sameDestination fq && sameWorkers q.rule fq.rule &&
+        d.registry == fd.registry && d.ledger == fd.ledger do
       throw (if minLanes == 1 then "invalid grouped managed configuration"
         else "shared grouped lanes must bind to the exact same destination fleet and route order")
     validateGroupQueue c.routes q
