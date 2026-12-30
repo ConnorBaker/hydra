@@ -210,8 +210,10 @@ private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 private def address (call : QueuedCall) : Address := (call.key.request, call.key.generation, call.operation)
 
-private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.ExtTreeMap Address QueuedCall compare) := do
-  let mut index : Std.ExtTreeMap Address QueuedCall compare := {}
+private abbrev Withdrawals := Std.ExtTreeMap Address QueuedCall compare
+
+private def withdrawalIndex (rows : Array Withdrawal) : IO Withdrawals := do
+  let mut index : Withdrawals := {}
   for row in rows do
     let key := address row.call
     ensure (row.call.request.expected.isNone && row.call.request.descriptor.utf8ByteSize ≤ 16384) "expected a first-grant withdrawal with a supported dispatch descriptor"
@@ -219,13 +221,46 @@ private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.ExtTreeMap Addre
     index := index.insert key row.call
   return index
 
-private def withdraws (index : Std.ExtTreeMap Address QueuedCall compare) (call : QueuedCall) : IO Bool := do
+private def withdraws (index : Withdrawals) (call : QueuedCall) : IO Bool := do
   let some configured := index[address call]? | return false
   ensure (configured = call) s!"withdrawal for operation {call.operation} of request {call.key.request}/{call.key.generation} differs from the exact proposal"
   return true
 
+/-- Check every requested binding before installing any permanent fences.
+A matching settlement can race the operator; it never authorizes release. -/
+public def checkPrepared (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
+    (enrolled : Call UInt64 UInt64 String → IO Bool) (calls : Array Withdrawal) : IO Unit := do
+  for ⟨call⟩ in calls do
+    let seen ← journal.lookup call.key call.operation
+    ensure (seen.prepared == some call) "withdrawal requires the exact original named preparation"
+    ensure (← enrolled call) "withdrawal requires the exact original named enrollment"
+
+-- Check the two named pins *before* opening writers, then check them against
+-- the opened handles. Carry the installer with the checked policy rather
+-- than selecting the accounting mode a second time from independent flags.
+private abbrev InstallRetirement := Hydra.Completion.LedgerLineage → RegistrationBinding →
+  GrantProposalJournal.Journal UInt64 UInt64 String → IO Hydra.ProposalRetirement.Ledger
+
+private def reviewWithdrawals (sqlite registrations ledger : System.FilePath) (pool : String)
+    (scopes : Array String) (mode : Capacity.Mode) : mode.Withdrawals → IO (Withdrawals × InstallRetirement) :=
+  match mode with
+  | .unit slots => fun calls => do
+    return (← withdrawalIndex calls, fun _ _ _ =>
+      Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite ledger pool slots.toUInt64)
+  | .resources limits index exact => fun policy => do
+    let pin ← Pins.readAt sqlite registrations ledger pool limits
+    ensure (pin.history == policy.history && pin.scope == policy.scope)
+      "withdrawals require the original named history and worker scope"
+    let byKey := boundByKey sqlite registrations scopes (.resources limits index exact)
+    return (← withdrawalIndex policy.calls, fun lineage binding journal => do
+      ensure (lineage.identity == pin.history && binding.expected.activation == some pin.scope)
+        "named queue changed after withdrawal review"
+      checkPrepared journal byKey policy.calls
+      binding.verify
+      Hydra.Completion.ResourceReservedSQLite.openRetirement sqlite ledger pool limits lineage)
+
 private def authorizeSubmission (binding : RegistrationBinding)
-    (withdrawals : Std.ExtTreeMap Address QueuedCall compare) (enrolled : QueuedCall → IO Bool)
+    (withdrawals : Withdrawals) (enrolled : QueuedCall → IO Bool)
     (eligibility : Option RealizationEligibility.Policy) :
     AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
   if ← withdraws withdrawals call then return none
@@ -307,24 +342,30 @@ public def run (config : Config) (once : Bool)
   checkAbsPaths #[sqlite, config.registrations, config.ledger] "configure absolute SQLite executable, registration, and authority paths"
   let interval := config.interval.getD 1000
   ensure (interval > 0 && interval < UInt32.size) "configure a positive uint32 polling interval"
-  ensure (!(config.resourceLimits.isSome && (config.slots != 0 || config.withdrawals.isSome))) "named capacity requires a queue without unit slots or retirement policy"
   ensure (!(config.realizationEligibility.isSome && config.resourceLimits.isNone)) "realizationEligibility requires a named capacity queue"
   let eligible := config.realizationEligibility.map (·.forOffers firstRealization)
-  let mode := config.resourceLimits.elim (.unit config.slots) Capacity.Mode.named
+  let mode := config.mode
   IO.ofExcept (mode.validate config.pool)
   ensure config.evaluationScopes.allDistinct "configure each evaluation registration scope once"
   ensure (!config.registrationPageSize.any (fun l => l == 0 || l > 256)) "registrationPageSize must be in 1 through 256"
   ensure (!config.reportAuthority.any (·.trimAscii.isEmpty)) "reportAuthority requires a nonempty logical authority label"
-  let remote ← selectRemote config openRemote; let withdrawals ← config.withdrawals.mapM withdrawalIndex
+  let remote ← selectRemote config openRemote
+  let withdrawals ← config.withdrawals.mapM
+    (reviewWithdrawals sqlite config.registrations config.ledger config.pool config.evaluationScopes mode)
   let evaluator ← SQLiteJobsetRunRegistry.openReader sqlite config.registrations
   let realizations ← SQLiteRealizationRegistration.openRegistration sqlite config.registrations firstRealization lastRealization
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
   mode.bind sqlite config.ledger
-  let vector ← config.resourceLimits.mapM (Hydra.Completion.ResourceReservedSQLite.openStore sqlite config.ledger config.pool)
-  let authority ← vector.elim (Hydra.Completion.ReservedSQLite.openStore sqlite config.ledger config.pool config.slots.toUInt64) (pure ·.authority)
+  let (authority, capacity) ← match mode with
+    | .unit slots =>
+      let store ← Hydra.Completion.ReservedSQLite.openStore sqlite config.ledger config.pool slots.toUInt64
+      pure (store, LiveAdmission.unitCapacity store config.pool slots)
+    | .resources limits .. =>
+      let store ← Hydra.Completion.ResourceReservedSQLite.openStore sqlite config.ledger config.pool limits
+      pure (store.authority, Capacity.observeNamed store)
   let some lineage := authority.lineage | throw (IO.userError "missing scheduler ledger lineage")
-  let binding ← SQLiteIdentity.openBinding sqlite config.registrations config.ledger vector.isSome lineage
-  if vector.isSome then Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
+  let binding ← SQLiteIdentity.openBinding sqlite config.registrations config.ledger config.resourceLimits.isSome lineage
+  if config.resourceLimits.isSome then Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
   let ledgerIdentity := binding.expected.activation
   let routes ← match directory with
     | none => pure routes
@@ -360,7 +401,7 @@ public def run (config : Config) (once : Bool)
     | .error _ => discard <| (logSink "hydra-scheduler: could not initialize diagnostics").toBaseIO; return none).join
   let recorder ← config.proposalDirectory.mapM fun dir => do
     let some activation := ledgerIdentity | throw (IO.userError "proposalDirectory requires named reservations")
-    ensure (vector.isSome && dir.isAbsolute) "expected a named queue and absolute proposal directory"
+    ensure dir.isAbsolute "expected a named queue and absolute proposal directory"
     return (← IO.mkRef (#[] : Array ProposalBatch.Row), ProposalFile.writer dir ⟨lineage.identity, activation, config.pool⟩)
   let diagnostics := report.map (·.observePlanning tick.get)
   let observePlanning := recorder.elim diagnostics fun (pending, _) => some fun obs => do
@@ -396,32 +437,33 @@ public def run (config : Config) (once : Bool)
     let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
     let frame := ⟨toString iteration, (first.toList.zipWithAll (·.toList ++ ·.toList) second.toList).flatten.toArray⟩
     observed.set (some frame); return frame
-  let enrolled := fun call => if paged.isSome then boundByKey sqlite config.registrations config.evaluationScopes mode call else return bound (← inventory) call
-  let authorize := authorizeSubmission binding (withdrawals.getD {}) enrolled config.realizationEligibility
+  let byKey := boundByKey sqlite config.registrations config.evaluationScopes mode
+  let enrolled := fun call => if paged.isSome then byKey call else return bound (← inventory) call
+  let authorize := authorizeSubmission binding ((withdrawals.map Prod.fst).getD {}) enrolled config.realizationEligibility
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop
     observed.set none; sweepPlanner.set none; page.set none; pageAdvanced.set false; reportedEnd.set none
     tick.modify (· + 1); wake.wait (IO.sleep interval.toUInt32); return .reconcile
+  let observe := fun (sweep : RetiringAdmission.Sweep) => do
+    if let some (pending, write) := recorder then ProposalBatch.flush pending write
+    if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
+    failed.set (← logRetiring sweep config.reportAuthority.isNone logSink)
+  let advice := some (refine authority.lineage)
   let exit ← match withdrawals with
     | none =>
-      let observe : Array Observation → IO Unit := fun observations => do
-        if let some (pending, write) := recorder then ProposalBatch.flush pending write
-        if let some session := report then session.finish (← tick.get) observations
-        failed.set (← log observations config.reportAuthority.isNone logSink)
-      match vector with
-      | some store => LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible routes
-      | none =>
-        ensure ((← Hydra.Sql.SQLite.query sqlite config.ledger "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_reserved_retirements');") == "0")
-          "this ledger requires retirement-aware admission; configure withdrawals (possibly [])"
-        LiveAdmission.run journal authority config.pool config.slots inventory planner authorize waitNext observe observePlanning (some (refine authority.lineage)) routes
-    | some index =>
-      let retirement ← Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite config.ledger config.pool config.slots.toUInt64
-      RetiringAdmission.run journal retirement config.pool config.slots inventory planner
-        (fun call => do if ← withdraws index call then return .withdraw else if ← enrolled call then return .retry else return .wait)
-        authorize waitNext (fun sweep => do
-          if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
-          failed.set (← logRetiring sweep config.reportAuthority.isNone logSink))
-        observePlanning (some (refine retirement.pool.lineage)) routes
+      ensure ((← Hydra.Sql.SQLite.query sqlite config.ledger s!"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '{lineage.domain}_retirements');") == "0")
+        "this ledger requires retirement-aware admission; configure withdrawals for its capacity mode"
+      LiveAdmission.runUsing journal authority capacity inventory planner authorize waitNext
+        (fun events => observe ⟨#[], events⟩) observePlanning advice eligible routes
+    | some (index, install) =>
+      let retirement ← install lineage binding journal
+      RetiringAdmission.run journal retirement capacity inventory planner
+        (fun call => do
+          if ← withdraws index call then
+            binding.verify
+            return .withdraw
+          return if ← enrolled call then .retry else .wait)
+        authorize waitNext observe observePlanning advice eligible routes
   ensure (!(once && (← failed.get))) "the admission pass had unavailable observations"
   return exit
 

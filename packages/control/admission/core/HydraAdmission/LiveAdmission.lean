@@ -107,7 +107,8 @@ structure CapacityView (Descriptor : Type) where
   /-- Align this offered descriptor to those resource dimensions. -/
   charge : Descriptor → Except String (Array Nat)
 
-private def unitCapacity (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
+/-- A unit pool charges one slot per held assignment, irrespective of the descriptor. -/
+def unitCapacity (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (resource : String) (limit : Nat) : IO (CapacityView Descriptor) := do
   return ⟨#[⟨resource, limit, (← authority.held).size⟩], fun _ => .ok #[1]⟩
 

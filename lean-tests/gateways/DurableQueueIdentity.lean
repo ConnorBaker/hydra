@@ -80,8 +80,8 @@ private def Fixture.runningUnit (fixture : Fixture) (activate : Bool) : IO Unit 
   let path := fun name => fixture.directory / s!"{activate}-{name}.sqlite"
   let config : DurableQueue.Config := {
     sqlite := some fixture.sqlite, registrations := path "source", ledger := path "unit"
-    pool := "unit", slots := 1, evaluationScopes := #["ci"], interval := some 10 }
-  let named := { config with ledger := path "named", slots := 0, resourceLimits := some #[⟨"jobs", 1⟩] }
+    pool := "unit", mode := .unit 1, evaluationScopes := #["ci"], interval := some 10 }
+  let named := { config with ledger := path "named", mode := .named #[⟨"jobs", 1⟩], withdrawals := none }
   discard <| DurableQueue.run named true
   let pin ← DurableQueue.Pins.read named
   let reads ← IO.mkRef 0
@@ -123,8 +123,8 @@ private def Fixture.runningNamed (fixture : Fixture) (label : String)
   let source := path "registrations"
   let ledger := path "ledger"
   let config : DurableQueue.Config := {
-    sqlite := some sqlite, registrations := source, ledger, pool := "named", slots := 0
-    resourceLimits := some #[⟨"jobs", 1⟩], evaluationScopes := #["ci"] }
+    sqlite := some sqlite, registrations := source, ledger, pool := "named"
+    mode := .named #[⟨"jobs", 1⟩], evaluationScopes := #["ci"] }
   discard <| DurableQueue.run config true
   let pin ← DurableQueue.Pins.read config
   DurableQueue.SQLiteIdentity.pin sqlite source pin.scope

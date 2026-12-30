@@ -49,7 +49,7 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
   IO.FS.createDir directory
   let scheduler : DurableQueue.Config := {
     sqlite := some sqlite, registrations := source, ledger, pool := config.pool
-    resourceLimits := some config.resourceLimits, proposalDirectory := some directory
+    mode := .named config.resourceLimits, proposalDirectory := some directory
     evaluationScopes := #[(Lean.toJson busy).compress] }
   -- The ordinary planner callback must work without any stdout reporting.
   discard <| DurableQueue.run scheduler true

@@ -162,7 +162,7 @@ Answered calls ≤ journal entries ≤ submitted calls across explained historie
 :::
 
 :::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "completion-store-interface, persistence-contract, grant-receipt-replay") (lean := "Hydra.GrantAuthorization.Recovery.replay_iff, Hydra.GrantAuthorization.Recovery.dispatch_iff, Hydra.GrantAuthorization.Recovery.current_iff")
-A fenced cut protects a recorded receipt iff every eligible continuation returns it unchanged on retry; exact replay preserves authority even after replacement, and capacity-aware dispatch reads return work iff the same generation and assignment are held at that cut.
+In the unit-pool model, submitting a call returns a recorded receipt and the identical state iff the lookup already classifies that call with that receipt. For a pool reached by replaying the command log, dispatch returns exactly the current pending work whose own assignment is held. A terminal assignment can still be charged without being dispatchable. These are observations at a cut, not an entitlement to a successor writer.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "assignment-grant-recovery, request-evidence-guard, worker-control-exchange") (lean := "Hydra.Completion.GuardedOutcome.atomic_resolve_refines, Hydra.Completion.GuardedOutcome.overlapping_replacement_history, Hydra.Completion.GrantRecovery.postgres_resolve_refines")

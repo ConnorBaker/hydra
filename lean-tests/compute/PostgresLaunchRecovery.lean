@@ -70,10 +70,11 @@ private def waitAtPool (psql : System.FilePath) (pid : Nat) (expected : String) 
   repeat
     let blocked ← IO.Process.run { cmd := psql.toString, args := #["-XqAtw", "-c", s!"
       SELECT string_agg(key, ',' ORDER BY key) FROM (
-        SELECT substring(a.query FROM 'reserve_slot_grant[(][[:space:]]*([0-9]+),') AS key
+        SELECT CASE WHEN l.mode = 'AccessExclusiveLock' THEN 'open' ELSE
+          substring(a.query FROM 'reserve_slot_grant[(][[:space:]]*([0-9]+),') END AS key
           FROM pg_locks l JOIN pg_stat_activity a USING (pid)
          WHERE l.relation = 'hydra_reserved_launch_completion.slot_pool'::regclass
-           AND NOT l.granted AND l.mode = 'RowShareLock' AND {pid} = ANY(pg_blocking_pids(a.pid))
+           AND NOT l.granted AND l.mode IN ('RowShareLock', 'AccessExclusiveLock') AND {pid} = ANY(pg_blocking_pids(a.pid))
       ) AS waiting"] }
     if blocked.trimAscii == expected then return
     if (← IO.monoMsNow) ≥ deadline then
@@ -81,7 +82,8 @@ private def waitAtPool (psql : System.FilePath) (pid : Nat) (expected : String) 
     IO.sleep 25
 
 private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit := do
-  let (peer, _) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })) pool slots
+  let openPool := Hydra.Agent.RecoveryPostgres.openWith (.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })) pool slots
+  let (peer, _) ← openPool
   store.reserve left.key
   peer.reserve right.key
   let baseline ← store.held
@@ -90,7 +92,7 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
   let holder ← IO.Process.spawn {
     cmd := psql.toString, args := #["-XqAtw", "-v", "ON_ERROR_STOP=1"]
     stdin := .piped, stdout := .piped }
-  let (first, second) ← try
+  let (first, second, opener) ← try
     holder.stdin.putStrLn "BEGIN; LOCK TABLE hydra_reserved_launch_completion.slot_pool IN EXCLUSIVE MODE;
       SELECT pg_backend_pid();"
     holder.stdin.flush
@@ -103,20 +105,41 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
     for a in [left, right] do
       require ((← store.authority a.key) = .pending none ∧ (← receipt peer a) = none)
         "contender already had an assignment or grant receipt"
-    pure (first, second)
+    -- A concurrent opener must wait at the pool before CREATE INDEX can
+    -- take ShareLock on the tag table. Even an existing index takes that
+    -- lock. An early grant probe would also retain a conflicting lock.
+    let opener ← IO.asTask (prio := .dedicated) openPool
+    waitAtPool psql pid "4,5,open"
+    holder.stdin.putStrLn "\\set ON_ERROR_STOP off\nLOCK TABLE hydra_reserved_launch_completion.slot_grants IN ACCESS EXCLUSIVE MODE NOWAIT;\n\\echo :SQLSTATE\n\\set ON_ERROR_STOP on"
+    holder.stdin.flush
+    require ((← holder.stdout.getLine).trimAscii == "00000") "pool waiter retained the tag table"
+    pure (first, second, opener)
   finally
     holder.stdin.putStrLn "ROLLBACK;\n\\q"
     holder.stdin.flush
     require ((← holder.wait) = 0) "could not release the pool barrier"
+  discard <| IO.ofExcept (← IO.wait opener)
   let replies ← (·, ·) <$> IO.ofExcept (← IO.wait first) <*> IO.ofExcept (← IO.wait second)
   let (winner, loser) ← match replies with
     | (.grant (.recorded (.granted 0)), .reservationRefused) => pure (left, right)
     | (.reservationRefused, .grant (.recorded (.granted 0))) => pure (right, left)
     | _ => throw (IO.userError "expected one fresh grant and one capacity refusal")
-  let (reopened, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })) pool slots
+  -- Replaying a tagged comparison need not write a placeholder or lock
+  -- the generation. Inspect relation locks inside the grant transaction.
+  let probe ← IO.mkRef false
+  let replayTx : Hydra.Sql.Postgres.Transaction := fun sql ro => do
+    let extra := if ← probe.get then "
+      ; DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid()
+        AND relation = 'hydra_reserved_launch_completion.recoverable_requests'::regclass AND granted
+        AND mode IN ('RowShareLock','RowExclusiveLock')) THEN RAISE EXCEPTION 'replay locked generation'; END IF; END $$" else ""
+    Hydra.Sql.Postgres.transactionOn { cmd := psql.toString } (sql ++ extra) ro
+  let (reopened, journal) ← Hydra.Agent.RecoveryPostgres.openWith (.fixedTransaction replayTx) pool slots
   let checkAndRetire := fun (a : Attempt) => do
     require ((← receipt peer a) = some (.recorded (.granted 0))) "missing original grant receipt"
-    require ((← submit reopened a) = .grant (.recorded (.granted 0)) ∧
+    probe.set true
+    let replay ← submit reopened a
+    probe.set false
+    require (replay = .grant (.recorded (.granted 0)) ∧
       (← reopened.dispatch a.key) = some a.dispatch) "exact replay lost the dispatch"
     let held ← peer.held
     require (held.size = 3 ∧ held.contains (a.key, 0) ∧ baseline.all held.contains)

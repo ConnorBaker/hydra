@@ -16,77 +16,50 @@ namespace Hydra.Completion.Postgres
 
 open Hydra.Sql.Postgres (Transaction transactionOn)
 
-private def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_completion.schema" r#"
+-- In both status stores, classify while locked, then confirm exactly one
+-- matching decision. The guarded store also binds the locked assignment.
+private def statusSchema (guarded : Bool) : String :=
+  let auth (sql : String) := if guarded then sql else ""
+  let request := if guarded then "authorized_request" else "request"
+  let table := s!"hydra_completion.{request}s"
+  let target := "request_id = input_request AND generation = input_generation"
+  Hydra.Sql.Postgres.withSchemaLockSql "hydra_completion.schema" s!"
 CREATE SCHEMA IF NOT EXISTS hydra_completion;
-CREATE TABLE IF NOT EXISTS hydra_completion.requests (
+CREATE TABLE IF NOT EXISTS {table} (
   request_id numeric(20, 0) NOT NULL CHECK (request_id BETWEEN 0 AND 18446744073709551615),
   generation numeric(20, 0) NOT NULL CHECK (generation BETWEEN 0 AND 18446744073709551615),
-  state text NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
-  PRIMARY KEY (request_id, generation)
-);
-
-CREATE OR REPLACE FUNCTION hydra_completion.resolve_request(
-  input_request numeric, input_generation numeric, proposed_state text
-) RETURNS text
-LANGUAGE plpgsql
-AS $resolve$
-DECLARE
-  current_state text;
-BEGIN
-  SELECT state INTO current_state
-  FROM hydra_completion.requests
-  WHERE request_id = input_request AND generation = input_generation
-  FOR UPDATE;
-  IF NOT FOUND THEN RETURN 'unknown'; END IF;
-  IF current_state = proposed_state THEN RETURN 'already-committed'; END IF;
-  IF current_state <> 'pending' THEN RETURN 'conflict'; END IF;
-  UPDATE hydra_completion.requests
-  SET state = proposed_state
-  WHERE request_id = input_request AND generation = input_generation
-  RETURNING CASE WHEN request_id = input_request AND generation = input_generation
-    THEN state ELSE 'mismatched' END INTO STRICT current_state;
-  IF current_state <> proposed_state THEN RAISE EXCEPTION 'incorrect completion decision'; END IF;
-  RETURN 'committed';
-END;
-$resolve$;
-"#
-
-private def guardedSchema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_completion.schema" r#"
-CREATE SCHEMA IF NOT EXISTS hydra_completion;
-CREATE TABLE IF NOT EXISTS hydra_completion.authorized_requests (
-  request_id numeric(20, 0) NOT NULL CHECK (request_id BETWEEN 0 AND 18446744073709551615),
-  generation numeric(20, 0) NOT NULL CHECK (generation BETWEEN 0 AND 18446744073709551615),
-  state text NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
+  state text NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),{auth "
   assignment numeric CHECK (
     assignment >= 0 AND assignment < 'Infinity'::numeric AND scale(assignment) = 0
   ),
-  CHECK (state = 'pending' OR assignment IS NOT NULL),
+  CHECK (state = 'pending' OR assignment IS NOT NULL),"}
   PRIMARY KEY (request_id, generation)
 );
-CREATE OR REPLACE FUNCTION hydra_completion.resolve_authorized_request(
-  input_request numeric, input_generation numeric, proposed_assignment text, proposed_state text
-) RETURNS text
-LANGUAGE plpgsql
-AS $resolve$
+CREATE OR REPLACE FUNCTION hydra_completion.resolve_{request}(
+  input_request numeric, input_generation numeric, {auth "proposed_assignment text, "}proposed_state text
+) RETURNS text LANGUAGE plpgsql AS $resolve$
 DECLARE
-  current_state text;
-  current_assignment text;
+  current_state text;{auth " current_assignment numeric;"} applied boolean;
 BEGIN
-  SELECT state, assignment::text INTO current_state, current_assignment
-  FROM hydra_completion.authorized_requests
-  WHERE request_id = input_request AND generation = input_generation
-  FOR UPDATE;
-  IF NOT FOUND THEN RETURN 'unknown'; END IF;
-  IF proposed_assignment IS NULL OR current_assignment IS DISTINCT FROM proposed_assignment THEN RETURN 'stale'; END IF;
+  SELECT state{auth ", assignment"} INTO current_state{auth ", current_assignment"}
+  FROM {table} WHERE {target} FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'unknown'; END IF;{auth "
+  IF proposed_assignment IS NULL OR current_assignment::text IS DISTINCT FROM proposed_assignment THEN
+    RETURN 'stale';
+  END IF;"}
   IF current_state = proposed_state THEN RETURN 'already-committed'; END IF;
   IF current_state <> 'pending' THEN RETURN 'conflict'; END IF;
-  UPDATE hydra_completion.authorized_requests
-  SET state = proposed_state
-  WHERE request_id = input_request AND generation = input_generation;
+  UPDATE {table} SET state = proposed_state WHERE {target}
+  RETURNING {target} AND state = proposed_state{auth " AND assignment = current_assignment"}
+    INTO STRICT applied;
+  IF applied IS NOT TRUE THEN RAISE EXCEPTION 'incorrect completion decision'; END IF;
   RETURN 'committed';
 END;
 $resolve$;
-"#
+"
+
+private def schema := statusSchema false
+private def guardedSchema := statusSchema true
 
 public inductive RecoverableNamespace where
   | ordinary

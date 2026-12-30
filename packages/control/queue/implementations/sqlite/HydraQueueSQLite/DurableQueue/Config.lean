@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.GrantProposalJournal
+public import HydraQueue.DurableQueue.Capacity.Descriptor
 public import HydraFoundation.Config.Derive
 public import HydraQueueNix.DurableQueue.RealizationEligibility.Config
 public import HydraQueue.Planning.WorkerLocality.Config
@@ -13,7 +14,7 @@ or an existing named ledger. Opening a reader does not run a planning pass. -/
 namespace Hydra.Controller.DurableQueue
 
 open Hydra.GrantProposal (Call)
-open Lean (FromJson fromJson? toJson)
+open Lean (FromJson Json fromJson? toJson)
 
 /-- A trusted request to withdraw one exact first-grant proposal. -/
 public structure Withdrawal where
@@ -32,6 +33,29 @@ public instance : FromJson Withdrawal where
     let descriptor ← json.getObjValAs? String "descriptor"
     unless (← json.getObj?).size == 5 do throw "unexpected fields in first-grant withdrawal"
     return ⟨⟨⟨request, generation⟩, operation, ⟨claimant, none, descriptor⟩⟩⟩
+
+/-- Permission for the named queue whose permanent history and worker activation
+were reviewed together. An empty call list resumes without granting new permission. -/
+public structure NamedWithdrawals where
+  history : String
+  scope : String
+  calls : Array Withdrawal
+  deriving Hydra.Config.SchemaFromJson
+
+/-- The legacy unit policy is not permission for a named queue. The named
+form is an object, so an older reader expecting an array cannot ignore its pins. -/
+@[expose] public def Capacity.Mode.Withdrawals : Capacity.Mode → Type
+  | .unit _ => Array Withdrawal
+  | .resources .. => NamedWithdrawals
+
+/-- Decode only the permission format of this accounting mode. -/
+public def Capacity.Mode.decodeWithdrawals (mode : Capacity.Mode) (json : Json) : Except String mode.Withdrawals :=
+  match mode with
+  | .unit _ => fromJson? (α := Array Withdrawal) json
+  | .resources .. => do
+    if json.getArr?.isOk then
+      throw "named capacity requires a queue without unit slots or retirement policy arrays; supply history, scope and calls"
+    fromJson? (α := NamedWithdrawals) json
 
 /-- An external placement service speaking Hydra's native scheduler protocol. -/
 public abbrev RemotePlanner := Hydra.Scheduler.RemotePlanner
@@ -72,10 +96,10 @@ public structure Config where
   ledger : System.FilePath
   /-- The retained resource name used by the scoped authority. -/
   pool : String
-  /-- The immutable unit pool limit, when named resource limits are absent. -/
-  slots : Nat := 0
-  /-- Immutable named capacity bounds, in place of `slots`. -/
-  resourceLimits : Option (Array Hydra.Completion.ResourceReservation.Limit) := none
+  /-- Exactly one source of charges, also selecting the form of retirement permission. -/
+  mode : Capacity.Mode
+  /-- Enable or resume durable retirement under that mode's policy. -/
+  withdrawals : Option mode.Withdrawals := none
   /-- Optional system check at proposal and submission for named realizations. -/
   realizationEligibility : Option RealizationEligibility.Policy := none
   /-- UTF-8 encodings of the evaluation registration scopes served here. -/
@@ -100,8 +124,6 @@ public structure Config where
   /-- Skip at most one delay on a changed registration file timestamp.
   Suitable for fast local metadata reads. Normal polling remains required. -/
   wakeOnRegistrationChange : Bool := false
-  /-- Enable or resume durable retirement, with permission for these exact calls. -/
-  withdrawals : Option (Array Withdrawal) := none
   /-- Emit structured diagnostics to stdout under this logical authority label. -/
   reportAuthority : Option String := none
   /-- Private directory for the last observed nonempty named proposal. -/
@@ -109,16 +131,25 @@ public structure Config where
   /-- Fail closed when a configured directory has no adapter. -/
   requiresDirectory : Bool := false
 
+/-- The original configured limits, preserving their order for named consumers. -/
+public def Config.resourceLimits (config : Config) : Option (Array Hydra.Completion.ResourceReservation.Limit) :=
+  match config.mode with
+  | .unit _ => none
+  | .resources limits .. => some limits
+
 public instance : FromJson Config where
   fromJson? json := do
     let fields ← json.getObj?
     let get (α : Type) [FromJson α] (k : String) : Except String α := json.getObjValAs? α k
     let slots ← get (Option Nat) "slots"
     let resourceLimits ← get (Option (Array Hydra.Completion.ResourceReservation.Limit)) "resourceLimits"
-    unless slots.isSome != resourceLimits.isSome do throw "configure exactly one of slots and resourceLimits"
+    let mode ← match slots, resourceLimits with
+      | some n, none => pure (Capacity.Mode.unit n)
+      | none, some limits => pure (Capacity.Mode.named limits)
+      | _, _ => throw "configure exactly one of slots and resourceLimits"
     return {
       sqlite := ← get _ "sqlite", registrations := ← get _ "registrations", ledger := ← get _ "ledger"
-      pool := ← get _ "pool", slots := slots.getD 0, resourceLimits
+      pool := ← get _ "pool", mode
       realizationEligibility := ← RealizationEligibility.read json
       evaluationScopes := ← get _ "evaluationScopes", registrationPageSize := ← get _ "registrationPageSize"
       forecast := ← get _ "forecast", recordingForecast := ← get _ "recordingForecast"
@@ -127,7 +158,7 @@ public instance : FromJson Config where
       remotePlanner := ← get _ "remotePlanner", plannerWindowBytes := ← get _ "plannerWindowBytes"
       interval := ← get _ "interval"
       wakeOnRegistrationChange := (← get (Option Bool) "wakeOnRegistrationChange").getD false
-      withdrawals := ← (fields.get? "withdrawals").mapM fromJson?
+      withdrawals := ← (fields.get? "withdrawals").mapM mode.decodeWithdrawals
       requiresDirectory := fields.contains "executorDirectory"
       proposalDirectory := ← get _ "proposalDirectory", reportAuthority := ← get _ "reportAuthority" }
 

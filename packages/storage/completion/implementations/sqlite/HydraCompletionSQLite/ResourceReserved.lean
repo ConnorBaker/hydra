@@ -1,14 +1,13 @@
 module
 
 public import HydraCompletionApi.ResourceReservation.Json
-public import HydraAuthority.GrantProposal
+public import HydraAuthority.ProposalRetirement.Ledger
 import all HydraCompletionSQLite.Reserved
 import all HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
 import HydraFoundation.Config
-import HydraFoundation.Distinct
 public import HydraFoundation.KeysetScan
 import Std.Data.HashSet.Basic
 
@@ -20,6 +19,7 @@ only unsettled successful grants count toward the current load. -/
 namespace Hydra.Completion.ResourceReservedSQLite
 
 open Hydra.Completion.ResourceReservation (Binding Charge Limit Load)
+open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Completion.SQLiteHistory
 open Lean (Json fromJson?)
 
@@ -59,23 +59,25 @@ private def chargesMatch (rows : String) : String :=
     SELECT NOT EXISTS (SELECT * FROM demand EXCEPT SELECT * FROM charged)
        AND NOT EXISTS (SELECT * FROM charged EXCEPT SELECT * FROM demand))"
 
+private def exactDemand (demand : Array Charge) : String :=
+  if demand.all (·.units ≤ integerMax) then chargesMatch (pairs (demand.map fun c => (c.name, c.units)))
+  else "0"
+
 /-- SQLite guard for the named launch journal's grant alias `g`. Compare
 the full demand to the original charge rows in the claiming transaction.
 Missing, additional or altered charges all prevent consumption. -/
 public def exactCharges (descriptor : String) : String := Id.run do
   let .ok binding := Binding.decode descriptor | return "0"
-  unless binding.demand.all (·.units ≤ integerMax) do return "0"
-  let rows := pairs (binding.demand.map fun charge => (charge.name, charge.units))
-  return chargesMatch rows
+  return exactDemand binding.demand
 
 private def configure (execute : String → IO String) (pool : String)
-    (limits : Array Limit) : IO Unit := do
-  discard <| Sql.encodeDispatchDescriptor pool
-  let name := Hydra.Sql.SQLite.sqlUtf8Blob pool
+    (limits : Array Limit) (provision : Bool) : IO Unit := do
+  let name := s!"X'{← Sql.encodeDispatchDescriptor pool}'"
   let rows := pairs (limits.map fun limit => (limit.name, limit.maximum))
   let configured := s!"WITH configured(name, capacity) AS ({rows})"
-  let answer ← tx execute s!"INSERT INTO {tablePrefix}_scope VALUES (1, {name}) ON CONFLICT DO NOTHING;
-    {configured} INSERT INTO {tablePrefix}_limits (name, capacity) SELECT name, capacity FROM configured WHERE changes() = 1;
+  let seed := if !provision then "" else s!"INSERT INTO {tablePrefix}_scope VALUES (1, {name}) ON CONFLICT DO NOTHING;
+    {configured} INSERT INTO {tablePrefix}_limits (name, capacity) SELECT name, capacity FROM configured WHERE changes() = 1;"
+  let answer ← tx execute s!"{seed}
     {configured} SELECT CASE WHEN name = {name}
       AND NOT EXISTS (SELECT * FROM configured EXCEPT SELECT * FROM {tablePrefix}_limits)
       AND NOT EXISTS (SELECT * FROM {tablePrefix}_limits EXCEPT SELECT * FROM configured)
@@ -95,25 +97,23 @@ private def fits : String := s!"
   NOT EXISTS (SELECT 1 FROM demand AS d LEFT JOIN {tablePrefix}_limits AS l ON l.name = d.name
     WHERE l.name IS NULL OR d.units > l.capacity - ({heldUnits "d.name"}))"
 
-private def grant (execute : String → IO String) (resources : Std.HashSet String)
-    (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
-    IO ReservedGrant.Result := do
-  let binding ← IO.ofExcept (Binding.decode request.descriptor)
+private def demand (resources : Std.HashSet String) (descriptor : String) : IO (Array Charge) := do
+  let binding ← IO.ofExcept (Binding.decode descriptor)
   unless binding.demand.all (fun row => resources.contains row.name && row.units ≤ integerMax) do
     throw (IO.userError "SQLite resource demand requires configured names and signed 64-bit quantities")
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let rows := pairs (binding.demand.map fun row => (row.name, row.units))
+  return binding.demand
+
+private def namedGrant (resources : Std.HashSet String) (retirement : Bool) (call : Call) : IO String := do
+  let requested ← demand resources call.request.descriptor
+  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let rows := pairs (requested.map fun row => (row.name, row.units))
   let demand := s!"WITH demand(name, units) AS ({rows})"
-  let receipt := grantReceiptQuery tablePrefix key operation request descriptor
   let charges := s!"{demand}
     INSERT INTO {tablePrefix}_charges (request_id, generation, operation, resource, units)
-    SELECT '{key.request}', '{key.generation}', '{operation}', name, units FROM fresh_grant CROSS JOIN demand;"
-  let confirmed := s!"changes() = {binding.demand.size} AND {chargesMatch rows}"
-  let batch := insertGrant tablePrefix key operation request descriptor
-    (some s!"{demand} SELECT {fits}") (some (charges, confirmed))
-  Sql.parseReservedGrant (← execute s!"{batch}
-    SELECT COALESCE(({receipt}), 'reservation-refused');
-    COMMIT;")
+    SELECT '{call.key.request}', '{call.key.generation}', '{call.operation}', name, units FROM fresh_grant CROSS JOIN demand;"
+  let confirmed := s!"changes() = {requested.size} AND {chargesMatch rows}"
+  return ReservedSQLite.grantTransaction tablePrefix retirement call descriptor
+    s!"{demand} SELECT {fits}" (some (charges, confirmed))
 
 private def capacity (execute : String → IO String) : IO (Array Load) := do
   let answer ← execute s!"
@@ -190,9 +190,7 @@ public def decisionPage (sqlite database : System.FilePath) (lineage : LedgerLin
   let sql ← requests.mapM fun (key, offers) => do
     let mut statement := decision observe.isSome key
     for (_, op, request) in offers do
-      let bytes ← Sql.encodeDispatchDescriptor request.descriptor
-      let receipt := grantReceiptQuery tablePrefix key op request bytes
-      statement := statement ++ s!"\nSELECT COALESCE(({receipt}), 'unrecorded');"
+      statement := statement ++ "\n" ++ (← ReservedSQLite.lookupQuery tablePrefix ⟨key, op, request⟩)
     return statement
   let reply ← SQLiteHistory.queryPinned lineage sqlite database s!"
     BEGIN;
@@ -268,24 +266,39 @@ public def successfulDispatch (executable database : System.FilePath) (lineage :
                     WHERE singleton = 1 AND identity = X'{scope}')
     ), 'none');")
 
-/-- Reopen an existing named pool under the lineage observed at startup.
-Even the configuration transaction checks this original identity. -/
-public def openPinnedStore (executable database : System.FilePath) (pool : String) (limits : Array Limit)
-    (lineage : LedgerLineage) : IO ResourceReservation.Store := do
+private def pinned (executable database : System.FilePath) (pool : String) (limits : Array Limit)
+    (lineage : LedgerLineage) (retirement : Bool) :
+    IO (if retirement then Ledger else ResourceReservation.Store) := do
   unless lineage.domain == tablePrefix do throw (IO.userError "expected the named reservation ledger")
   IO.ofExcept (validateLimits pool limits)
-  let names := limits.map (·.name)
   let database ← absoluteDatabasePath database
-  let execute := queryPinned lineage executable database
   -- The caller observed this identity before opening the store. Verify
   -- the store's own path even when it names an alias of that observation.
   let lineage := atIdentity lineage.domain lineage.identity executable database
-  configure execute pool limits
-  return ⟨ReservedSQLite.mkStore tablePrefix lineage execute
-      (grant (queryPinnedLines lineage executable database) (Std.HashSet.ofList names.toList))
-      (resolveRecoverableUsing execute tablePrefix)
-      (readFromUsing execute s!"{tablePrefix}_requests"),
-    capacity execute, winnerWhileHeldUsing execute⟩
+  let execute := queryPinned lineage executable database
+  configure execute pool limits (!retirement)
+  let resources := Std.HashSet.ofArray (limits.map (·.name))
+  let authority := ReservedSQLite.mkStore tablePrefix lineage execute
+    (ReservedSQLite.grant (queryPinnedLines lineage executable database) (namedGrant resources false))
+    (resolveRecoverableUsing execute tablePrefix) (readFromUsing execute s!"{tablePrefix}_requests")
+  match (dependent := true) retirement with
+  | false => return ⟨authority, capacity execute, winnerWhileHeldUsing execute⟩
+  | true =>
+    ReservedSQLite.Retirement.enable executable database authority (namedGrant resources true)
+      (fun descriptor => discard (demand resources descriptor))
+
+/-- Reopen an existing named pool under the lineage observed at startup.
+Even the configuration transaction checks this original identity. -/
+public def openPinnedStore (executable database : System.FilePath) (pool : String) (limits : Array Limit)
+    (lineage : LedgerLineage) : IO ResourceReservation.Store :=
+  pinned executable database pool limits lineage false
+
+/-- Enable exact proposal retirement in the original named pool. This never
+provisions a replacement scope. Existing generic writers remain fenced but
+cannot distinguish a retirement; use the typed port to recover the decision. -/
+public def openRetirement (executable database : System.FilePath) (pool : String) (limits : Array Limit)
+    (lineage : LedgerLineage) : IO Ledger :=
+  pinned executable database pool limits lineage true
 
 /-- Open the local writer for one immutable configuration of named limits. -/
 public def openStore (executable database : System.FilePath) (pool : String) (limits : Array Limit) :
@@ -442,19 +455,17 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
   let before ← IO.ofExcept (ResourceReservation.Binding.decode old.request.descriptor)
   let after ← IO.ofExcept (ResourceReservation.Binding.decode next.request.descriptor)
   unless before.demand = after.demand do return false
-  let receipt := fun (call : Hydra.GrantProposal.Call UInt64 UInt64 String) => do
-    let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-    return grantReceiptQuery tablePrefix call.key call.operation call.request descriptor
-  let prior ← receipt old
-  let successor ← receipt next
+  let exact := exactDemand before.demand
+  let prior := ReservedSQLite.known tablePrefix old (← Sql.encodeDispatchDescriptor old.request.descriptor) false
   let bytes ← Sql.encodeDispatchDescriptor next.request.descriptor
+  let successor := ReservedSQLite.known tablePrefix next bytes false
   let eligible := "EXISTS (SELECT 1 FROM turnover_source)"
   let current := s!"FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE {keyCondition old.key "r."} AND r.state = 'pending' AND g.slot_held = 1"
-  let original := s!"{keyCondition old.key} AND operation = '{old.operation}'"
+  let original := ReservedSQLite.address old
   let result ← queryPinnedWrite lineage sqlite ledger #[
     s!"CREATE TEMP TABLE turnover_source AS SELECT 1 {current} AND g.operation = '{old.operation}'
-         AND ({prior}) = '{assignment}' AND {exactCharges old.request.descriptor}
+         AND {prior} = '{assignment}' AND {exact}
          AND {unrecordedGrant tablePrefix next.key next.operation} AND ({condition});",
     s!"UPDATE {tablePrefix}_grants SET slot_held = 0 WHERE {original} AND {eligible};",
     s!"INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
@@ -464,8 +475,8 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
     -- A suppressed release, insertion, winner change or charge must abort
     -- the whole transaction. A losing comparison did not enter this path.
     "CREATE TEMP TABLE turnover_check (ok INTEGER NOT NULL CHECK (ok = 1));",
-    s!"INSERT OR ROLLBACK INTO turnover_check VALUES (CASE WHEN NOT ({eligible}) OR (({prior}) = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
-         AND ({successor}) = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exactCharges next.request.descriptor})) THEN 1 ELSE 0 END);",
+    s!"INSERT OR ROLLBACK INTO turnover_check VALUES (CASE WHEN NOT ({eligible}) OR ({prior} = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
+         AND {successor} = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exact})) THEN 1 ELSE 0 END);",
     s!"SELECT {eligible};"]
   Sql.parseBoolIO "1" "0" "unexpected named assignment turnover result" result
 

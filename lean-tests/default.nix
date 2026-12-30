@@ -559,6 +559,8 @@ let
   check_lean --run ${./control/PositiveDiscovery.lean}
   check_lean --run ${./control/LiveAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean --run ${./gateways/ExecutorDirectory.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./gateways/NamedProposalRetirement.lean} \
+    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean ${./storage/PreparedPlacement.lean}
   mkdir "$TMPDIR/placement-retirement"
   check_lean --run ${./control/SQLiteProposalRetirement.lean} exercise \

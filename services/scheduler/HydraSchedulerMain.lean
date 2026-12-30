@@ -84,7 +84,7 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
       return advice
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once | --joint --once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once | --joint --once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once | --joint --once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once | --joint --once] | named-pins QUEUE_JSON [--proposal REQUEST GENERATION OPERATION] | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
 
 private def serve (address : String) (options : List String) : IO UInt32 := do
   let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) address
@@ -167,9 +167,13 @@ private def parseArgs : List String → Except String (IO UInt32)
     | "directory", _ => do
       let file :: rest := args | Hydra.Cli.failUsage usage
       return ExecutorDirectory.Command.runFile file rest
-    | "named-pins", _ => do
-      let [file] := args | Hydra.Cli.failUsage usage
-      return DurableQueue.Pins.runFile file
+    | "named-pins", [file] => .ok (DurableQueue.Pins.runFile file)
+    | "named-pins", [file, "--proposal", request, generation, operation] => do
+      let parse := Hydra.Sql.parseCanonicalUInt64
+      let (some req, some gen, some op) := (parse request, parse generation, parse operation)
+        | Hydra.Cli.failUsage usage
+      return DurableQueue.Pins.runFile file (some (⟨req, gen⟩, op))
+    | "named-pins", _ => Hydra.Cli.failUsage usage
     | "warm-pool", [file, "--inspect"] => .ok (WarmPool.inspectFile file)
     | "warm-pool", _ => once fun file => WarmPool.runFile file
     | "reconcile", [file, "--joint", "--once"] => .ok (jointVisit file true)

@@ -15,10 +15,12 @@ namespace Hydra.Completion.ReservedPostgres
 
 open Hydra.Sql.Postgres (Transaction)
 
-private def schema (schemaName : String) : String := s!"
+-- Launch-mode DDL must take its pool lock before touching the dependent
+-- tag table. Even CREATE INDEX IF NOT EXISTS takes a conflicting ShareLock.
+private def schema (schemaName : String) (poolBinding := "") : String := s!"
 CREATE TABLE IF NOT EXISTS {schemaName}.slot_pool (
   singleton boolean PRIMARY KEY CHECK (singleton), name bytea NOT NULL,
-  slots numeric(20, 0) NOT NULL CHECK (slots BETWEEN 0 AND 18446744073709551615));
+  slots numeric(20, 0) NOT NULL CHECK (slots BETWEEN 0 AND 18446744073709551615));{poolBinding}
 CREATE TABLE IF NOT EXISTS {schemaName}.slot_grants (
   request_id numeric(20, 0) NOT NULL, generation numeric(20, 0) NOT NULL,
   operation numeric(20, 0) NOT NULL, held boolean NOT NULL,
@@ -57,6 +59,23 @@ BEGIN
   SELECT slots INTO STRICT quota FROM {schemaName}.slot_pool WHERE singleton FOR UPDATE;
   IF EXISTS (SELECT 1 FROM {schemaName}.slot_grants
       WHERE (request_id, generation, operation) = (input_request, input_generation, input_operation)) THEN
+    -- A retained tag (even released) names one immutable comparison. Avoid
+    -- a placeholder write and generation lock, but only for ordinary writers.
+    -- Probe *after* locking the pool: a missed early read could otherwise keep
+    -- relation locks while waiting for the pool, inverting maintenance order.
+    IF current_setting('transaction_isolation') = 'read committed'
+        AND NOT row_security_active('{schemaName}.recoverable_requests')
+        AND NOT row_security_active('{schemaName}.recoverable_grants')
+        AND has_table_privilege('{schemaName}.recoverable_requests', 'SELECT')
+        AND has_table_privilege('{schemaName}.recoverable_requests', 'INSERT')
+        AND has_table_privilege('{schemaName}.recoverable_requests', 'UPDATE')
+        AND has_table_privilege('{schemaName}.recoverable_grants', 'SELECT')
+        AND has_function_privilege('{schemaName}.record_grant_request(numeric,numeric,numeric,numeric,text,bytea)', 'EXECUTE') THEN
+      SELECT {Postgres.classifyGrantReceipt "g" "input_claimant" "input_expected" "input_descriptor"} INTO STRICT receipt
+      FROM {schemaName}.recoverable_grants AS g
+      WHERE (g.request_id, g.generation, g.operation) = (input_request, input_generation, input_operation);
+      RETURN receipt;
+    END IF;
     RETURN {schemaName}.record_grant_request(input_request, input_generation, input_operation,
       input_claimant, input_expected, input_descriptor);
   END IF;
@@ -180,7 +199,7 @@ public def held (schemaName : String) (execute : Transaction) :
     held := held schemaName execute }
 
 private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transaction)
-    (pool : String) (slots : UInt64) (extension := "") : IO ReservedStore := do
+    (pool : String) (slots : UInt64) (extension := "") (poolBinding := "") : IO ReservedStore := do
   let schemaName := scope.sqlName
   let name ← Sql.encodeDispatchDescriptor pool
   let nameSql := Hydra.Sql.Postgres.sqlUtf8Bytes pool
@@ -195,7 +214,7 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
     END $check_pool$;
     SELECT concat(encode(name, 'hex'), ':', slots) FROM {schemaName}.slot_pool WHERE singleton;"
   unless (← execute
-      (Postgres.recoverableSchema scope ++ schema schemaName ++ extension ++ configure) false) == s!"{name}:{slots}" do
+      (Postgres.recoverableSchema scope ++ schema schemaName poolBinding ++ extension ++ configure) false) == s!"{name}:{slots}" do
     throw (IO.userError "PostgreSQL completion ledger already owns a different slot pool")
   return mkStore scope execute
     (grant schemaName execute)

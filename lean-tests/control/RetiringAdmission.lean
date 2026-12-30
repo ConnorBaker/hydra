@@ -24,7 +24,8 @@ private def inventory : LiveAdmission.Inventory UInt64 UInt64 String :=
 private def once (journal : Journal UInt64 UInt64 String) (ledger : Ledger) (policy : Call → IO Policy) :
     IO RetiringAdmission.Sweep := do
   let report ← IO.mkRef (none : Option RetiringAdmission.Sweep)
-  let .stopped ← RetiringAdmission.run journal ledger "fixture" 1 (pure inventory) (fun snapshot => pure snapshot.plan)
+  let .stopped ← RetiringAdmission.run journal ledger (LiveAdmission.unitCapacity ledger.pool "fixture" 1)
+    (pure inventory) (fun snapshot => pure snapshot.plan)
     policy (fun _ action => some <$> action) (pure .stop) (fun sweep => report.set (some sweep))
     | throw (IO.userError "the admission runner did not stop after one sweep")
   let some observed ← report.get | throw (IO.userError "the sweep supplied no observations")

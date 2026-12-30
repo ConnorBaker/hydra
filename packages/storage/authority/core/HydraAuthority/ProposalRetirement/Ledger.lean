@@ -5,11 +5,11 @@ public import HydraCompletionApi.Reserved
 
 namespace Hydra.ProposalRetirement
 
-/-- An exact first-grant operation in a unit-slot pool. -/
+/-- An exact grant operation in a reservation pool. -/
 public abbrev CallOf (Op Claimant Descriptor : Type) :=
   Hydra.GrantProposal.Call Op Claimant Descriptor
 
-/-- An exact first-grant operation in a unit-slot pool. -/
+/-- An exact grant operation in a reservation pool. -/
 public abbrev Call := CallOf UInt64 UInt64 String
 
 /-- One protected reservation history for a pool and all its grant writers.
@@ -32,7 +32,7 @@ public structure LedgerOf (Op Claimant Descriptor : Type)
   A capacity refusal leaves the operation available for a later attempt. -/
   submit : CallOf Op Claimant Descriptor → IO Submission
 
-/-- Concrete unit-slot reservation ledger using `UInt64` operations/claimants and `String` descriptors. -/
+/-- Concrete unit-slot or named reservation ledger using `UInt64` operations/claimants and `String` descriptors. -/
 public abbrev Ledger := LedgerOf UInt64 UInt64 String
 
 end Hydra.ProposalRetirement

@@ -111,7 +111,7 @@ private def scopeTurns (sqlite dir : System.FilePath) : IO Unit := do
   IO.FS.createDirAll dir
   let config : DurableQueue.Config := {
     sqlite := some sqlite, registrations := dir / "runs.sqlite", ledger := dir / "ledger.sqlite"
-    pool := "scopes", slots := 1, evaluationScopes := #["alpha", "beta"], registrationPageSize := some 1 }
+    pool := "scopes", mode := .unit 1, evaluationScopes := #["alpha", "beta"], registrationPageSize := some 1 }
   let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite config.registrations
   let register := fun (scope : String) (n : UInt64) => do
     let .accepted run ← evals.ensure scope.toUTF8 (toString n).toUTF8 ByteArray.empty (enrollment n)
@@ -1098,7 +1098,7 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
   for page in [none, some 1] do
     discard <| DurableQueue.run {
       sqlite := some sqlite, registrations, ledger, pool := "pages",
-      resourceLimits := some limits, evaluationScopes := #[], registrationPageSize := page } true
+      mode := .named limits, evaluationScopes := #[], registrationPageSize := page } true
     expect ((← journal.pending).size == 1 && (← store.authority.dispatch key).isNone)
       "recovered a scalar proposal against a joint registration"
   IO.FS.writeBinFile registrations snapshot

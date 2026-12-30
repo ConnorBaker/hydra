@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.EvidencedCompletion
 public import HydraCompletionApi.ReservedGrant
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.ReservedGrant
@@ -18,6 +18,27 @@ open Hydra.Completion
 namespace State
 
 variable {Allocation Context OperationId Claimant Claim Descriptor Reference Decision : Type*}
+
+/-- A positive receipt lookup determines the whole result of replay after any
+legal completion suffix. No relation between the two capacity views is needed:
+replay preserves the *later* view even on a mismatch or a recorded rejection.
+This does not authorize a writer or say that a previously granted dispatch is current. -/
+public theorem replay_of_lookup {Resource Quantity : Type*}
+    [DecidableEq Allocation] [DecidableEq OperationId] [DecidableEq Claimant]
+    [DecidableEq Claim] [DecidableEq Descriptor] [DecidableEq Decision]
+    [AddCommMonoid Quantity] [LE Quantity] [Fintype Resource] [DecidableLE Quantity]
+    {before after : State Allocation Context OperationId Claimant Claim Descriptor Decision}
+    (limit : Context → Resource → Quantity) (charge : Context → Allocation → Resource → Quantity)
+    (authorized eligible : Reservation.State Allocation Context →
+      Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
+    [DecidableRel authorized] [DecidableRel eligible]
+    (steps : Relation.ReflTransGen GrantRecovery.State.Step before.completion after.completion)
+    (key : Key) (op : OperationId) (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
+    {result : GrantRecovery.Result} (hit : before.completion.lookupGrantReceipt key op request = some result) :
+    after.reserveGrant limit charge authorized eligible key op request = (.grant result, after) := by
+  have kept := GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request hit
+  obtain ⟨row, stored, _⟩ := Option.map_eq_some_iff.mp kept
+  simp [reserveGrant, stored, after.completion.lookupGrantReceipt_agrees_with_replay key op request kept]
 
 /-- Forget the evidence while keeping the same allocation inventory and exact grants. -/
 public def forget (state : State Allocation Context OperationId Claimant Claim Descriptor (Evidenced.Decision Reference)) :

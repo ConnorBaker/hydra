@@ -8,7 +8,10 @@ after building the manual to inspect a claim, and check the provider assumptions
 
 The [observation-boundary study](observation-boundaries.md) asks which state can be derived, which
 operations commute and what service a pending call is owed. It includes a runnable Lean characterization,
-a named-queue stall and PostgreSQL experiments. The candidate SQL changes are not deployed.
+a named-queue stall and PostgreSQL experiments. The [implementation follow-up](observation-boundaries.md#implementation-follow-up-2026-12-30-parent-c5bde5aaa)
+adopts explicit [pinned SQLite retirement](../manual/HydraDocs/Deployment/Queue.lean#L24), exact guarded completion
+and the locked-tag PostgreSQL replay variant. The [wait register](postgres-progress.md) distinguishes rejected
+optimizations from the reproduced launch-store reopen cycle (L10). Neither route loss nor a read-only proposal observation authorizes withdrawal.
 
 ## Horizontal reductions since Campaign 30
 
@@ -21,13 +24,13 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   positional registered prefix and callbacks. Do not substitute the sequential proof: a later intent
   can already be durable when an earlier conflict stops callbacks. Read-only accounting can discard its
   old checkpoint before polling; a coordinator promising a retry point cannot.
-- [Reservation and completion](../manual/HydraDocs/Implementation/Completion.lean#L70): retirement and
+- [Reservation and completion](../manual/HydraDocs/Implementation/Completion.lean#L85): retirement and
   comparison are alternatives for one immutable operation binding. A row before commit is insufficient.
   Check the native commit result or the adapter's final confirmation; recover uncertain effects by identity.
 - [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L111):
   the request determines the response type. Validate the wire kind, position and byte bounds separately.
   Reindex charges by name without equating absence to an explicit zero.
-- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L158): an acquisition must refer to
+- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L168): an acquisition must refer to
   the held winner and exact occurrence. It does not establish physical entry, exit or release.
 
 - [Registry ownership](../manual/HydraDocs/Recovery.lean#L115): check the ordered assignment per shared
@@ -35,16 +38,16 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Inspect generated code too: the old negative separation guard was recomputed inside the field scan.
 - [Exact closures](../manual/HydraDocs/Implementation/Stores.lean#L116): mark on discovery, not expansion.
   Reject dangling references even when metadata and the offered answer both omit the target. See the
-  manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L102).
+  manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L118).
 - [Evidence boundaries](../manual/HydraDocs/Deployment.lean#L251): distinguish intent, authenticated
   reply and sealed roster. A downstream transport must independently retain its original handles and
   establish its writer identity. Loss of a local record does not establish freshness.
 
 - [Nix documents](../manual/HydraDocs/Implementation/Stores.lean#L85): preserve duplicates when indexing. The CLI reads the first;
   checked evidence requires exactly one. Keep the original work and document together through terminal replay.
-- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L122):
+- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L132):
   interpret checked fields once. A command fixes the reply type, not the peer, invocation or commitment.
-- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L126): share a winner only inside one generation snapshot.
+- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L136): share a winner only inside one generation snapshot.
   Keep each comparison and hold, and check the later success receipt independently.
 
 - [Direct first fit](../manual/HydraDocs/Implementation/Placement.lean#L98) and [ordered worker requests](../manual/HydraDocs/Implementation/Stores.lean#L89):
@@ -52,7 +55,7 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Keep advisory prices, malformed-input behavior, and independent destination checks.
 - [Serial capture and raw journal batching](../manual/HydraDocs/Implementation/Evaluation.lean#L103): a stream callback
   needs its own receipt. The overlap law is about final state and contents at one history, not isolation.
-- [PostgreSQL waits and transfer recovery](../manual/HydraDocs/Deployment/Queue.lean#L96): distinguish a detected
+- [PostgreSQL waits and transfer recovery](../manual/HydraDocs/Deployment/Queue.lean#L109): distinguish a detected
   cycle, a waiter, a stale progress report and a committed but interrupted producer. Expansion remains fenced.
   Old work retains exactly its old alternatives; compare the complete current roster separately. See the
   [controlled schedules and limitations](postgres-progress.md).

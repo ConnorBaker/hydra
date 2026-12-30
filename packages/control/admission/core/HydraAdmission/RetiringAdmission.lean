@@ -125,12 +125,13 @@ private def grantView {Op Claimant Descriptor : Type} [Ord Op] [Std.TransOrd Op]
 tombstones. Ask the policy about a withdrawal only after a successful
 unrecorded read. The caller establishes permission for the irreversible
 withdrawal through the authority's commit. Ordinary submission uses the
-existing current authorization callback. A later sweep rereads tombstones
+original capacity, eligibility and authorization checks of `runUsing`.
+A later sweep rereads tombstones
 from the unchanged caller journal. -/
 public def run {Op Claimant Descriptor : Type}
     [Ord Op] [Std.TransOrd Op] [Std.LawfulEqOrd Op] [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal Op Claimant Descriptor) (ledger : LedgerOf Op Claimant Descriptor)
-    (resource : String) (limit : Nat)
+    (capacity : IO (LiveAdmission.CapacityView Descriptor))
     (inventory : IO (LiveAdmission.Inventory Op Claimant Descriptor))
     (planner : Snapshot → IO (Except String Snapshot.Plan))
     (pendingPolicy : CallOf Op Claimant Descriptor → IO Policy)
@@ -138,6 +139,7 @@ public def run {Op Claimant Descriptor : Type}
     (waitNext : IO AdmissionLoop.Next) (observe : Sweep Op Claimant Descriptor → IO Unit)
     (observePlanning : Option (Planning.Observer Op Claimant Descriptor String) := none)
     (refine : Option (Planning.OfferedRefinement Op Claimant Descriptor) := none)
+    (eligible : Option (IO (CallOf Op Claimant Descriptor → IO Bool)) := none)
     (routes : IO (LiveAdmission.Routes Op Claimant Descriptor) := pure fun _ => true) :
     IO AdmissionLoop.Exit := do
   let current ← IO.mkRef (none : Option (Projection Op Claimant Descriptor))
@@ -153,7 +155,7 @@ public def run {Op Claimant Descriptor : Type}
       match view.exact call with
       | some .retired => false
       | _ => true }
-  LiveAdmission.run projected (grantView ledger current) resource limit (do
+  LiveAdmission.runUsing projected (grantView ledger current) capacity (do
     let frame ← inventory
     let view := (← current.get).getD {}
     return { frame with work := frame.work.map fun work =>
@@ -171,6 +173,6 @@ public def run {Op Claimant Descriptor : Type}
       return next)
     (fun admission => do
       let view := (← current.get).getD {}
-      observe ⟨view.events, admission⟩) observePlanning refine routes
+      observe ⟨view.events, admission⟩) observePlanning refine eligible routes
 
 end Hydra.Controller.RetiringAdmission

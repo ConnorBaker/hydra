@@ -296,10 +296,11 @@ public theorem grant_then_retire (state : S) (call : Call) (assignment : Authori
       some assignment) :
     let submitted := submit limit charge authorize eligible state call
     submitted.1 = .grant (.grant (.recorded (.granted assignment))) ∧
+      lookup submitted.2 call = some (.comparison (.recorded (.granted assignment))) ∧
       (∀ permitted, retire submitted.2 call permitted =
         (.observed (.comparison (.recorded (.granted assignment))), submitted.2)) ∧
-      submitted.2.authority.reservation.held =
-        state.authority.reservation.held ∪ call.request.descriptor.allocations.toFinset ∧
+      submitted.2.authority.reservation = { state.authority.reservation with
+        held := state.authority.reservation.held ∪ call.request.descriptor.allocations.toFinset } ∧
       submitted.2.authority.completion.pendingDispatch call.key =
         some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ := by
   have noDec := (lookup_missing state call).mp missing
@@ -315,9 +316,9 @@ public theorem grant_then_retire (state : S) (call : Call) (assignment : Authori
     simp [accepted, lookup, updateKey, GrantRecovery.Record.classify]
   obtain ⟨held, dispatch⟩ := state.authority.fresh_grant_installs limit charge authorize eligible
     call.key call.operation call.request assignment fresh accepted
-  exact ⟨by simp [submit, missing, accepted],
+  exact ⟨by simp [submit, missing, accepted], seen,
     fun permitted => retire_of_lookup_some _ _ permitted seen,
-    by rw [authEq]; exact congrArg Reservation.State.held held,
+    by rw [authEq]; exact held,
     by rw [authEq]; exact dispatch⟩
 
 /-- If retirement commits first, any delayed original remains fenced.
@@ -336,8 +337,8 @@ public theorem retire_then_alternative (state : S) (old replacement : Call)
     submit limit charge authorize eligible retired old = (.retired, retired) ∧
       changed.1 = .grant (.grant (.recorded (.granted assignment))) ∧
       lookup changed.2 old = some .retired ∧
-      changed.2.authority.reservation.held =
-        state.authority.reservation.held ∪ replacement.request.descriptor.allocations.toFinset ∧
+      changed.2.authority.reservation = { state.authority.reservation with
+        held := state.authority.reservation.held ∪ replacement.request.descriptor.allocations.toFinset } ∧
       changed.2.authority.completion.pendingDispatch old.key =
         some ⟨replacement.operation, replacement.request.claimant, assignment,
           replacement.request.descriptor⟩ := by
@@ -347,7 +348,7 @@ public theorem retire_then_alternative (state : S) (old replacement : Call)
     apply (lookup_missing _ _).mpr
     rw [fresh_retirement_state state old oldMissing]
     simp [updateKey, different, (lookup_missing _ _).mp replacementMissing]
-  have installed := grant_then_retire limit charge authorize eligible (retire state old true).2
+  obtain ⟨installed, _, _, held, dispatch⟩ := grant_then_retire limit charge authorize eligible (retire state old true).2
     replacement assignment stillMissing
     (by simpa [retire_preserves_authority] using ready)
     (by simpa [retire_preserves_authority] using assigned)
@@ -360,9 +361,9 @@ public theorem retire_then_alternative (state : S) (old replacement : Call)
       rw [submit_preserves_retirements, fresh_retirement_state state old oldMissing]
       simp [State.retirements, updateKey]
     simpa using lookup_retirement old stored
-  exact ⟨submit_retired limit charge authorize eligible _ old retired, installed.1,
-    preservesOld, by simpa [retire_preserves_authority] using installed.2.2.1,
-    by simpa only [sameGeneration] using installed.2.2.2⟩
+  exact ⟨submit_retired limit charge authorize eligible _ old retired, installed,
+    preservesOld, by simpa [retire_preserves_authority] using held,
+    by simpa only [sameGeneration] using dispatch⟩
 
 end
 

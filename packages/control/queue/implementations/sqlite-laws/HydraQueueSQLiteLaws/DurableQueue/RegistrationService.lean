@@ -47,6 +47,30 @@ variable {sqlite registrations : System.FilePath} {scopes : Array String}
     {limits : Limits} {binding : RegistrationBinding} {policy : Option RealizationEligibility.Policy}
     {routes : Routes} {journal : Log} {authority : Store} {call : Call} {s t : World}
 
+/-- Every configured withdrawal in a successful named preflight has both an
+exact caller preparation (possibly since settled) and an affirmative enrollment
+check. These are ordered observations, not a grant, a fence or a joint snapshot. -/
+public theorem checked_withdrawals {enrolled : Call → IO Bool} {calls : Array Withdrawal}
+    (run : checkPrepared journal enrolled calls s = .ok () t) :
+    ∀ row ∈ calls, ∃ a seen b c,
+      journal.lookup row.call.key row.call.operation a = .ok seen b ∧
+      seen.prepared = some row.call ∧ enrolled row.call b = .ok true c := by
+  apply Triple.of_ok run
+  unfold checkPrepared ensure
+  vcgen invariants · fun pref _ _ _ =>
+    ∀ row ∈ pref, ∃ a seen b c,
+      journal.lookup row.call.key row.call.operation a = .ok seen b ∧
+      seen.prepared = some row.call ∧ enrolled row.call b = .ok true c
+  case vc1 h => cases h
+  case vc2 ih _ row mem =>
+    simp only [Std.Internal.ForIn.toList_array, Array.mem_toList_iff] at ih
+    exact ih row mem
+  case vc3 ih _ lookup same _ _ allowed ok row mem =>
+    rcases List.mem_append.mp mem with old | last
+    · exact ih row old
+    · cases List.mem_singleton.mp last
+      exact ⟨_, _, _, _, lookup, eq_of_beq same, ok ▸ allowed⟩
+
 /-- A submission observation in the named, paged queue with no withdrawals.
 The inner planner action uses live admission's reserve-then-grant store. -/
 public def Submitted (sqlite registrations : System.FilePath) (scopes : Array String)

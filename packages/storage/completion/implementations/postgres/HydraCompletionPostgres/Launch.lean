@@ -357,7 +357,8 @@ private def bindPoolMode (pool : String) (slots : UInt64) (mode : AuthorityMode)
   let (scope, identity) ← modeLiterals mode
   -- The surrounding schema transaction serializes first provisioning.
   -- An existing row without a route scope belongs to the fixed authority.
-  return s!"ALTER TABLE {table}.slot_pool ADD COLUMN IF NOT EXISTS launch_route_scope text,
+  return s!"
+    ALTER TABLE {table}.slot_pool ADD COLUMN IF NOT EXISTS launch_route_scope text,
       ADD COLUMN IF NOT EXISTS launch_route_authority text;
     INSERT INTO {table}.slot_pool (singleton, name, slots, launch_route_scope, launch_route_authority)
     VALUES (true, {name}, {slots}, {scope}, {identity}) ON CONFLICT (singleton) DO NOTHING;
@@ -376,7 +377,7 @@ public def openWith (authority : LaunchAuthority) (pool : String) (slots : UInt6
     IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) := do
   let execute := authority.transaction
   let binding ← bindPoolMode pool slots authority.mode
-  let store ← ReservedPostgres.openAt scope execute pool slots (schema .status ++ binding)
+  let store ← ReservedPostgres.openAt scope execute pool slots (schema .status) (poolBinding := binding)
   return (store, launchJournal .status execute none)
 
 private def poolCondition (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do

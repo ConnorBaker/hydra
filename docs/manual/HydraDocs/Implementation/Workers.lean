@@ -30,6 +30,8 @@ import HydraWorkerLaws.SupervisedExecution
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmission.AdmissionLoop
 import HydraQueueSQLite.DurableQueue
+import HydraQueueSQLite.DurableQueue.Pins
+import HydraAdmission.RetiringAdmission
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLiteLaws.DurableQueue.RegistrationService
 import HydraQueueSQLite.DurableQueue.Cursor
@@ -93,8 +95,16 @@ Queue admission and execution
 Recovers pending journal preparations before planning fresh batches across interleaved evaluation and realization registrations, supporting inline or bounded remote gRPC planning (`planRemoteBefore`), named capacity vectors, and file-backed wake hints (`SweepWake.Gate`).
 :::
 
+:::definition "named-retirement-adapter" (parent := "queue-admission-implementation") (uses := "prepared-offer-recovery") (lean := "Hydra.Controller.DurableQueue.Pins.runFile, Hydra.Controller.DurableQueue.Capacity.Mode.Withdrawals, Hydra.Controller.DurableQueue.checkPrepared, Hydra.Completion.ResourceReservedSQLite.openRetirement, Hydra.Controller.RetiringAdmission.run")
+The configuration's capacity mode selects a unit array or a named policy with history and activation. A selected proposal is an observation of the caller journal only. In one protected SQLite history the authority retains the exact retirement or the original grant comparison. Only a confirmed retirement removes a pending call from the sweep's view and excludes its operation from fresh offers. It neither deletes the preparation nor creates a grant receipt. Submission still uses live capacity, enrollment, routes and eligibility. This assumes stable bindings, canonical supported descriptors, intact tables and triggers and a single fenced writer history through commit. A writable copy with identical pins breaks the assumption.
+:::
+
+:::theorem "named-retirement-preflight" (parent := "queue-admission-implementation") (uses := "named-retirement-adapter") (lean := "Hydra.Controller.DurableQueue.ReportGrant.checked_withdrawals")
+For each row of a successful `checkPrepared` traversal, the caller lookup returned that exact preparation, possibly since settled, and the subsequent enrollment check returned true for that call. This proves coverage of the configured calls, not a joint snapshot, the truth of either provider, or permission to retire.
+:::
+
 :::theorem "fresh-admission-after-error" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, sqlite-report-admission") (lean := "Hydra.Controller.AdmissionLoop.recoverPending_covers, Hydra.Controller.DurableQueue.RealizationEligibility.Policy.allows_iff, Hydra.Controller.NamedEvaluationMaterialization.Postgres.accepted")
-Initial recovery covers every pending call and isolates authorization errors from subsequent distinct generations; realization eligibility checks provisioned routes, outputs, and supported systems (`allows_iff`), while PostgreSQL admission locks winning `pending` evaluations before stream sealing (`Postgres.accepted`).
+A completed, uninterrupted `recoverPending` observes recovery for every call in its supplied inventory. Under retirement this is the projected inventory. For a realization, `allows_iff` requires successful selection for that call and a successful response from its configured resolver. If PostgreSQL `accept` with a supplied prior position returns successfully, preflight succeeded, the exact range and citation produced the statement and the writer callback answered `accepted`. This includes exact ticket replay after replacement; it does not establish current producer authority, locking, stream sealing or durability.
 :::
 
 :::definition "headless-named-realization-consumer" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, postgres-named-capacity-ledger, named-authority-exchange, grpc-method-lookup") (lean := "Hydra.Semantics.KeysetScan.readRound, Hydra.Completion.ResourceReservedSQLite.heldRound, Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Agent.ExecutionAuthority.openManagedWorkerAt")

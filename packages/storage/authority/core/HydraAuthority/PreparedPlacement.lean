@@ -1,7 +1,6 @@
 module
 
 public import HydraAuthority.ProposalRetirement
-import all HydraAuthority.ProposalRetirement
 
 /-!
 A prepared placement is an outstanding obligation until the caller recovers
@@ -152,27 +151,15 @@ public theorem committed_offer_recovers_after_withdrawal (state : Authority) (of
     let localCaller : Local := ⟨offer, none⟩
     let recovered := localCaller.observe offer (.ok (ProposalRetirement.lookup retirement.2 offer) : Read Unit)
     recovered.resolution = some (.comparison (.granted assignment)) ∧
-      retirement.2.authority.reservation.held =
-        state.authority.reservation.held ∪ offer.request.descriptor.allocations.toFinset ∧
+      retirement.2.authority.reservation = { state.authority.reservation with
+        held := state.authority.reservation.held ∪ offer.request.descriptor.allocations.toFinset } ∧
       retirement.2.authority.completion.pendingDispatch offer.key =
         some ⟨offer.operation, offer.request.claimant, assignment, offer.request.descriptor⟩ := by
   intro committed retirement localCaller recovered
-  obtain ⟨_, retires, held, dispatch⟩ := grant_then_retire limit charge authorize eligible state offer
+  obtain ⟨_, found, retires, held, dispatch⟩ := grant_then_retire limit charge authorize eligible state offer
     assignment missing ready assigned
   have same : retirement.2 = committed := congrArg Prod.snd (retires permitted)
-  have found : ProposalRetirement.lookup committed offer = some (.comparison (.recorded (.granted assignment))) := by
-    have closed := congrArg Prod.fst (retires false)
-    change (ProposalRetirement.retire committed offer false).1 =
-      .observed (.comparison (.recorded (.granted assignment))) at closed
-    cases lookup : ProposalRetirement.lookup committed offer with
-    | some decision =>
-      have := ProposalRetirement.retire_of_lookup_some committed offer false lookup
-      rw [this] at closed
-      exact congrArg some (by injection closed)
-    | none =>
-      rw [ProposalRetirement.retirement_declined committed offer lookup] at closed
-      cases closed
-  exact ⟨by simp [recovered, localCaller, Caller.observe, recover, same, found],
+  exact ⟨by simp [recovered, localCaller, Caller.observe, recover, same, committed, found],
     same ▸ held, same ▸ dispatch⟩
 
 /-- If withdrawal wins authority, a later read of the fence settles the
@@ -195,16 +182,20 @@ public theorem withdrawn_offer_unblocks_alternative (state : Authority) (old rep
     let next := ProposalRetirement.submit limit charge authorize eligible withdrawn replacement
     lost.pending = some old ∧ recovered.pending = none ∧ recovered.resolution = some .retired ∧
       next.1 = .grant (.grant (.recorded (.granted assignment))) ∧
-      ProposalRetirement.submit limit charge authorize eligible next.2 old = (.retired, next.2) := by
+      ProposalRetirement.submit limit charge authorize eligible next.2 old = (.retired, next.2) ∧
+      next.2.authority.reservation = { state.authority.reservation with
+        held := state.authority.reservation.held ∪ replacement.request.descriptor.allocations.toFinset } ∧
+      next.2.authority.completion.pendingDispatch old.key = some ⟨replacement.operation,
+        replacement.request.claimant, assignment, replacement.request.descriptor⟩ := by
   intro withdrawn localCaller lost recovered next
-  obtain ⟨_, accepted, after, _, _⟩ := retire_then_alternative limit charge authorize eligible state
+  obtain ⟨_, accepted, after, held, dispatch⟩ := retire_then_alternative limit charge authorize eligible state
     old replacement oldMissing replacementMissing sameGeneration differentOperation assignment ready assigned
   have fence := (retire_fresh state old oldMissing).2.1
   have observed : recovered.resolution = some .retired := by
     simp [recovered, lost, localCaller, Caller.observe, recover, withdrawn, fence]
   exact ⟨by simp [lost, localCaller, Caller.observe, recover, Caller.pending],
     by simp [Caller.pending, observed], observed, accepted,
-    submit_retired limit charge authorize eligible _ old after⟩
+    submit_retired limit charge authorize eligible _ old after, held, dispatch⟩
 
 end AuthorityCuts
 

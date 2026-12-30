@@ -380,7 +380,7 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
   let limits : Array ResourceReservation.Limit := #[⟨"A", 1⟩, ⟨"B", 1⟩, ⟨"shared", shared⟩]
   let config : DurableQueue.Config := {
     sqlite := some sqlite, registrations, ledger, pool := "pool",
-    resourceLimits := some limits, evaluationScopes := #["jobs"] }
+    mode := .named limits, evaluationScopes := #["jobs"] }
   let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
   let jobs ← SQLiteRealizationRegistration.openRegistration sqlite registrations
     DurableQueue.firstRealization DurableQueue.lastRealization
@@ -545,7 +545,7 @@ private def batch (sqlite bin dir : System.FilePath) (iets builder system : Stri
     #[⟨"A", pairs⟩, ⟨"B", pairs⟩, ⟨"shared", 2 * pairs⟩]
   let config : DurableQueue.Config := {
     sqlite := some sqlite, registrations, ledger, pool := "pool",
-    resourceLimits := some limits, evaluationScopes := #["jobs"],
+    mode := .named limits, evaluationScopes := #["jobs"],
     remotePlanner := some { host := "localhost", port := 1 } }
   let trace ← IO.mkRef #[]
   -- Both policies use the same adapter seam. No network hop in either timing.

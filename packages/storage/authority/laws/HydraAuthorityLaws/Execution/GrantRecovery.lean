@@ -66,6 +66,23 @@ public theorem resolve_commits_iff (state : State Outcome) (key : Key) (assignme
     by_cases eq : assignment = assigned <;> by_cases same : outcome = recorded <;>
       simp [State.resolve, atKey, eq, same]
 
+/-- An eligible first decision is characterized by both its exact target and
+its frame. A provider checking only its returned row still owes preservation
+of all other generations. -/
+public theorem resolve_target_and_frame {s t : State Outcome} {k : Key} {a : Assignment} {d : Outcome}
+    (pending : s k = .pending (some a)) :
+    s.resolve k a d = (.committed, t) ↔
+      t k = .terminal a d ∧ ∀ j, j ≠ k → t j = s j := by
+  simp only [State.resolve, pending, ite_true, Prod.mk.injEq, true_and]
+  constructor
+  · rintro rfl
+    exact ⟨Function.update_self _ _ _, fun _ h => Function.update_of_ne h _ _⟩
+  · rintro ⟨target, frame⟩
+    funext j
+    by_cases same : j = k
+    · subst j; rw [Function.update_self, target]
+    · rw [Function.update_of_ne same, frame j same]
+
 /-- A recorded decision recognizes exact replay and detects changed outcomes. -/
 public theorem resolve_recorded (state : State Outcome) (key : Key) (assignment : Assignment)
     (recorded outcome : Outcome) (terminal : state key = .terminal assignment recorded) :

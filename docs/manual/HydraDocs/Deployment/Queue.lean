@@ -19,7 +19,20 @@ The scheduler admits registered work. Run `nix run .#hydra-headless-example` on 
 tag := "reconciliation-deployment"
 %%%
 
-`nix run .#hydra-scheduler -- reconcile ./queue.json [--once]` serves one {bpref "durable-queue-admission"}[admission scope]. Set `"wakeOnRegistrationChange": true` to skip one poll wait on registration mtime changes, `"withdrawals": []` for retirement-aware admission, `"resourceLimits"` for named capacity (replacing scalar `slots`), and `"registrationPageSize": 1..256` for bounded round-robin scans.
+`nix run .#hydra-scheduler -- reconcile ./queue.json [--once]` serves one {bpref "durable-queue-admission"}[admission scope]. Set `"wakeOnRegistrationChange": true` to skip one poll wait on registration mtime changes, `"resourceLimits"` for named capacity (replacing scalar `slots`), and `"registrationPageSize": 1..256` for bounded round-robin scans.
+
+## Retire a prepared SQLite offer
+%%%
+tag := "queue-retirement-deployment"
+%%%
+
+If a prepared call to A has no known comparison, that generation can exclude B even after capacity returns. Draining A, losing a reply, or observing no receipt does not authorize a different placement. Restore A or use the following explicit policy. Never delete the preparation or edit the grant tables to unblock the queue.
+
+1. For a named queue, stop old issuers and use the same protected registration source, ledger, activation and configuration on all replicas. Set a nonempty `reportAuthority` label for {ref "scheduler-reports-deployment"}[admission reports]. From the report take the decimal request, generation and operation. Run `hydra-scheduler named-pins ./queue.json --proposal REQUEST GENERATION OPERATION` on the ledger host. This reads one pending first preparation; plain `named-pins` still prints only the two pins. Protect the output as carefully as the original work descriptor. It can contain sensitive inputs. An unsettled caller row can coexist with an authoritative comparison or retirement.
+2. Independently check history, scope, owner, operation, and the entire charged descriptor. If authorized to fence that operation permanently, put the returned object under `withdrawals` in the queue configuration: `{"history":"…","scope":"…","calls":[…]}`. Preserve the original worker roster and registration scopes. The {bpref "named-retirement-preflight"}[preflight] checks all requested bindings. Effects then commit per operation, not as a batch. A racing grant can win; that leaves its dispatch and charge intact. The policy grants no permission to stop an execution or release a hold.
+3. Run `hydra-scheduler reconcile ./queue.json --once`. Look for `"status":"retired"` at the `retirementLookup` or `withdrawal` stage for the exact call. A stage name alone does not identify the decision. A failed reply can hide a committed effect. Reopen the same history; retry with the original permission while it remains valid, or use the same pins with `"calls":[]` to recover decisions without authorizing new withdrawals. An empty list alone does not prevent retry of a still-live proposal. Neither a successful sweep nor the read-only selector confirms retirement. A distinct eligible alternative still needs a planning opportunity and a successful grant.
+
+For a unit-slot queue the existing `withdrawals` array remains the only format; its entries contain `request`, `generation`, `operation`, `claimant` (canonical unsigned decimal strings) and `descriptor`. Do not pass a unit array to a named issuer. Once enabled, keep retirement-aware admission on every restart, even with no new permissions. The {bpref "named-retirement-adapter"}[adapter] retains caller rows and reads decisions for them on each sweep; `registrationPageSize` does not bound that work. This is not withdrawal of a subscriber, a joint-consumer claim or a granted assignment.
 
 # Admitting retained PostgreSQL work
 %%%
@@ -103,6 +116,8 @@ SELECT pid, application_name, state, wait_event_type, wait_event,
 FROM pg_stat_activity
 WHERE datname = current_database() AND pid <> pg_backend_pid();
 ```
+
+A PostgreSQL launch issuer reopening its pool can contend with a fresh grant. Even an existing index takes a table lock during `CREATE INDEX IF NOT EXISTS`. Use matching upgraded binaries for every opener: the launch binding must precede the tag index. Otherwise an opener waiting to alter the pool can block the grant that would let it proceed. Stop older openers before upgrade. An aborted transaction and a missing commit reply are different observations. Recover the latter by exact lookup on the protected history.
 
 A blocked backend need not form a cycle. Look for a `40P01` victim in the database logs, distinguish lock refusal (`55P03`) and cancellation (`57014`), and check for client-pool exhaustion, store transfer and a missing writer separately. A snapshot without blockers does not rule out an earlier cycle. Use bounded lock waits appropriate to the installation. Retry only an aborted operation under its original identity. An unanswered commit requires authoritative readback or the supported exact retry.
 
