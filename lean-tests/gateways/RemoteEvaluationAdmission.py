@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -390,6 +391,46 @@ def queue_scenario(scheduler, phase, work, sqlite, port, launches, gate):
     print("headless evaluator consumes a bounded named grant, streams before exit, and recovers exact release")
 
 
+STREAM_ATTEMPT = "FROM hydra_eval_attempts WHERE invocation = '57' AND number = '1'"
+
+
+def producer_sealed(journal):
+    # Only this observation can be retried. In particular, never reissue a
+    # write on an unavailable reply from the fault-injecting CLI below.
+    try:
+        # The outer poll owns the wait. Never block a sample on the writer.
+        with contextlib.closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            (count, outcome), = db.execute(f"SELECT next_ordinal, outcome {STREAM_ATTEMPT}")
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+            return False
+        raise
+    if outcome is None:
+        return False
+    if (count, outcome) != (484, b'"completed"'):
+        raise AssertionError((count, outcome))
+    return True
+
+
+def await_producer_seal(journal):
+    # The polling helper bounds the start of each sample, not its return.
+    budget = 45
+    deadline = time.monotonic() + budget
+
+    def sealed():
+        # Keep the same process deadline as the other SQLite probes. Use
+        # the SQLite error code rather than parsing localized CLI text.
+        result = subprocess.check_output([sys.executable, __file__, "--seal", journal], timeout=5)
+        assert result in (b"waiting\n", b"sealed\n"), result
+        if result != b"sealed\n":
+            return False
+        if time.monotonic() >= deadline:
+            raise RuntimeError("fixture timed out: producer seal")
+        return True
+
+    await_observation(sealed, "producer seal", timeout=budget)
+
+
 def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
     work = root / "headless-reports"
     work.mkdir()
@@ -473,7 +514,7 @@ sys.stdout.buffer.write(answer.stdout)
     journal = root / "reports.sqlite"
     frontier = "SELECT next_ordinal FROM hydra_queue_report_cursor;"
     marker = "SELECT report_count, CAST(outcome AS TEXT) FROM hydra_queue_report_cursor;"
-    producer = "FROM hydra_eval_attempts WHERE invocation = '57' AND number = '1'"
+    producer = STREAM_ATTEMPT
     rows = "SELECT CAST(evidence AS TEXT) FROM hydra_realization_intents ORDER BY request_id;"
     checkpoints = "SELECT observation FROM hydra_queue_materialized_grants;"
     held = "SELECT slot_held FROM hydra_resource_reserved_grants WHERE operation = '41';"
@@ -581,7 +622,7 @@ sys.stdout.buffer.write(answer.stdout)
     assert sql(journal, f"SELECT outcome IS NULL {producer}") == "1"
     unblock(gate)
 
-    await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal", timeout=45)
+    await_producer_seal(journal)
     # A wider retry can finish only the accepted row, without borrowing
     # the new producer marker or advancing over an unaccepted answer.
     settings["materialization"]["reportPage"] = 2
@@ -809,4 +850,7 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None, scheduler=
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if len(sys.argv) == 3 and sys.argv[1] == "--seal":
+        print("sealed" if producer_sealed(Path(sys.argv[2])) else "waiting")
+    else:
+        main(*sys.argv[1:])

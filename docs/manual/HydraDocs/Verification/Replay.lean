@@ -24,7 +24,11 @@ tag := "check-report-ranges"
 tag := "check-report-backlog"
 %%%
 
-`RemoteEvaluationAdmission.py` tests lost registration reply recovery, held-grant revisits across 15 `--once` vs. continuous multi-page sweeps (484 rows, identical digests/keys/markers), and bounded dual-seek SQLite paging over archived 83,739-row release journals (79,331 jobs, 4,408 diagnostics).
+`RemoteEvaluationAdmission.py` loses a committed registration reply and checks that the same realization key and grant survive replay. A busy SQLite read while waiting for the producer seal is inconclusive, not permission to retry a write. The fixture must observe the completed 484-report attempt within the original wait.
+
+Starting at ordinal 4, three `--once` passes each commit 32 reports while held visits rotate through operations 42, 43 and 42. A continuous consumer drains the remaining twelve pages. The fixture checks all fifteen frontiers, all retained report bytes against the journal, the terminal marker and the selected reports at ordinals 99 and 483.
+
+The comparison of fifteen `--once` passes with continuous consumption and the audit of two archived release journals (79,331 jobs and 4,408 nonfatal diagnostics per invocation) were [separate experiments](https://github.com/ConnorBaker/hydra/blob/da46767d27ff93d5b35275ccc3f2b09fbc0a6553/docs/manual/HydraDocs/Verification/Replay.lean#L69-L79), not assertions of this fixture.
 
 # Framing, identity, and replay checks
 
