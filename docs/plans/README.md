@@ -6,6 +6,10 @@ The rendered roadmap lists every `open-obligation` from the Blueprint. A checked
 establish that a deployment supplies its premises. Use `lake exe vbp query --site _out/site/html-multi status LABEL`
 after building the manual to inspect a claim, and check the provider assumptions in its statement.
 
+The [observation-boundary study](observation-boundaries.md) asks which state can be derived, which
+operations commute and what service a pending call is owed. It includes a runnable Lean characterization,
+a named-queue stall and PostgreSQL experiments. The candidate SQL changes are not deployed.
+
 ## Horizontal reductions since Campaign 30
 
 Follow the observation across its producers, adapters, consumers and laws. Compare the cost of the whole

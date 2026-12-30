@@ -59,7 +59,7 @@ Lean cancellation during polling signals readers to stop. The launcher fixture c
 
 * *Accounting.* Upstream combines recent elapsed time and shares (`subprojects/hydra-queue-runner/src/state/jobset.rs`) with other ranking signals (`subprojects/hydra-queue-runner/src/state/step_info.rs`). Adding 10 s then 20 s at one timestamp charges 30 s in its accumulator (`subprojects/hydra-queue-runner/src/state/jobset.rs`) but records only 20 s for expiry. Expiry leaves 10 charged.
 * *Conservation.* Distinct attempt keys and fixed charges make {bpref "usage-conservation"}[replay] agree with rebuilding the window. The {bpref "usage-conservation"}[physical accounting law] requires complete history, matching windows and classes, faithful readings and charges summing to each reading. The {bpref "usage-conservation"}[conservation theorem] is proved in Lean under those premises; establishing them and defining owner shares remain deployment responsibilities.
-* *Fairness.* Inherited priority leaves payment and waiting bounds unspecified. Visiting every roster entry can starve an unlisted caller. The {bpref "scheduler-progress"}[progress check] starts at submission.
+* *Fairness.* Inherited priority leaves payment and waiting bounds unspecified. Trace an obligation from submission. Visiting every roster entry can miss an unlisted caller; a {bpref "admission-call-exclusions"}[pending preparation] can exclude another routed placement for that generation. The {bpref "scheduler-progress"}[admission results] require specific opportunities, not just successful sweeps.
 
 # What can a downstream user install?
 
@@ -108,7 +108,7 @@ Replica login requires recovery of the upstream web session’s (`subprojects/hy
 
 * *Evidence.* The {bpref "finite-support-characterization"}[applicative law] combines fixed demands in one context. Use {bpref "finite-support-characterization"}[bind] for dependent demands. Requiring every natural-number fact is monotone without finite support. The {bpref "finite-support-characterization"}[continuity criterion] characterizes finite support.
 * *Order.* Mathlib’s `List.traverse_append` preserves order. Swapping failures may change the first `Except` diagnostic. Successive {bpref "report-inbox-exact-retention"}[delivery histories] compose through the intermediate state, including early markers. {bpref "report-inbox-exact-retention"}[Reordering] requires compatibility. Offer order affects a {bpref "snapshot-placement-validation"}[greedy plan]. A {bpref "snapshot-placement-validation"}[last-slot race] requires revalidation.
-* *Progress.* Deadlock after a request can preserve {bpref "trace-equivalence-allows-deadlock"}[finite traces] because successful exchanges share that prefix. Beyond {ref "protocols"}[projections], progress requires a {bpref "causal-admission-safety"}[policy] covering maximal executions under explicit fairness and failure assumptions.
+* *Progress.* Deadlock after a request can preserve {bpref "trace-equivalence-allows-deadlock"}[finite traces] because successful exchanges share that prefix. Beyond {ref "protocols"}[projections], a {bpref "backend-response"}[response promise] needs evidence about maximal executions under explicit fairness and failure assumptions.
 
 # Package boundaries under substitution
 

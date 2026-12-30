@@ -186,6 +186,14 @@ Typed pending entries match the delivery journal while exact acknowledgement rep
 Backend refinement and substitution
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "service-backend, completion-store-interface, persistence-contract") (lean := "Hydra.BackendSubstitution.Refinement.Match.service, Hydra.BackendSubstitution.connect_safe_iff, Hydra.BackendSubstitution.CompletionContext.contextual")
-Forward simulation preserves finite and infinite joint traces (`Match.service`); connected systems satisfy every client context iff backend traces lie in the intersection of greatest prefix-closed contracts (`connect_safe_iff`, factoring through observation keys iff legal languages do, `refinesBy_sound_iff`); scoped context substitution preserves finite traces across SQLite, PostgreSQL, and routed owners (`CompletionContext.contextual`, `covering_reads_iff`).
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "service-backend, completion-store-interface, persistence-contract") (lean := "Hydra.BackendSubstitution.Refinement.Match.service, Hydra.BackendSubstitution.connect_safe_iff, Hydra.BackendSubstitution.contract_greatest, Hydra.BackendSubstitution.CompletionContext.contextual")
+From related initial states, `Match.service` explains every finite public trace. All configured client contexts satisfy their finite trace requirements exactly when the backend observations belong to the intersection of their greatest prefix-closed contracts. For two correct completion adapters with a common policy and initially equal scoped observations, `CompletionContext.contextual` gives equal finite client traces. Applying this to deployed stores requires their correspondence to these adapters.
+:::
+
+:::theorem "backend-response" (parent := "backend-correctness") (uses := "backend-substitution, trace-equivalence-allows-deadlock") (lean := "Hydra.BackendSubstitution.Refinement.Match.omega, Hydra.BackendSubstitution.Refinement.Match.terminal, Hydra.BackendSubstitution.Refinement.Match.recurring, Hydra.BackendSubstitution.Refinement.Match.maximal")
+`Match.omega` matches an infinite execution step for step, even one with only private steps. For an initially pending obligation, the separate response hypotheses exclude a terminal implementation state while waiting and require misses to preserve the obligation without increasing its rank. A terminating maximal execution must answer. An infinite execution must answer if misses at opportunities strictly decrease rank and those opportunities recur in the absence of an answer. To transfer terminality itself to the specification, `Match.maximal` requires terminal reflection.
+:::
+
+:::theorem "observation-key-substitution" (parent := "backend-correctness") (uses := "backend-substitution") (lean := "Hydra.BackendSubstitution.refinesBy_sound_iff, Hydra.JobPublication.covering_reads_iff")
+A key is sufficient for every implementation language exactly when every trace allowed by any input with that key is legal at the original input. For publication reads at a fixed source, checking inclusion for one order covering all names suffices for every finite query list, including repetitions and partial replies.
 :::

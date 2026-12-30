@@ -336,7 +336,9 @@ Plan execution composes sequentially through one shared frame (`run_append`); ca
 :::
 
 :::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "causal-admission-safety, worker-settlement-quiescence, standing-policy-reconciliation") (lean := "Hydra.SchedulerProgress.settles_within, Hydra.Semantics.KeysetScan.eventual_coverage, Hydra.Controller.HeldService.Progress.class_resolution_or_fulfillment")
-Under prompt preparation and joint service windows, prepared grants settle within bounded offset (`settles_within`) and keyset scans cover finite immutable prefixes (`eventual_coverage`). On maximal executions under the stated eligibility, capacity, and fairness premises, every promised work class reaches policy resolution or fulfillment (`class_resolution_or_fulfillment`).
+For an already pending fresh call on a trace following the focused retry protocol, readiness until recording throughout the service window, a serviced cycle in that window and a later observation in the response window bound settlement of the grant receipt (`settles_within`). A scan covers a finite initial list if each step removes exactly its confirmed prefix and every nonempty remainder eventually makes progress (`eventual_coverage`).
+
+`class_resolution_or_fulfillment` assumes a watched realization, a maximal execution, fair visits, a qualifying window and preparation with service and observation guarantees for the exact candidate. If all supporting reasons have expired, recording the selected unpaid occurrence leaves it pending without making the work owed. Otherwise the watched candidate reaches an observed grant, pending dispatch and hold. Nonexpiry alone does not establish a live reason. The theorem does not derive that watch from the selected occurrence, identify the candidate with the work it supports, or establish execution or publication.
 :::
 
 # Administration and accounting

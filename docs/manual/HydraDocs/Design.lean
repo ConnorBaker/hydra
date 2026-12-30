@@ -212,7 +212,7 @@ tag := "design-traces"
 %%%
 
 :::definition "service-denotation" (parent := "service") (lean := "Hydra.Service.denotation, Hydra.Service.prefixes, Hydra.Service.Refines")
-A policy determines `admitted` service histories matching input `u`, projected by `view` to ordered visible streams. `prefixes` takes finite cuts before projection, and `Refines` requires every implementation public trace to be a prefix of a permitted stream.
+A policy determines `admitted` service histories matching input `u`, projected by `view` to ordered visible streams. `prefixes` takes finite cuts of those visible streams. For each caller family and finite implementation trace, `Refines` requires one permitted stream with that prefix. Observe callers together when their answers must have a common explanation.
 
 {formula}`Hydra.Service.denotation`
 {formula}`Hydra.Service.prefixes`
@@ -235,4 +235,6 @@ A build and an import may give the {bpref "accepted-realization-substitution"}[s
 A policy allowing only finite repetitions of one event can explain each finite cut of an infinite repetition. The infinite stream itself is outside that policy.
 :::
 
-Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] are proved separately under those explicit hypotheses.
+Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. If the input has an admitted history, a caller who sees only the empty prefix has not witnessed a safety violation. A promise to serve a particular request must also name the qualifying event, what ends the obligation, and which failures and opportunities it covers. Check every covered maximal execution of the connected service. Neither a reply about registration nor service to another request proves fulfillment.
+
+Keep the capacity rule, not a database lock order, in the admission policy. Two grants may not spend the same last slot. How a provider prevents this, and whether waiting for another writer can defeat a promised response, belong to its refinement argument. Separate {bpref "backend-substitution"}[finite substitution], {bpref "backend-response"}[conditional response] and {bpref "scheduler-progress"}[admission progress].
