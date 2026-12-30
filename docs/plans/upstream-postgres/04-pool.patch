@@ -1,0 +1,67 @@
+diff --git a/subprojects/hydra-queue-runner/src/state/mod.rs b/subprojects/hydra-queue-runner/src/state/mod.rs
+index 432869c5896f75dc094ee6c3dc480f09a3fdc5a3..fcc2bf9fcc907676bd65056f8ca18edc9513653a 100644
+--- a/subprojects/hydra-queue-runner/src/state/mod.rs
++++ b/subprojects/hydra-queue-runner/src/state/mod.rs
+@@ -931,7 +931,8 @@ impl State {
+         // machine (build_drv) and finalized via succeed_step/fail_step. The
+         // input resolution below can fail or be cancelled before that point,
+         // so the row is created later, once dispatch is certain.
+-        let mut db = self.db.get().await?;
++        // Defer the checkout too: resolving `Built` inputs can require a
++        // connection from the same pool.
+
+         // Resolve derivation inputs: replace `Built` input references with
+         // concrete output store paths using `try_resolve_force`. For
+@@ -1010,8 +1011,9 @@ impl State {
+                 // Record the original step directly as Resolved, with
+                 // `resolvedDrvPath` set so future output lookups can
+                 // follow the chain.
+-                step_info.step.set_finished(true);
+                 {
++                    let mut db = self.db.get().await?;
++                    step_info.step.set_finished(true);
+                     let _step_lock = self.build_step_lock(build_id).lock().await;
+                     let mut tx = db.begin_transaction().await?;
+                     tx.create_resolved_build_step(
+@@ -1126,6 +1128,7 @@ impl State {
+
+         // Input resolution succeeded; create the Busy row now that the step
+         // will be dispatched and finalized by succeed_step/fail_step.
++        let mut db = self.db.get().await?;
+         let step_nr = {
+             let _step_lock = self.build_step_lock(build_id).lock().await;
+             let mut tx = db.begin_transaction().await?;
+@@ -1164,15 +1167,15 @@ impl State {
+             machine.hostname,
+             job.step_nr,
+         );
+-        self.db
+-            .get()
+-            .await?
+-            .update_build_step(db::models::UpdateBuildStep {
+-                build_id,
+-                step_nr: job.step_nr,
+-                status: db::models::StepStatus::Connecting,
+-            })
+-            .await?;
++        db.update_build_step(db::models::UpdateBuildStep {
++            build_id,
++            step_nr: job.step_nr,
++            status: db::models::StepStatus::Connecting,
++        })
++        .await?;
++        // Consuming db here makes this async block own it, so even `?`
++        // releases it before abort_orphaned_build_step needs a connection.
++        drop(db);
+         machine
+             .build_drv(
+                 job,
+@@ -1373,6 +1376,8 @@ impl State {
+             .into_iter()
+             .map(|b| (b.id, b.globalpriority))
+             .collect();
++        // Cancelling a step may check out another client to finalize it.
++        drop(db);
+         self.builds.update_priorities(&curr_ids);
+
+         let cancelled_steps = self.queues.kill_active_steps().await;

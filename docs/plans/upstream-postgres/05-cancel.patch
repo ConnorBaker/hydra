@@ -1,0 +1,39 @@
+diff --git a/subprojects/hydra/lib/Hydra/Helper/Nix.pm b/subprojects/hydra/lib/Hydra/Helper/Nix.pm
+index 988b893b8e2ae720097bcae1189e739c2432cd58..78f272578b9567bd880cb9c7b6e809c8ccd04ad5 100644
+--- a/subprojects/hydra/lib/Hydra/Helper/Nix.pm
++++ b/subprojects/hydra/lib/Hydra/Helper/Nix.pm
+@@ -523,20 +523,29 @@ sub getTotalShares {
+
+
+ sub cancelBuilds {
+     my ($db, $builds) = @_;
+     return $db->txn_do(sub {
+-        $builds = $builds->search({ finished => 0 });
+-        my $n = $builds->count;
++        # Lock Builds in id order, not the caller's join. A row can be
++        # changed only after its own id leaves the ordered locking query.
++        my $selectedIds = $builds->search_rs({}, { columns => ['id'] })->as_query;
++        my $allBuilds = $db->resultset('Builds');
++        my $lockedIds = $allBuilds->search_rs(
++            { finished => 0, id => { -in => $selectedIds } },
++            { columns => ['id'], order_by => 'id', for => \'NO KEY UPDATE' })->as_query;
++
++        # Keep the guard on the UPDATE itself. DBIx can otherwise place it
++        # only in a membership subquery when cancelling an evaluation.
+         my $time = time();
+-        $builds->update(
+-            { finished => 1,
++        my $n = $allBuilds->search_rs(
++            { finished => 0, id => { -in => $lockedIds } })->update(
++            { finished => 1
+             , iscachedbuild => 0, buildstatus => 4 # = cancelled
+             , starttime => $time
+             , stoptime => $time
+             });
+-        return $n;
++        return 0 + $n; # DBI returns "0E0" for zero affected rows.
+     });
+ }
+
+
+ sub restartBuilds {

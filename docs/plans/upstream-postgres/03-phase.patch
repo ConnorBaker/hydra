@@ -1,0 +1,163 @@
+diff --git a/.sqlx/query-1d49084b02bb8dba2c95e627f889a9c4a98575b3861008c4ce7f3aa063d893dc.json b/.sqlx/query-1d49084b02bb8dba2c95e627f889a9c4a98575b3861008c4ce7f3aa063d893dc.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..e811eea6263e3f68dbb0093bf6cdb6c6b201f26d
+--- /dev/null
++++ b/.sqlx/query-1d49084b02bb8dba2c95e627f889a9c4a98575b3861008c4ce7f3aa063d893dc.json
+@@ -0,0 +1,16 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "UPDATE buildsteps SET busy = $1 WHERE build = $2 AND stepnr = $3 AND busy != 0 AND status IS NULL AND busy < $1",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Int4",
++        "Int4",
++        "Int4"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "1d49084b02bb8dba2c95e627f889a9c4a98575b3861008c4ce7f3aa063d893dc"
++}
+diff --git a/.sqlx/query-a9d877539b53ae4a71066f39613b2d02ed7a72e8ca184d2935a07f498a8992a7.json b/.sqlx/query-a9d877539b53ae4a71066f39613b2d02ed7a72e8ca184d2935a07f498a8992a7.json
+deleted file mode 100644
+index dc22ca5bea1db8ae4a8e7fd9fe7898e5b3b5d78a..0000000000000000000000000000000000000000
+--- a/.sqlx/query-a9d877539b53ae4a71066f39613b2d02ed7a72e8ca184d2935a07f498a8992a7.json
++++ /dev/null
+@@ -1,16 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "UPDATE buildsteps SET busy = $1 WHERE build = $2 AND stepnr = $3 AND busy != 0 AND status IS NULL",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Int4",
+-        "Int4",
+-        "Int4"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "a9d877539b53ae4a71066f39613b2d02ed7a72e8ca184d2935a07f498a8992a7"
+-}
+diff --git a/subprojects/crates/db/src/connection/steps.rs b/subprojects/crates/db/src/connection/steps.rs
+index fe3e0feed629d0b01de08784ca159e0da85b3e6a..3d33525e195bfb16ad274f5d48a3427a0aff9764 100644
+--- a/subprojects/crates/db/src/connection/steps.rs
++++ b/subprojects/crates/db/src/connection/steps.rs
+@@ -67,8 +67,12 @@ impl<C: std::ops::DerefMut<Target = sqlx::PgConnection>> Handle<C> {
+
+     #[tracing::instrument(skip(self, step), err)]
+     pub async fn update_build_step(&mut self, step: UpdateBuildStep) -> crate::Result<()> {
++        // Detached reports can arrive late. The current runner and builder
++        // advance 1 -> 10 -> 20 -> 30 -> 40 -> 50; retries get a new stepnr.
++        // WaitingForLocalSlot (35) is not emitted; the UI treats it as
++        // waiting to receive outputs, not waiting to build.
+         sqlx::query!(
+-            "UPDATE buildsteps SET busy = $1 WHERE build = $2 AND stepnr = $3 AND busy != 0 AND status IS NULL",
++            "UPDATE buildsteps SET busy = $1 WHERE build = $2 AND stepnr = $3 AND busy != 0 AND status IS NULL AND busy < $1",
+             step.status as i32,
+             step.build_id,
+             step.step_nr,
+@@ -491,36 +495,76 @@ mod tests {
+     use crate::Connection;
+     use crate::connection::test_helpers::{replica_conn, setup, sp, test_store_dir};
+
++    async fn insert_busy(conn: &mut Connection, build: BuildID, stepnr: i32, drv: &StorePath) {
++        sqlx::query!(
++            "INSERT INTO BuildSteps (build, stepnr, type, busy, drvPath, status) VALUES ($1, $2, 0, 1, $3, NULL)",
++            build,
++            stepnr,
++            test_store_dir().display(drv).to_string(),
++        )
++            .execute(&mut *conn.conn)
++            .await
++            .unwrap();
++    }
++
++    async fn busy_status(conn: &mut Connection, build: BuildID, stepnr: i32) -> (i32, Option<i32>) {
++        let row = sqlx::query!(
++            "SELECT busy, status FROM buildsteps WHERE build = $1 AND stepnr = $2",
++            build,
++            stepnr,
++        )
++        .fetch_one(&mut *conn.conn)
++        .await
++        .unwrap();
++        (row.busy, row.status)
++    }
++
+     #[tokio::test]
+-    async fn clear_busy_step_finalizes_only_the_named_step() {
+-        async fn insert_busy(conn: &mut Connection, build: BuildID, stepnr: i32, drv: &StorePath) {
+-            sqlx::query!(
+-                "INSERT INTO BuildSteps (build, stepnr, type, busy, drvPath, status) VALUES ($1, $2, 0, 1, $3, NULL)",
+-                build,
+-                stepnr,
+-                test_store_dir().display(drv).to_string(),
+-            )
+-                .execute(&mut *conn.conn)
+-                .await
+-                .unwrap();
++    async fn build_step_progress_only_advances_within_an_attempt() {
++        use crate::models::StepStatus::{
++            Building, Connecting, PostProcessing, ReceivingOutputs, SendingInputs,
++        };
++
++        let (_pg, mut conn) = setup().await;
++        let drv = sp("foo.drv");
++        let report = |step_nr, status| UpdateBuildStep {
++            build_id: 1,
++            step_nr,
++            status,
++        };
++        insert_busy(&mut conn, 1, 1, &drv).await;
++        for (status, expected) in [
++            (Connecting, 10),
++            (Building, 30),
++            (Building, 30),
++            (SendingInputs, 30),
++            (ReceivingOutputs, 40),
++            (PostProcessing, 50),
++            (ReceivingOutputs, 50),
++        ] {
++            conn.update_build_step(report(1, status)).await.unwrap();
++            assert_eq!(busy_status(&mut conn, 1, 1).await, (expected, None));
+         }
+
+-        async fn busy_status(
+-            conn: &mut Connection,
+-            build: BuildID,
+-            stepnr: i32,
+-        ) -> (i32, Option<i32>) {
+-            let row = sqlx::query!(
+-                "SELECT busy, status FROM buildsteps WHERE build = $1 AND stepnr = $2",
+-                build,
+-                stepnr,
+-            )
+-            .fetch_one(&mut *conn.conn)
++        conn.clear_busy_step(1, 1, 12345, BuildStatus::Aborted)
+             .await
+             .unwrap();
+-            (row.busy, row.status)
+-        }
++        insert_busy(&mut conn, 1, 2, &drv).await;
++        conn.update_build_step(report(2, SendingInputs))
++            .await
++            .unwrap();
++        conn.update_build_step(report(1, PostProcessing))
++            .await
++            .unwrap();
++        assert_eq!(
++            busy_status(&mut conn, 1, 1).await,
++            (0, Some(BuildStatus::Aborted as i32))
++        );
++        assert_eq!(busy_status(&mut conn, 1, 2).await, (20, None));
++    }
+
++    #[tokio::test]
++    async fn clear_busy_step_finalizes_only_the_named_step() {
+         let (_pg, mut conn) = setup().await;
+         // Two busy steps of one build (a duplicate-dispatch leaves an old
+         // stepnr busy) plus a busy step of another build.

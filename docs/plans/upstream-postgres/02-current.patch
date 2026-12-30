@@ -1,0 +1,178 @@
+diff --git a/.sqlx/query-2a26ef3cee009721e2acf6bbb1b149320cc60e7de05c295d5719b599548d055a.json b/.sqlx/query-2a26ef3cee009721e2acf6bbb1b149320cc60e7de05c295d5719b599548d055a.json
+deleted file mode 100644
+index a89333b7fc3c0dbcf6d069da7deed99a930f0e67..0000000000000000000000000000000000000000
+--- a/.sqlx/query-2a26ef3cee009721e2acf6bbb1b149320cc60e7de05c295d5719b599548d055a.json
++++ /dev/null
+@@ -1,15 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "UPDATE builds SET iscurrent = $1 WHERE id = ANY($2) AND iscurrent <> $1",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Int4",
+-        "Int4Array"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "2a26ef3cee009721e2acf6bbb1b149320cc60e7de05c295d5719b599548d055a"
+-}
+diff --git a/.sqlx/query-ecb0d7b8197bcc43893e3206a2f2a11b52861d0c9616dbf4e01dcfe628edcc1e.json b/.sqlx/query-ecb0d7b8197bcc43893e3206a2f2a11b52861d0c9616dbf4e01dcfe628edcc1e.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c65ddf30a31ccbd16dcb21e84850dbe6f2d799b
+--- /dev/null
++++ b/.sqlx/query-ecb0d7b8197bcc43893e3206a2f2a11b52861d0c9616dbf4e01dcfe628edcc1e.json
+@@ -0,0 +1,15 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "\n            UPDATE builds SET iscurrent = $1\n            WHERE iscurrent <> $1 AND id = ANY(ARRAY(\n                SELECT id FROM builds\n                WHERE id = ANY($2) AND iscurrent <> $1\n                ORDER BY id FOR NO KEY UPDATE\n            ))",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Int4",
++        "Int4Array"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "ecb0d7b8197bcc43893e3206a2f2a11b52861d0c9616dbf4e01dcfe628edcc1e"
++}
+diff --git a/subprojects/hydra-evaluator/src/queries.rs b/subprojects/hydra-evaluator/src/queries.rs
+index 95b756edaf7ba4283e7b9c60f1dd64dbddefb8b0..8287df923b347b84bafd50f3c2a4251ba6dc873a 100644
+--- a/subprojects/hydra-evaluator/src/queries.rs
++++ b/subprojects/hydra-evaluator/src/queries.rs
+@@ -254,7 +254,7 @@ pub(crate) async fn get_eval_jobs(
+ /// Point the jobset's `iscurrent` flags at this evaluation.
+ ///
+ /// Finds the rows to change once, then updates them in batches to keep each
+-/// statement's locks short. A row that changed in between is skipped.
++/// statement's locks short. A row already at the desired value is skipped.
+ pub(crate) async fn mark_current(
+     conn: &mut db::Connection,
+     jobset_id: i32,
+@@ -290,6 +290,12 @@ pub(crate) async fn mark_current(
+ }
+
+ /// Set `iscurrent` on these builds, a batch per statement.
++///
++/// The queue runner finishes builds in id order. Passing sorted ids to
++/// `UPDATE` doesn't control its scan order. Building the array first takes
++/// all the batch's row locks in that order, even on a sequential scan.
++/// Only update ids returned by the locking query: a row may no longer
++/// need the change by the time we get its lock.
+ async fn set_current(
+     conn: &mut db::Connection,
+     ids: &[i32],
+@@ -298,7 +304,13 @@ async fn set_current(
+ ) -> Result<(), sqlx::Error> {
+     for chunk in ids.chunks(batch) {
+         sqlx::query!(
+-            "UPDATE builds SET iscurrent = $1 WHERE id = ANY($2) AND iscurrent <> $1",
++            r#"
++            UPDATE builds SET iscurrent = $1
++            WHERE iscurrent <> $1 AND id = ANY(ARRAY(
++                SELECT id FROM builds
++                WHERE id = ANY($2) AND iscurrent <> $1
++                ORDER BY id FOR NO KEY UPDATE
++            ))"#,
+             value,
+             chunk,
+         )
+@@ -1043,6 +1055,94 @@ mod tests {
+         assert_eq!(rows, [(1, 1), (2, 1), (3, 0), (4, 1)]);
+     }
+
++    #[tokio::test]
++    async fn mark_current_locks_each_batch_in_build_order() {
++        let (pg, pool) = test_utils::TestPg::new().await;
++        sqlx::raw_sql(
++            "INSERT INTO users (username, emailaddress, password) VALUES ('u', '', '');
++             INSERT INTO projects (name, displayname, owner) VALUES ('p', 'p', 'u');
++             INSERT INTO jobsets (id, project, name, emailoverride, nixexprinput, nixexprpath)
++             VALUES (1, 'p', 'j', '', 'x', 'x');
++             INSERT INTO jobsetevals
++               (id, jobset_id, timestamp, checkouttime, evaltime, hasnewbuilds, hash)
++             VALUES (10, 1, 0, 0, 0, 1, 'a'), (11, 1, 0, 0, 0, 1, 'b');",
++        )
++        .execute(&pool)
++        .await
++        .unwrap();
++
++        let db = db::Database::new(&pg.url(), 1).await.unwrap();
++        let mut conn = db.get().await.unwrap();
++        sqlx::raw_sql(
++            "SET enable_indexscan = off;
++             SET enable_bitmapscan = off;
++             SET synchronize_seqscans = off;",
++        )
++        .execute(conn.raw())
++        .await
++        .unwrap();
++        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
++            .fetch_one(conn.raw())
++            .await
++            .unwrap();
++
++        // Force the opposite heap order for both setting and clearing the flags.
++        for (eval, value) in [(10, 1), (11, 0)] {
++            sqlx::query(
++                "INSERT INTO builds
++                   (id, finished, timestamp, jobset_id, job, drvpath, system, iscurrent)
++                 VALUES (2, 0, 0, 1, 'b', 'b.drv', 'test', $1),
++                        (1, 0, 0, 1, 'a', 'a.drv', 'test', $1)",
++            )
++            .bind(1 - value)
++            .execute(&pool)
++            .await
++            .unwrap();
++            sqlx::query(
++                "INSERT INTO jobsetevalmembers (eval, build, isnew) VALUES (10, 1, 1), (10, 2, 1)",
++            )
++            .execute(&pool)
++            .await
++            .unwrap();
++
++            let mut tx = pool.begin().await.unwrap();
++            sqlx::query("SELECT id FROM builds WHERE id = 1 FOR NO KEY UPDATE")
++                .fetch_one(&mut *tx)
++                .await
++                .unwrap();
++            let finish = async {
++                // Once the evaluator waits for 1, the runner must still be
++                // able to take 2. An unordered UPDATE already holds it.
++                loop {
++                    let waiting: bool =
++                        sqlx::query_scalar("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))")
++                            .bind(pid)
++                            .fetch_one(&mut *tx)
++                            .await?;
++                    if waiting {
++                        break;
++                    }
++                }
++                sqlx::query("SELECT id FROM builds WHERE id = 2 FOR NO KEY UPDATE NOWAIT")
++                    .fetch_one(&mut *tx)
++                    .await?;
++                tx.commit().await
++            };
++            tokio::time::timeout(std::time::Duration::from_secs(10), async {
++                tokio::try_join!(super::mark_current(&mut conn, 1, eval, 2), finish)
++            })
++            .await
++            .unwrap()
++            .unwrap();
++
++            let flags: Vec<i32> = sqlx::query_scalar("DELETE FROM builds RETURNING iscurrent")
++                .fetch_all(&pool)
++                .await
++                .unwrap();
++            assert_eq!(flags, [value, value]);
++        }
++    }
++
+     #[tokio::test]
+     async fn insert_builds_returns_each_builds_own_id() {
+         type Row = (
