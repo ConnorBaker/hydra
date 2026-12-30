@@ -393,6 +393,27 @@ fresh occurrence. This cut assumes a completed local join and intact disk.
 A power failure during the command or loss of its durable evidence needs
 separate recovery evidence.
 
+## A standby can receive part of a record
+
+Run `nix build --no-link .#checks.aarch64-linux.postgres-replay-guard` on
+Linux (substitute `x86_64-linux` on x86). The [local pair](replay.nix) calls
+the real Patroni `pre_promote` program with only the socket relocated. It
+checks successful catch-up, deliberate pause and [unpaused partial
+records](replay.py) separately. In the completed control, WAL inspection
+on both servers puts the earlier receive position strictly inside a record.
+
+After a second partial record, interrupt the only writer **before commit**.
+The standby is not paused, but replay remains behind receipt through a
+failed reconnect. The hook must still refuse. No second writer is elected.
+Only in this isolated lab, restart the original data directory on its
+original timeline and check markers 1, 2, 3 and 5, not the interrupted 4,
+through the same standby session. This is not an instruction to restart
+an unfenced former writer or a proof that all protected commits survived.
+
+Contributed by the [Hydra examples project](https://github.com/ConnorBaker/hydra-examples/tree/78e88adf9229fca64be4574f3982439d0ed91cdf/tests/ec2)
+(`replay.nix` and `replay.py`, H7). The hosted deployment drill remains
+separate.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.

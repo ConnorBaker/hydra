@@ -303,6 +303,10 @@
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           cpu-policy = packages.${system}.hydra-cpu-policy.tests.unit;
           cpu-arbitration = packages.${system}.hydra-cpu-arbitration.tests.unit;
+          postgres-replay-guard = import ./examples/nixos-ha/automatic/replay.nix {
+            inherit pkgs;
+            hydra = self;
+          };
           grouped-helm = import ./nixos-tests/helm/grouped.nix {
             inherit pkgs;
             chart = self.lib.groupedChart;
