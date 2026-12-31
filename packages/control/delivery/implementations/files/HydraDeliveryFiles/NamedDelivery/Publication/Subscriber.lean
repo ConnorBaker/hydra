@@ -27,11 +27,12 @@ public structure Target where
   root : PublicationEvidence.Artifact
 
 /-- Match the full protected issuance before asking the receiver anything. -/
-public def Target.bind (target : Target) (event : Entry) : Option Order := do
-  let (order, reference) ← bindEntry target.query event
+public def Target.bind (target : Target) (event : Entry) : Option Issue.Assembled := do
+  let (a, reference) ← bindChecked target.query event
+  let order := a.order
   guard (target.query.registration.isSome ∧ target.query.workerPath = some target.root.path ∧
     order.source = target.source ∧ order.directory = target.directory ∧ reference = target.reference)
-  return order
+  return a
 
 /-- Historical evidence for one occurrence. The verified root refers to
 the receiving capture. A later use needs a fresh observation. -/
@@ -46,8 +47,8 @@ public structure Receipt where
 /-- Even after a successful push, only a positive pinned observation can
 supply evidence. Refusal and an unavailable reply leave payment outstanding. -/
 public def capture (target : Target) (event : Entry) (call : Call) : IO (Option Receipt) := do
-  let some order := target.bind event | return none
-  let .observed root ← observe order target.reference call | return none
+  let some a := target.bind event | return none
+  let .observed root ← observe a.order target.reference call a.validation | return none
   unless root = target.root do return none
   return some ⟨target.scope, target.key, target.occurrence, event, root⟩
 

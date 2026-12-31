@@ -121,7 +121,7 @@ public theorem page_deliveries_match_progress
 open Hydra.Evaluator.ReportDelivery (State)
 
 section
-variable [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+variable [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name] [DecidableEq Job] [DecidableEq Diagnostic]
 
 /-- The accepted inbox receives one delivery in each transition. -/
 public noncomputable def inbox :
@@ -169,7 +169,7 @@ public theorem trace_delivers (interpret : Report → Name × Except Diagnostic 
 
 /-- Compose transport refinement with the inbox interpretation. New markers
 introduced by the projection carry no coverage certificate. -/
-public theorem trace_refines_prefix (interpret : Report → Name × Except Diagnostic Job)
+public theorem trace_refines_prefix [DecidableEq Name] (interpret : Report → Name × Except Diagnostic Job)
     {Id Key Provenance : Type} (source : Hydra.Evaluation.InputObservation Id Key Provenance)
     {before after : Phase Source Outcome × State Name Job Diagnostic Outcome} {observed}
     (trace : (transport interpret).MTr before observed after) :

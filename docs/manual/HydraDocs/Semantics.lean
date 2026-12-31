@@ -131,8 +131,16 @@ Checked shard citations and guarded admission histories assemble open and sealed
 Evaluation replay and checkpoints
 :::
 
-:::theorem "report-inbox-exact-retention" (parent := "evaluation-journal-semantics") (uses := "absence-requires-coverage, membership-history") (lean := "Hydra.Controller.JobsetRunRegistry.Allocation.reserve_disjoint, Hydra.Evaluator.ReportDelivery.State.exact_retention_iff, Hydra.Evaluator.ReportDelivery.State.ready_iff_all_positions, Hydra.Evaluator.ReportStream.Reports.complete_iff")
-Distinct owners in one checked allocation have disjoint inclusive invocation intervals. For a fixed invocation, an inbox retains exactly the delivered events across arbitrary orders iff one inbox accommodates them compatibly. The first marker can seal only over its exact ordinal interval: checking cardinality alone mistakes positions 0 and 2 for the first two positions.
+:::theorem "report-inbox-exact-retention" (parent := "evaluation-journal-semantics") (uses := "absence-requires-coverage, membership-history") (lean := "Hydra.Evaluator.ReportDelivery.State.exact_retention_iff, Hydra.Evaluator.ReportDelivery.State.ready_iff_all_positions, Hydra.Evaluator.ReportStream.Reports.complete_iff")
+Starting empty for one invocation, exact retention under arbitrary omissions, repetitions and reorderings is equivalent to four conditions on the events: at most one distinct marker (including its certificate), at most one distinct row per position, at most one distinct answer per name, and every report position below each delivered marker’s count. No marker is required for a positive observation. When a marker arrives, readiness requires every position in its interval. Checking the count alone mistakes positions 0 and 2 for the first two positions.
+:::
+
+:::theorem "report-inbox-name-projection" (parent := "evaluation-journal-semantics") (uses := "report-inbox-exact-retention") (lean := "Hydra.Evaluator.ReportStream.Reports.report_eq_some_iff, Hydra.Evaluator.ReportStream.Reports.ext")
+In the executable receiver, one persistent map indexes ordinals, another names. A name lookup succeeds exactly for answers at received positions, so the ordinals determine both maps. Sharing old checkpoints does not require copying an array of all names. A lawful ordering is required for this representation, not for the four compatibility conditions. The live controller’s separate report table does not implement this reordering layer.
+:::
+
+:::theorem "invocation-owner-intervals" (parent := "evaluation-journal-semantics") (uses := "registration-owner-index") (lean := "Hydra.Controller.JobsetRunRegistry.Allocation.reserve_disjoint")
+Distinct owners in one checked allocation have disjoint inclusive invocation intervals. This does not assign an owner to an arbitrary received event.
 :::
 
 :::theorem "promoted-inbox" (parent := "evaluation-journal-semantics") (uses := "report-inbox-exact-retention") (lean := "Hydra.Evaluation.Journal.Failover.acknowledged_report_survives, Hydra.Evaluation.Journal.Failover.acknowledged_marker_survives, Hydra.Evaluation.Journal.Failover.acknowledged_seal_survives")

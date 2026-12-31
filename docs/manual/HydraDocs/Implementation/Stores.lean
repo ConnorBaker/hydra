@@ -57,7 +57,7 @@ A build report identifies outputs in one store. Publication requires evidence at
   * {bpref "nix-retention-registry"}[SQLite issuer]
   * One scheduled selection
 * * Deliver
-  * {bpref "nix-retention-registry"}[Sender] and {bpref "named-sender-delivery"}[receiver]
+  * {bpref "nix-retention-registry"}[Sender] and {bpref "receiving-client-agreement"}[receiver]
   * Retry the same order
 * * {ref "receipt-handoff"}[Verify a set]
   * {bpref "retained-selection-transfer"}[Joint capture]
@@ -137,11 +137,10 @@ Verified captures, derivation footprint estimates, replica staging, and output t
 
 ## What the Nix queries establish
 
-:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, exact-requisites, reference-closure, store-retention-release, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
-Direct reference audits, store replay, continuous protection, and joint destination reads certify closure usability across store cuts:
+:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, exact-requisites, reference-closure, store-retention-release, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.Retention.destinationReader_transfer, Hydra.Store.PublicationRefinement.Joint.kept_iff, Hydra.Store.PublicationRefinement.Joint.acceptance_gap")
+A successful destination read fixes one trace of the registry lock, selected bindings, verified capture, requisite and direct-reference audits, and unlock. For canonical keys, a successful audit identifies the reference closure under a faithful direct observation. Interpret the final registrations, acceptance of verified paths and direct observations in one receiving view. They give a coherent receiving view; transfer additionally needs a matching, coherent origin.
 
-* *Audited closures & replay.* `auditSelection_closure` checks recursive `--requisites` answers against direct references at every reachable path; `VerifiedRead.replay` and `DurablePublication.publish_checked` preserve reachable closures and check publication before acceptance.
-* *Protection intervals & joint reader.* With `Protected` root coverage across cuts, `selected_interval` proves the promised transfer holds iff no reachable artifact loses acceptance; `nix_store_refinement` (via `destinationReader_transfer`) connects coherent destination captures, direct references, and protection intervals to usability across cuts.
+`Joint.kept_iff` starts from coherence at cut zero without requiring an origin. Under `Protected` at every transition through the last cut, the recorded closure stays present. The interval promise holds exactly when no required artifact loses acceptance along the way. `acceptance_gap` shows why checking only the endpoints misses a withdrawal followed by reinstatement. The adapter must establish protection and trust across cuts; the read lock does not extend beyond the call.
 :::
 
 ## Retaining and releasing GC roots
@@ -155,7 +154,7 @@ Local retention registries, managed retention authorities, and named delivery co
 
 * *Local registry and managed retention.* `Retention.openLocal` binds verified closures to immutable operations with indirect roots and tombstones; `SQLiteManagedRetention.openStore` and `ManagedPublication.run` gate retirement on pending completions and active consumer holds across an exclusive namespace.
 * *Worker handover and receiving confirmation.* `NamedRetention.retain` (`--retain-named`, reserving per-occurrence provisional `--out-link` roots via `OutputRoot`) and `NamedReceipt.receive` (`--receive-named` / `--observe-received`) bind worker receipts to receiving GC roots.
-* *Delivery issuance, transport, and indexing.* `NamedDelivery.Registration.read`, `Issuance.run` (`--issue-named` / `--resume-named`), `Direct.run` (`--issue-direct`), `NamedDelivery.deliver` (`--deliver-named` / `--check-named-delivery`), and `NamedDelivery.Grpc` issue authenticated orders over gRPC (`Reconcile`), persist `ACK.publication` / PostgreSQL journals (`hydra-managed-warm-issuer-postgres`), and reconcile inventories (`--reconcile-named`).
+* *Delivery issuance, transport, and indexing.* `NamedDelivery.Registration.read`, `Issuance.run` (`--issue-named` / `--resume-named`), `Direct.run` (`--issue-direct`), `NamedDelivery.deliver` (`--deliver-named` / `--check-named-delivery`), and `NamedDelivery.Grpc` check and send orders over gRPC (`Reconcile`) to a peer authenticated separately by the deployment, persist `ACK.publication` / PostgreSQL journals (`hydra-managed-warm-issuer-postgres`), and reconcile inventories (`--reconcile-named`).
 :::
 
 ## Handing a named result to another store
@@ -171,20 +170,33 @@ After {ref "named-retention-deployment"}[worker retention], operators can arrang
 A one-output receipt is a checked ordered selection of size one, not the first element of a longer selection. Repeating the same root twice still fails that size test. Confirmation preserves the selected root and matches metadata at every address. The closure check requires nonempty roots, exact root resolutions and a resolution for every listed reference. A closed table may contain extra components; {bpref "exact-requisites"}[exact reachability] is a separate check.
 :::
 
-:::theorem "named-sender-delivery" (parent := "retained-publication-implementation") (uses := "nix-cited-publication-bridge, named-delivery-session, publication-observation, headless-named-realization-consumer, managed-worker-recovery") (lean := "Hydra.Completion.ManagedRetention.reclaim_drained_iff, Hydra.Store.NamedReceipt.Handoff.receive_returns, Hydra.Controller.NamedDelivery.delivered_sender")
-Managed retention release, worker handover, receipt handoff, and named delivery preserve authenticated bindings, hold exclusion, and verified destination publication across retries and restarts:
+:::theorem "guarded-source-retirement" (parent := "retained-publication-implementation") (uses := "store-retention-release, nix-store-interval") (lean := "Hydra.Completion.ManagedRetention.reclaim_drained_iff, Hydra.Controller.NamedDelivery.Postgres.Journal.RootedRelease.interval")
+For one authority with distinct hold names, faithful active rows and a retirement reply that exactly reflects fencing and drain, reclamation succeeds exactly when the authority has fenced new use, every admitted use has ended and the backend acknowledges release. The executable `reclaimTogether` also checks every roster member against the expected owner. Two drained histories naming different owners cannot authorize that release (`ManagedRetention.lean`).
 
-* *Managed release and lock exclusion.* `reclaim_drained_iff` and `ReleasePlan.reclaim_after_reopen` allow reclamation iff every covered history has fenced new holds, drained distinct active uses, and received backend acknowledgment (`nix_reclaim_guard` protects peer namespaces). `Retention.Registry` advisory locks (`withUse_checked`, `release_recorded`) block release while synchronous or durable holds remain active.
-* *Worker handover and receipt handoff.* `retain_handover` / `retainOriginal_handover` transfer provisional `--out-link` protection to retained keys; `Handoff.receive_returns`, `active_capture`, and `recheck_release` recover lost replies, verify saved acknowledgements against active roots, and guard source release under the receiver’s shared lock.
-* *Delivery, cache install, and journal recovery.* `NamedDelivery.Grpc.decodeReply_exact`, `client_confirmed_agree`, and `Receiver.openCall_install` establish canonical order verification and cache/direct closure verification; `delivered_sender`, `Direct.direct_sender`, `Archive.handled`, `Publication.observed_read`, and `Command.retry_saved` preserve the first confirmed reference across restarts, gRPC `Observe`/`Lookup` queries, and source handoff until collection-safe retirement.
+For a `RootedRelease` with one interpreted, verified receiving root, `RootedRelease.interval` carries registration and presence through the interval, assuming the reported GC link is registered to that root at the initial cut, the physical lock excludes exclusive access, removal requires such access and collection preserves protected objects and references. Keeping the promise additionally requires continued acceptance. Neither theorem establishes deployed lock exclusion or a complete roster.
+:::
+
+:::theorem "named-sender-delivery" (parent := "retained-publication-implementation") (uses := "nix-cited-publication-bridge, named-delivery-session, guarded-source-retirement, publication-observation, headless-named-realization-consumer, managed-worker-recovery") (lean := "Hydra.Store.NamedReceipt.Handoff.receive_returns, Hydra.Controller.NamedDelivery.delivered_sender, Hydra.Controller.NamedDelivery.Issue.restart_pinned")
+The delivery checks assume trusted issuer records and authenticated peers. For the same order and protected history:
+
+* *Receiving reply.* `Handoff.receive_returns` proves reply correspondence with the requested subject and registry, not release. The PostgreSQL `Journal.releaseSource` implementation checks the saved reference, rechecks the receiver and requests source release under the receiving use guard. It relies on cooperating releasers and stable registry and lock identities.
+* *Sender.* For an indexed issuance, the dispatch, worker path, bound entry and paired-call premises of `delivered_sender` relate the confirmed reference to a receiving observation. A successful observe-only restart uses the checked saved reference (`Issue.restart_pinned`). A direct export is a predicate on supplied evidence, not a theorem that the deployed sender preserves it.
+:::
+
+:::theorem "checked-publication-observation" (parent := "retained-publication-implementation") (uses := "named-sender-delivery") (lean := "Hydra.Controller.NamedDelivery.Publication.observe_checked, Hydra.Controller.NamedDelivery.Publication.observed_read, Hydra.Controller.NamedDelivery.Archive.handled, Hydra.Controller.NamedDelivery.Publication.bindEntry_iff")
+The reassembled order carries its own validation equation. Reusing that result gives exactly the same observation action (`Publication.observe_checked`). The protected entry still has to match the requested occurrence, dispatch, evidence and pinned first confirmation. `Archive.handled` requires a paired handler and codec fidelity for the reply. `Publication.observed_read` also requires the bound lookup and opened receiver. Neither the historical worker observation nor a saved confirmation replaces a fresh receiver response.
+:::
+
+:::theorem "receiving-client-agreement" (parent := "retained-publication-implementation") (uses := "checked-publication-observation") (lean := "Hydra.Controller.NamedDelivery.Grpc.client_confirmed_agree, Hydra.Store.NamedReceipt.Receiver.openCall_install")
+With both receivers opened for the same order, confirmed client and direct calls for the same request, exact request decoding and handler pairing at the same byte limit, the confirmations agree on the subject and metadata at every path. Installation verifies the receiving closure even on a local hit. Only a miss requires checking and staging from the supplying cache. Neither result authenticates the channel or guarantees future retention.
 :::
 
 ## When are all the outputs available together?
 
-:::theorem "retained-selection-transfer" (parent := "retained-publication-implementation") (uses := "named-sender-delivery, nix-store-interval, attributed-job-publication, store-retention-release, joint-observation-exchange, managed-warm-selection-recovery, accepted-realization-substitution") (lean := "Hydra.JobPublication.Transfer.exact, Hydra.Store.PublicationRefinement.Joint.selected_transfer, Hydra.Store.NamedReceipt.Receiver.retainScheduled_direct")
-Joint transfers and retained publication families certify simultaneous availability of all selected outputs and their transitive closures under one coherent observation:
+:::theorem "selected-registry-capture" (parent := "retained-publication-implementation") (uses := "nix-store-interval, nix-retention-registry") (lean := "Hydra.Store.PublicationRefinement.Joint.selected_capture, Hydra.Store.PublicationEvidence.capture_calls, Hydra.Store.PublicationRefinement.Joint.verified_rows")
+A positive joint registry observation fixes one capture for the selected roots. Interpret its final query and the intervening verification in one receiving view. Faithful resolutions and direct references, together with acceptance of the resolved artifacts at all verified paths, imply coherence of the receiving table. Use that very observation for transfer or as the first cut of the {bpref "nix-store-interval"}[protection interval].
+:::
 
-* *Joint transfer and closure loss.* `JobPublication.Transfer.exact` and `named_receipt_transfer` certify identical resolved closures from historical worker observations to the receiving view; `retained_after_collection_iff` and `Selected.named_transfer` preserve joint usability iff collection misses the union of reachable closures under coherent simultaneous holds.
-* *Joint capture and registry reads.* `Joint.capture_iff`, `capture_projections`, `selected_transfer`, and `ManagedPublication.nix_observe` match destination, label, store directory, selector, and exact root set across one joint Nix capture and verify every dependency row (rejecting missing or altered direct references).
-* *Retained publication families.* `retainFamily_direct`, `retainScheduled_direct` (`--retain-named-family`), and `runFamily_existing` install or re-verify independent family roots across member retirements so a single allowed realization supplies the complete ordered selection at the receiving store.
+:::theorem "retained-selection-transfer" (parent := "retained-publication-implementation") (uses := "named-sender-delivery, selected-registry-capture, attributed-job-publication, store-retention-release, joint-observation-exchange, managed-warm-selection-recovery, accepted-realization-substitution") (lean := "Hydra.JobPublication.Transfer.exact, Hydra.Store.PublicationRefinement.Joint.capture_iff, Hydra.Store.PublicationRefinement.Joint.transfer, Hydra.Store.NamedReceipt.Receiver.retainScheduled_direct")
+For a successful capture, delivery checks the destination, label, store directory, selector, exact root set and agreement on the receiving rows. With coherent origin and receiving views, `Joint.transfer` gives one transfer for the whole named selection, not one independently chosen observation per output. `Transfer.exact` identifies the resolved closures. For authorized acknowledgments and an ordered enumeration covering the selected names with aligned roots, `retainScheduled_direct` recovers each dispatch and one verified read. At a view interpreting that read, the family is a direct result exactly when one allowed realization supplies all the outputs. Successful delivery alone says nothing about a later release.
 :::

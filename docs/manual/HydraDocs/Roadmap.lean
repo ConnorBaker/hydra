@@ -71,8 +71,8 @@ Covering output reads match iff source matches, one admitted interpretation supp
 At one coherent receiving cut, `job_output_to_store` ties the audited selection and citation to the transferred roots. On the direct unreserved route use the very same matched registration and displayed rows from `historical_publication` in `run_eligible_iff`. Given the successful display, recorded source, discovery, bundle matches and delivered queries coherent in one receiving view, eligibility is equivalent to matching inventory, no fatal diagnostic and one admitted interpretation per job supplying all its displayed rows. Separately advertised rows need not coexist. For the same covering rows and extended history, {bpref "published-output-reads"}[collection] must miss their reference closure.
 :::
 
-:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-sender-delivery, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Grpc.client_confirmed_agree, Hydra.Store.NamedReceipt.Receiver.openCall_install, Hydra.Web.Jobsets.NamedPublication.Capture.restart")
-Confirmed gRPC deliveries agree with the issued order and receiving state; receiver calls install provisioned orders against the retention registry, and restarted historical captures preserve the original issuance and receiving check.
+:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, receiving-client-agreement, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Grpc.client_confirmed_agree, Hydra.Store.NamedReceipt.Receiver.openCall_install, Hydra.Web.Jobsets.NamedPublication.Capture.restart")
+For the same order and request, paired successful direct and gRPC calls with exact decoding agree on the receiving evidence. A confirmed install checks the closure even on a hit. With a paired route and the same protected first confirmation on every read, a successful observation-only restart and public capture verify the same handle and agree on the interpreted closure. This does not establish channel authenticity or permanence.
 :::
 
 :::group "running-jobset"

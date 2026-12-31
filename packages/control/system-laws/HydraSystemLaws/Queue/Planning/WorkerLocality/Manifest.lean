@@ -218,29 +218,6 @@ variable {incumbent : Snapshot.Plan} {advice : PhaseAdvice.Advice offers.snapsho
     {clock : IO Nat} {file : System.FilePath} {lineage : Option LedgerLineage}
     {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
 
-/-- A changed result requires an accepted reply to the actual projection. -/
-private theorem accepted {grid : PhaseAdvice.Forecast}
-    {comparison : PhaseAdvice.Comparison} {projected : Snapshot} {reply : Except String Snapshot.Plan}
-    (prepared : PhaseAdvice.prepare offers.snapshot incumbent grid = .ok comparison)
-    (sent : comparison.projection = some projected)
-    (changed : (Locality.prefer estimate (.compared comparison ⟨grid, prepared⟩ reply.toOption)).result.1 ≠ incumbent) :
-    ∃ plan, reply = .ok plan ∧ projected.validate plan = .ok () := by
-  have same : comparison.incumbent = incumbent := by
-    unfold PhaseAdvice.prepare at prepared; split at prepared <;> cases prepared; rfl
-  suffices keep : PhaseAdvice.finish comparison reply.toOption ≠ comparison.incumbent by
-    cases reply with
-    | error => exact False.elim (keep (PhaseAdvice.finish_none comparison))
-    | ok plan =>
-      cases valid : projected.validate plan with
-      | error message => exact False.elim (keep (PhaseAdvice.finish_rejected comparison projected plan message sent valid))
-      | ok => exact ⟨plan, rfl, valid⟩
-  intro rejected; apply changed; unfold Locality.prefer; dsimp only
-  have eq : (PhaseAdvice.Advice.compared comparison ⟨grid, prepared⟩ reply.toOption).result.1 = incumbent := by
-    unfold PhaseAdvice.Advice.result; split <;> [rfl; exact rejected.trans same]
-  split
-  · rename_i reported; exact False.elim ((PhaseAdvice.Advice.changed_iff _).mp reported eq)
-  · exact eq
-
 /-- The checked UTC window encloses the second planner call. The file
 and parsed estimates belong to this local capture. Even the alternatives
 which neither plan selected require a matching row for each chosen request. -/
@@ -282,7 +259,7 @@ public theorem changed_manifest
   generalize action : refineWithInput input clock file lineage pool planner offers incumbent = io at run
   unfold refineWithInput at action; dsimp only at action
   split at action
-  · subst io; cases (EIO.pure_ok run).1; exact absurd (by simp [PhaseAdvice.Advice.result]) changed
+  · subst io; cases (EIO.pure_ok run).1; exact absurd (by unfold PhaseAdvice.Advice.result; split <;> rfl) changed
   split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
   rename_i authority; subst io
   obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
@@ -303,7 +280,8 @@ public theorem changed_manifest
        have hbuilt := ‹Locality.forecast _ incumbent = some _›
        have hcomp := ‹PhaseAdvice.prepare offers.snapshot incumbent _ = Except.ok _›
        have hproj := ‹PhaseAdvice.Comparison.projection _ = some _›
-       obtain ⟨plan, rfl, admissible⟩ := accepted hcomp hproj changed
+       obtain ⟨plan, rfl, admissible, _⟩ :=
+         PhaseAdvice.Advice.compared_changed hcomp hproj (Locality.prefer_changed changed)
        obtain ⟨order, hard, cheaper⟩ := Locality.prefer_spec _ (.compared _ ⟨_, hcomp⟩ (some plan)) valid
        obtain ⟨old, new, was, now, less⟩ := cheaper changed
        obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was; obtain ⟨ys, next, rfl⟩ := Locality.total_sum now

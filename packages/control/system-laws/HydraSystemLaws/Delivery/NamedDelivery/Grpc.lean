@@ -513,7 +513,7 @@ public theorem observed (ok : reader (j.lookup scope.directory scope.artifact) c
     ∃ state : State scope, ∃ first u reference claim, j.load scope s = .ok (some state) u ∧ state.first = some first ∧
       Issue.assemble scope.query.selection.job scope.query.selection.output scope.query.citation state.winner ⟨scope.query.receiver, state.event.request.directory⟩ state.event.request.source state.event.order.receipt = .ok state.event.order ∧
       state.event.order.checkReport first = .ok reference ∧ state.event.order.check = .ok claim ∧
-      claim.root = root ∧ root = scope.artifact ∧ observe state.event.order reference call u = .ok (.observed root) t := by
+      claim.root = root ∧ root = scope.artifact ∧ (observe state.event.order reference call) u = .ok (.observed root) t := by
   obtain ⟨e, u, order, ref, found, bound, done⟩ := observed_iff.mp ok
   have same := assembled bound; obtain ⟨_, _, _, _, _, _, _, _, _, _, issued, _, pinned⟩ := bindEntry_iff.mp bound; subst order
   have ⟨state, first, loaded, saved, horder⟩ : ∃ state : State scope, ∃ first, j.load scope s = .ok (some state) u ∧ state.first = some first ∧ e = ⟨state.event.toRecord, state.winner, first, state.event.registration?⟩ := by

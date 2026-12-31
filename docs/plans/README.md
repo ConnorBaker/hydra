@@ -60,6 +60,23 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Old work retains exactly its old alternatives; compare the complete current roster separately. See the
   [controlled schedules and limitations](postgres-progress.md).
 
+- [Delivery positions and names](../manual/HydraDocs/Semantics.lean#L134): compatibility is a property of
+  events. Checkpointed receivers use persistent ordinal and name indexes; the streaming controller’s
+  lookup-only report table has different ownership. A repeated name can close a gap without a new offer.
+- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L110): reuse one
+  checked decision per comparison and a lazy whole-call index per immutable inventory. Recheck permissions, paged
+  membership and post-election observations. Sparse captures can cost more than one scan.
+- [Named delivery](../manual/HydraDocs/Implementation/Stores.lean#L182) and [reply grammar](../manual/HydraDocs/Implementation/Controllers.lean):
+  reuse a validation only for its original order. Issuance does not imply a receiver reply.
+  Preserve positional wire constraints and the difference between absent and zero.
+- [Local jobsets](../manual/HydraDocs/Implementation/Controllers.lean#L78): the local gateway used to
+  publish executable selections before parity metadata. A concurrent edit or clone could leave different
+  sources visible even after both returned. Unselected reports could also survive deletion and reappear under a
+  reused name. Keep one configuration and report roster per live jobset, retaining old catalog slots.
+  This is not durable deployment recovery.
+- [Measured intervals](../manual/HydraDocs/Implementation/Placement.lean): derive the recording offset from
+  the same first read as the profile. Keep source loss, clock stall and failure of the caller’s wait distinct.
+
 The Carbon target is a projection, not a lower bound. Track implementation, services, proofs, manual and
 fixtures separately. Compare operations and retained storage, including sparse lookups, copies and extra
 allocations. Extensional equality alone does not require an ordered map.

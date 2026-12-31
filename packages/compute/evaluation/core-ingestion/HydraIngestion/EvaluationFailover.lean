@@ -28,7 +28,7 @@ variable {Invocation Id Key Provenance Name Job Diagnostic Terminal : Type*}
 
 /-- A covered promotion preserves each acknowledged accepted report at its
 original position and name. A retry of the exact report emits no visible action. -/
-public theorem acknowledged_report_survives [DecidableEq Invocation] [DecidableEq Name]
+public theorem acknowledged_report_survives [DecidableEq Invocation] [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name]
     [DecidableEq Job] [DecidableEq Diagnostic] (invocation : Invocation)
     (checkpoint : State Name Job Diagnostic Terminal)
     {acknowledged protectedLog promoted served : List (Invocation × Event Name Job Diagnostic Terminal)}
@@ -55,7 +55,7 @@ public theorem acknowledged_report_survives [DecidableEq Invocation] [DecidableE
 
 /-- A covered promotion preserves the first terminal marker. The recovered inbox
 can use it when the remaining reports arrive. -/
-public theorem acknowledged_marker_survives [DecidableEq Invocation] [DecidableEq Name]
+public theorem acknowledged_marker_survives [DecidableEq Invocation] [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name]
     [DecidableEq Job] [DecidableEq Diagnostic] (invocation : Invocation)
     (checkpoint : State Name Job Diagnostic Terminal)
     {acknowledged protectedLog promoted served : List (Invocation × Event Name Job Diagnostic Terminal)}
@@ -69,7 +69,7 @@ public theorem acknowledged_marker_survives [DecidableEq Invocation] [DecidableE
 
 /-- Once an acknowledged marker and its full report range seal the inbox, a
 covered promotion preserves the inbox and its entire discovery projection. -/
-public theorem acknowledged_seal_survives [DecidableEq Invocation] [DecidableEq Name]
+public theorem acknowledged_seal_survives [DecidableEq Invocation] [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name]
     [DecidableEq Job] [DecidableEq Diagnostic] (invocation : Invocation)
     (checkpoint : State Name Job Diagnostic Terminal)
     {acknowledged protectedLog promoted served : List (Invocation × Event Name Job Diagnostic Terminal)}

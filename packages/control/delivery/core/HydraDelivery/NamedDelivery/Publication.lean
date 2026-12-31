@@ -68,37 +68,49 @@ structure Entry where
   registration? : Option Json := none
   deriving FromJson, ToJson
 
-/-- Check the original occurrence, citation and dispatch, then reassemble
-the order from the protected event. No new worker read is needed. -/
-def bindEntry (q : Query) (e : Entry) : Option (Order × String) := do
+/-- A first confirmation belongs to the exact exported order. Keep the
+parsed claim for the independent call, never the winner's later claim. -/
+def pin (a : Issue.Assembled) (saved : Order) (first : Json) : Option (Issue.Assembled × String) := do
+  guard (a.order == saved)
+  let reference ← (NamedReceipt.Receiver.checkReport a.parsed.claim a.order.directory first).toOption
+  return (a, reference)
+
+/-- Reassemble for this query, not just the occurrence loaded from storage. -/
+def bindChecked (q : Query) (e : Entry) : Option (Issue.Assembled × String) := do
   let r := e.issued.request
   guard (q.attempt = 0 ∧ q.selection = r.selection ∧ q.receiver = r.receiver ∧
     q.citation.history = r.history ∧ q.citation.scope = r.scope ∧
     q.winner = e.winner.handle ∧ q.workerPath.all (· == e.winner.path) = true)
   guard (e.issued.citation == q.citation && e.issued.evidence == q.evidence &&
     e.registration? == q.registration)
-  let order ← (Issue.assemble q.selection.job q.selection.output q.citation e.winner
+  let a ← (Issue.assembleChecked q.selection.job q.selection.output q.citation e.winner
     ⟨q.receiver, r.directory⟩ r.source e.issued.order.receipt).toOption
-  guard (order == e.issued.order)
-  let reference ← (order.checkReport e.first).toOption
-  return (order, reference)
+  pin a e.issued.order e.first
 
-/-- Challenge only the already pinned receiver. The caller binds the call
-to its authenticated peer. No publishing or installation route is needed. -/
-def observe (order : Order) (reference : String) (call : Call) : IO Answer := do
-  let session ← IO.ofExcept (prepare order (some reference))
+/-- Historical order and reference, without a live challenge. -/
+def bindEntry (q : Query) (e : Entry) : Option (Order × String) :=
+  (bindChecked q e).map fun (a, ref) => (a.order, ref)
+
+/-- Challenge only the pinned receiver. The caller binds the call to its
+authenticated peer. No publishing or installation route is needed. -/
+def observe (order : Order) (reference : String) (call : Call)
+    (validation : { r // r = order.check } := ⟨_, rfl⟩) : IO Answer := do
+  let session ← IO.ofExcept (prepare order (some reference) validation)
   match ← session.send call .observe with
   | .refused => return .refused
   | .confirmed _ => return .observed session.claim.root
 
+theorem observe_checked (a : Issue.Assembled) (ref : String) (call : Call) :
+    observe a.order ref call a.validation = observe a.order ref call := by
+  rw [show a.validation = ⟨_, rfl⟩ from Subtype.ext a.validation.property]
+
 private def read (lookup : Query → IO (Option Entry)) (call : Call) (q : Query) : IO Answer := do
   let some entry ← lookup q | return .missing
-  let some (order, reference) := bindEntry q entry | return .conflict
-  observe order reference call
+  let some (a, reference) := bindChecked q entry | return .conflict
+  observe a.order reference call a.validation
 
 /-- A failed lookup, invalid reply or receiving error is inconclusive. -/
 def reader (lookup : Query → IO (Option Entry)) (call : Call) : Reader := fun q => do
   return (← (read lookup call q).toBaseIO).toOption.getD .unavailable
-
 
 end Hydra.Controller.NamedDelivery.Publication

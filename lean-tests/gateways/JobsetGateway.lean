@@ -2169,9 +2169,10 @@ private def checkParity (curl : System.FilePath) : IO Unit := do
     let (cprio, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/builds/{epochA}/{runIdA}/{encSel}/control"
       (some "{\"action\":\"reprioritize\",\"priority\":10}")
     unless cprio == 200 do throw (IO.userError s!"reprioritize failed: {cprio}")
-    let (ccanc, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/builds/{epochA}/{runIdA}/{encSel}/control"
+    let (ccanc, bcanc) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/builds/{epochA}/{runIdA}/{encSel}/control"
       (some "{\"action\":\"cancel\"}")
-    unless ccanc == 200 do throw (IO.userError s!"cancel control failed: {ccanc}")
+    unless ccanc == 200 && bcanc.contains "\"affected\":0" do
+      throw (IO.userError s!"completed build counted as cancelled: {ccanc} {bcanc}")
     -- 9. Products, channels, nix-cache-info & scoped narinfo (200 realized, 404 unrealized)
     let (cprod, bprod) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/products/{epochA}/{runIdA}/{encSel}"
     unless cprod == 200 && bprod.contains realizedOut do

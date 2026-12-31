@@ -113,12 +113,13 @@ public def probe {offers : Capture} {policy : Policy} (clock : IO Nat) (observe 
   (fun rows => rows.map fun (cut, scores) => (cut, fun choice => scores[choice]?)) <$>
     collect clock observe deadline last batch
 
-/-- Recheck the comparison window when the planner returns. -/
+/-- Recheck the comparison window before validating or pricing a late reply. -/
 public def finish {snapshot : Snapshot} {incumbent : Snapshot.Plan}
-    (estimate : Locality.Estimate) (candidate : PhaseAdvice.Advice snapshot incumbent)
-    (start before after deadline : Nat) : PhaseAdvice.Advice snapshot incumbent :=
+    (estimate : Locality.Estimate) (comparison : PhaseAdvice.Comparison)
+    (prepared : ∃ grid, PhaseAdvice.prepare snapshot incumbent grid = .ok comparison)
+    (reply : Option Snapshot.Plan) (start before after deadline : Nat) : PhaseAdvice.Advice snapshot incumbent :=
   if start ≤ before ∧ before ≤ after ∧ after < deadline then
-    Locality.prefer estimate candidate
+    Locality.prefer estimate (.compared comparison prepared reply)
   else .unavailable
 
 private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy)
@@ -145,7 +146,7 @@ private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy
     authority.verify
     let after ← clock
     decide batch estimate after deadline <|
-      finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
+      finish estimate comparison ⟨forecast, prepared⟩ reply.toOption
         start before after deadline
 
 public def attempt (config : Config) (policy : Policy) (lineage : Option LedgerLineage)

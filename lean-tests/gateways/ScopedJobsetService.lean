@@ -97,31 +97,23 @@ private def paritySelections : IO Unit := do
   let absent : EvaluatedJobRow := ⟨b.name, #["out"], true, none⟩
   check (rows == #[absent, ⟨a.name, #["out"], true, some .running⟩, absent]) "first exact status"
   let jobs := #[(a.name, #["dev", "out"]), (a.name, #[])]
-  let initial : ParityStore := {}
-  let stored : ProjectInfo := { name := "p", displayName := "P", owner := "owner", jobsets := #["old", "old"] }
-  let store ← Std.Mutex.new { initial with
-    projects := initial.projects.insert "p" stored
-    evaluatedByJobset := initial.evaluatedByJobset.insert ("p", "n") (.ofArray jobs) }
-  let hooks : ParityHooks := {
-    base := svc, upsertJobsetEntry := fun _ => pure (.ok ()), cloneJobsetEntry := fun _ => pure (.ok ())
-    deleteJobsetEntry := fun _ _ => pure (.ok ()), deleteProjectEntries := fun _ => pure (.ok 0)
-    clearNonCurrentEntries := pure 0, cancelBuildEntry := fun _ _ _ _ _ => pure false }
-  let .found localRows ← handleParityQuery store hooks q | throw (IO.userError "missing local rows")
+  let reports := EvaluatedJobs.ofArray jobs
+  let localRows := reports.observe d
   let unselected : EvaluatedJobRow := ⟨b.name, #["dev"], false, some .failed⟩
   check (localRows == #[⟨a.name, #["dev", "out"], true, some .failed⟩, ⟨a.name, #[], true, some .failed⟩,
     absent, absent, unselected, unselected]) "reported names, remaining selections and unselected builds"
-  let snapshot ← store.atomically get
-  let updated := (snapshot.recordEvaluated "p" "n" b.name #[]).recordEvaluated "p" "n" a.name #["new"]
-  check (updated.evaluatedByJobset[("p", "n")]?.map EvaluatedJobs.toArray ==
-    some #[(a.name, #["new"]), (a.name, #[]), (b.name, #[])] &&
-    snapshot.evaluatedByJobset[("p", "n")]?.map EvaluatedJobs.toArray == some jobs) "first replacement and snapshot"
+  let updated := (reports.record b.name #[]).record a.name #["new"]
+  check (updated.toArray == #[(a.name, #["new"]), (a.name, #[]), (b.name, #[])] &&
+    reports.toArray == jobs) "first replacement and snapshot"
   let live : Summary := ⟨"p", "n", true, none⟩
   let other := {live with project := "a"}
   let roster := {svc with list := pure #[live, other, { live with name := "old" }, live, other]}
-  let localHooks := {hooks with base := roster}
-  let .found projects ← handleParityQuery store localHooks .projects | throw (IO.userError "missing projects")
-  let .found first ← handleParityQuery store localHooks (.project "a") | throw (IO.userError "missing project")
-  let .found second ← handleParityQuery store localHooks (.project "p") | throw (IO.userError "missing metadata")
+  let stored : ProjectInfo := { name := "p", displayName := "P", owner := "owner", jobsets := #["old", "old"] }
+  let localQuery := defaultParityQuery roster.toReads {
+    projectOwner := "operator", projects := .insert {} "p" stored }
+  let .found projects ← localQuery .projects | throw (IO.userError "missing projects")
+  let .found first ← localQuery (.project "a") | throw (IO.userError "missing project")
+  let .found second ← localQuery (.project "p") | throw (IO.userError "missing metadata")
   check (projects == #[{ first with jobsets := #["n"] }, second] && first.owner == "operator" &&
     first.jobsets == #["n", "n"] && second == {stored with jobsets := #["old", "old", "n"]})
     "stored duplicates, live additions or project ordering"
@@ -133,6 +125,77 @@ private def paritySelections : IO Unit := do
     queue.entries.map (·.position) == #[1, 2, 3, 4, 5, 6] &&
     queue.workers.map (fun w => (w.alive, w.activeBuilds, w.lastHeartbeatMs)) ==
       #[(false, 2, some 8), (false, 0, none), (false, 2, some 8)]) "scoped queue keys or worker order"
+
+-- Hold a real local invocation across edits. Clones copy settings, never live observations.
+open Hydra.Web.Jobsets in
+private def localEdits : IO Unit := do
+  let entered ← IO.Promise.new (α := Array String)
+  let building ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let svc ← openWith #[] {
+    evaluate := fun input => {
+      interpret := fun (r, _) => (r.name, r.result)
+      run := fun emit => do
+        emit (⟨["extra"], .ok ⟨"extra.drv", #[]⟩⟩, "")
+        emit (⟨["job"], .ok ⟨"job.drv", #[("out", none)]⟩⟩, "")
+        entered.resolve input.provenance
+        return .ok () }
+    dispatch := fun _ _ => do
+      building.resolve ()
+      discard <| IO.wait release.result?
+      return .error (.failed "late result") }
+  let cfg : JobsetConfig := {
+    project := "p", name := "z", source := "source", description := "editable"
+    selections := #[⟨["job"], "out"⟩], evaluationArgs := #["--argstr", "x", "y"]
+    inputs := #[⟨"x", "string", "y", true⟩], schedulingShares := 3, checkInterval := 20 }
+  let edit (c : ParityControl) (expected : ParityControlResult) := do
+    check ((← svc.parityControl c) == expected) s!"wrong result for {repr c}"
+  let save := fun c => edit (.updateJobset c) (.ok "jobset p/z saved" 1)
+  save {cfg with source := "old", enabled := false}
+  save cfg
+  let .accepted id false ← svc.trigger "p" "z" false | throw (IO.userError "missing launch")
+  let key ← try
+    for _ in [:500] do
+      if (← entered.isResolved) && (← building.isResolved) then break
+      IO.sleep 10
+    check ((← entered.isResolved) && (← building.isResolved)) "build did not start"
+    let some epoch := (← svc.read "p" "z").bind (·.epoch) | throw (IO.userError "missing epoch")
+    let key : InputKey := ⟨"p", "z", epoch, id, ⟨["job"], "out"⟩⟩
+    let control := ParityControl.buildControl key
+    check ((← IO.wait entered.result?) == some (cfg.evaluationArgs.push cfg.source)) "wrong launch config"
+    let .found #[extra, _] ← svc.parityQuery (.evaluatedJobs "p" "z") | throw (IO.userError "missing report")
+    check (extra.name == ["extra"]) "missing unselected report"
+    edit (.updateJobset {cfg with source := "new"}) (.conflict "jobset has an active run")
+    edit (.deleteJobset "p" "z") (.conflict "jobset has an active run")
+    edit (.cloneJobset ⟨"p", "z", "a"⟩) (.ok "jobset p/a cloned from z" 1)
+    edit (.deleteProject "p") (.conflict "jobset p/z has an active run")
+    edit (.setEvaluationsPaused true) (.ok "evaluations paused" 1)
+    edit (control .restart) (.conflict "evaluations are paused")
+    edit (.setEvaluationsPaused false) (.ok "evaluations resumed" 1)
+    edit (control .restart) (.ok s!"restart triggered as run {id}" 1)
+    edit (control .cancel) (.ok s!"build cancelled for p/z run {id}" 1)
+    edit (control .cancel) (.ok s!"no active build for p/z run {id}" 0)
+    pure key
+  finally release.resolve ()
+  let .found copy ← svc.parityQuery (.jobsetConfig "p" "a") | throw (IO.userError "missing clone")
+  let .found p ← svc.parityQuery (.project "p") | throw (IO.userError "missing project")
+  let .found #[only] ← svc.parityQuery .projects | throw (IO.userError "missing project list")
+  check (copy == { cfg with name := "a" } && p.jobsets == #["z", "a"] && only == p && p.owner == "operator")
+    "lost config, owner or order"
+  for _ in [:200] do
+    if (← svc.read "p" "z").any (·.latest.any (·.status != .running)) then break
+    IO.sleep 10
+  let some detail ← svc.run "p" "z" key.epoch id | throw (IO.userError "lost cancelled run")
+  check (detail.run.builds.map (·.status) == #[.cancelled]) "late result crossed cancellation"
+  edit (.deleteJobset "p" "z") (.ok "jobset p/z deleted" 1)
+  let .notFound ← svc.parityQuery (.jobsetConfig "p" "z") | throw (IO.userError "stale config")
+  save { cfg with source := "fresh" }
+  edit (.buildControl key .restart) .notFound
+  let .page cat ← svc.catalog ⟨none, 2⟩ | throw (IO.userError "missing catalog")
+  let .found #[row] ← svc.parityQuery (.evaluatedJobs "p" "z") | throw (IO.userError "old reports leaked")
+  check (cat.runs.map (fun r => (r.name, r.handle.id)) == #[("z", id)] && row.name == ["job"] &&
+    (← svc.history "p" "z").any (·.runs.isEmpty) && (← svc.list).map (·.name) == #["a", "z"])
+    "recreation moved the catalog owner or inherited history"
 
 private def unavailable (action : IO α) : IO Unit := do
   check (← action.toBaseIO).isOk.not "expected unavailability"
@@ -223,6 +286,7 @@ private def capabilities (curl : String) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [curl] := args | throw (IO.userError "expected curl")
   paritySelections
+  localEdits
   capabilities curl
   let effects ← IO.mkRef #[]
   let opened ← IO.mkRef (#[] : Array String)

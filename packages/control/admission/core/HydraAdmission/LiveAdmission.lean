@@ -5,7 +5,8 @@ public import HydraAdmission.LiveAdmission.Placement
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraPlanning.Planning
 public import HydraRegistryRealizationApi.RealizationRegistration
-import Std.Data.HashSet.Basic
+public import Std.Data.HashSet.Basic
+import Std.Data.HashSet.Lemmas
 
 /-!
 Read durable registered work and charged holds from a reservation authority,
@@ -71,6 +72,37 @@ def realizations {Attempt Name Selection Evidence : Type}
 def Placement.firstCall (offer : Placement OperationId Claimant Descriptor) (key : Key) :
     Call OperationId Claimant Descriptor :=
   ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+
+section
+variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+  [Hashable OperationId] [Hashable Claimant] [Hashable Descriptor]
+
+local instance : Hashable (Call OperationId Claimant Descriptor) :=
+  ⟨fun c => hash (c.key, c.operation, c.request.claimant, c.request.expected, c.request.descriptor)⟩
+
+/-- Share one lazy membership index per inventory. Index whole first calls,
+not just operations: alternatives under duplicate keys must all survive. -/
+def firstCalls (work : Array (Work OperationId Claimant Descriptor))
+    (accept : Snapshot.Kind → Bool := fun _ => true) :
+    Thunk (Std.HashSet (Call OperationId Claimant Descriptor)) := Thunk.mk fun _ =>
+  work.foldl (init := ∅) fun calls row =>
+    if accept row.kind then row.placements.foldl (fun s p => s.insert (p.firstCall row.key)) calls
+    else calls
+
+theorem firstCalls_eq (work : Array (Work OperationId Claimant Descriptor))
+    (accept : Snapshot.Kind → Bool) (call : Call OperationId Claimant Descriptor) :
+    (firstCalls work accept).get.contains call = work.any fun row => accept row.kind &&
+      row.placements.any fun p => decide (p.firstCall row.key = call) := by
+  let offered := (work.filter fun row => accept row.kind).flatMap fun row =>
+    row.placements.map (·.firstCall row.key)
+  have h := Std.HashSet.Equiv.contains_eq (m₁ := Std.HashSet.ofList offered.toList) (k := call)
+    Std.HashSet.ofList_equiv_foldl
+  simp only [offered, Array.foldl_toList, Array.foldl_flatMap, Array.foldl_map, Array.foldl_filter,
+    Std.HashSet.contains_ofList, Array.contains_toList, Array.contains_flatMap, Array.contains_map,
+    Array.any_filter, BEq.comm (a := call)] at h
+  exact h.symm
+
+end
 
 /-- A routing decision for each original grant call in one admission
 scope. The caller must identify the intended executor from this call,

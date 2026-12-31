@@ -153,7 +153,7 @@ public theorem response
 
 /-- The accepted pull and page have exactly the implementation's delivery
 list. This models the inbox only. Application callbacks are separate. -/
-public theorem projection [DecidableEq N] [DecidableEq J] [DecidableEq D]
+public theorem projection [Ord N] [Std.TransOrd N] [Std.LawfulEqOrd N] [DecidableEq J] [DecidableEq D]
     (interpret : R → N × Except D J)
     (state : ReportDelivery.State N J D O)
     (active : cursor.outcome = none)
@@ -203,7 +203,7 @@ open ReportStream (Reports)
 
 variable {S R O N J D I K P : Type}
 
-private theorem pending [DecidableEq N] [DecidableEq J] [DecidableEq D]
+private theorem pending [Ord N] [Std.TransOrd N] [Std.LawfulEqOrd N] [DecidableEq J] [DecidableEq D]
     (state : State N J D O) (rows : List (ReportAt R)) (interpret : R → N × Except D J) :
     (state.run (rows.map fun r => .report r.ordinal (interpret r.report).1 (interpret r.report).2)).marker = state.marker := by
   induction rows generalizing state with | nil => rfl | cons _ _ ih => exact ih _
@@ -212,7 +212,7 @@ private theorem pending [DecidableEq N] [DecidableEq J] [DecidableEq D]
 has no end marker and keeps that job visible through any later deliveries.
 Producers, application callbacks and dispatch are outside this statement. -/
 public theorem interrupted [DecidableEq S] [DecidableEq O] [DecidableEq R]
-    [DecidableEq N] [DecidableEq J] [DecidableEq D]
+    [Ord N] [Std.TransOrd N] [Std.LawfulEqOrd N] [DecidableEq J] [DecidableEq D]
     {reader retry : Reader S R O} {attempt : Attempt} {binding : S}
     {limit next : Nat} {p : Progress S R O} {s t v : World} {cause : IO.Error}
     {row : ReportAt R} {rest : List (ReportAt R)} {name : N} {job : J}
@@ -715,42 +715,38 @@ public theorem Receipt.observed (receipt : Receipt cut attempt interpret event)
     obtain ⟨allRows, answer⟩ := replay_complete calls covered finished (marker (by simp [(Option.filter_eq_some_iff.mp done).1])) served
     exact ⟨answer, (eq_of_beq (Option.filter_eq_some_iff.mp done).2).trans (by simp [← allRows, Cursor.next]), rfl⟩
 
-private theorem indexed (values : List (N × Except D J)) :
-    ∃ table : Std.ExtTreeMap Nat (N × Except D J), ∀ i : Nat, table[i]? = values[i]? := by
-  induction values using List.reverseRecOn with
-  | nil => exact ⟨∅, by simp⟩
-  | append_singleton xs x ih =>
-    obtain ⟨t, ok⟩ := ih; exact ⟨t.insert xs.length x, fun i => by rw [Std.ExtTreeMap.getElem?_insert, ok]; simp [Std.LawfulEqCmp.compare_eq_iff_eq]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
-
-/-- Construct a compatible inbox from one served journal. Name agreement
-is independent of protection of the raw payloads at their ordinals. -/
-public theorem Receipt.witnesses {events : List (Event N J D Payload)}
+/-- A common served journal fixes the ordinal and marker observations.
+Agreement at repeated names is a separate premise about interpretation. -/
+public theorem Receipt.compatible {events : List (Event N J D Payload)}
     (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
     (served : Served cut attempt later)
     (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows,
       (interpret x).1 = (interpret y).1 → (interpret x).2 = (interpret y).2) :
-    ∃ w, State.Witnesses w events := by
-  obtain ⟨table, lookup⟩ := indexed (later.rows.map interpret)
-  simp only [List.getElem?_map] at lookup
-  have agrees : ∀ (i j : Nat) n a b, table[i]? = some (n, a) → table[j]? = some (n, b) → a = b := by
-    intro i j n a b first second; rw [lookup] at first second
-    obtain ⟨x, left, hx⟩ := Option.map_eq_some_iff.mp first; obtain ⟨y, right, hy⟩ := Option.map_eq_some_iff.mp second
+    State.Compatible events := by
+  have marker (m) (h : .ended m ∈ events) := (receipts _ h).observed served
+  have row (i n a) (h : .report i n a ∈ events) : later.rows[i]?.map interpret = some (n, a) :=
+    (receipts _ h).observed served
+  refine ⟨?_, fun i ⟨_, _⟩ h ⟨_, _⟩ k => Option.some.inj ((row i _ _ h).symm.trans (row i _ _ k)), ?_, ?_⟩
+  · intro m hm n hn
+    obtain ⟨o, l, c⟩ := marker m hm
+    obtain ⟨p, k, d⟩ := marker n hn
+    cases m; cases n; congr <;> grind
+  · rintro n a ⟨i, hi⟩ b ⟨j, hj⟩
+    obtain ⟨x, left, hx⟩ := Option.map_eq_some_iff.mp (row i n a hi)
+    obtain ⟨y, right, hy⟩ := Option.map_eq_some_iff.mp (row j n b hj)
     simpa only [hx, hy] using consistent x (List.mem_of_getElem? left) y (List.mem_of_getElem? right) (by rw [hx, hy])
-  refine ⟨⟨⟨table, agrees⟩, later.outcome.map fun o => ⟨later.rows.length, o, none⟩⟩, fun e mem => ?_, fun m i n a finished reported => ?_⟩
-  · cases e with
-    | report i _ _ => exact (lookup i).trans ((receipts _ mem).observed served)
-    | ended m => obtain ⟨done, count, cert⟩ := (receipts _ mem).observed served; simp [State.Retains, done, ← count, ← cert]
-  · obtain ⟨_, pos, _⟩ := Option.map_eq_some_iff.mp ((receipts _ reported).observed served)
-    rw [((receipts _ finished).observed served).2.1]; exact (List.getElem?_eq_some_iff.mp pos).choose
+  · intro m i n a done h
+    obtain ⟨_, pos, _⟩ := Option.map_eq_some_iff.mp (row i n a h)
+    rw [(marker m done).2.1]; exact (List.getElem?_eq_some_iff.mp pos).choose
 
 /-- Starting empty, the inbox retains exactly the delivered events. -/
-public theorem Receipt.accounted [DecidableEq N] [DecidableEq J] [DecidableEq D]
+public theorem Receipt.accounted [Ord N] [Std.TransOrd N] [Std.LawfulEqOrd N] [DecidableEq J] [DecidableEq D]
     {events : List (Event N J D Payload)} (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
     (served : Served cut attempt later)
     (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows, (interpret x).1 = (interpret y).1 → (interpret x).2 = (interpret y).2) :
     (∀ e, State.Retains (State.initial.run events) e ↔ e ∈ events) ∧
     ∀ m, (State.initial.run events).ready = some m ↔ .ended m ∈ events ∧ ∀ i < later.rows.length, ∃ n a, .report i n a ∈ events := by
-  obtain ⟨w, compatible⟩ := Receipt.witnesses receipts served consistent
+  have compatible := Receipt.compatible receipts served consistent
   refine ⟨State.retains_iff_mem compatible, fun m => ?_⟩; rw [State.ready_iff_all_positions compatible]
   by_cases arrived : Event.ended m ∈ events <;> [rw [((receipts _ arrived).observed served).2.1]; simp [arrived]]
 

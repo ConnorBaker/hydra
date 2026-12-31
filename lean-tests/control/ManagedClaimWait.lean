@@ -180,6 +180,66 @@ private def probe (svc : Service) (dir : System.FilePath) : IO Unit := do
   idleWriters tx holder waiter
   IO.println "post-commit lost reply, both writers idle: claimed, launches=0 sweep=busy held=1 peer refused"
 
+  -- Explicitly retire the exact occurrence. The SQL guard closes *new* claim
+  -- observations, not a handoff that already passed that guard.
+  let some journal := fresh.journal.managed | throw (IO.userError "missing managed journal")
+  let retire (d : DispatchHandle) := do
+    let identity := physical.identity d
+    require ((← cold.revoke d) == some .active && (← fresh.journal.read d) == .retiredClaimed &&
+      (← fresh.readLaunchableAt (fleet.route 19) actor d identity).isNone &&
+      (← journal.read d).any (·.quiescence.isNone) && (← cold.settle d) == .busy)
+      "journal retirement proved physical closure"
+    held fresh d
+  let settle (d : DispatchHandle) (evidence : String) := do
+    let identity := physical.identity d
+    let expected : Recovery.Quiescence := ⟨identity, evidence⟩
+    require ((← cold.confirmQuiescence d) == some .quiescent &&
+      (← journal.read d).any (fun p => p.identity == identity && p.quiescence == some evidence) &&
+      (← physical.run d (run d)).isNone) "recorded closure permitted a late entry"
+    -- Direct retirement can itself prevent entry. Check replays only afterwards.
+    require ((← physical.retire d) == some expected && (← boundary.retire d) == some expected)
+      "closure not retained across attachments"
+    held fresh d
+    require ((← cold.settle d) == .settled true && (← cold.settle d) == .settled false &&
+      (← fresh.store.held).isEmpty && (← fresh.store.read d.key) == .pending &&
+      (← fresh.capacity) == #[⟨"cpu", 1, 0⟩]) "settlement changed completion or leaked a hold"
+  retire victim
+  settle victim "prevented-before-launch"
+  require ((← live.start victim) == .unavailable && (← launched) == #[h]) "prevented launch ran"
+
+  -- A separate grant. The executor saw positive permission before revocation,
+  -- but enters only afterwards. The reopened worker still has no local task.
+  let delayed ← grant 104
+  let identity := physical.identity delayed
+  require ((← pool.claimAt (fleet.route 19) actor delayed identity) == .acquired &&
+    (← cold.bind delayed) == .bound && (← cold.observe delayed).any (fun o => o.phase == .active && o.reply.isNone))
+    "missing delayed claim"
+  claimed fresh fleet actor delayed identity
+  retire delayed
+  let entered ← IO.Promise.new (α := Unit)
+  let done ← IO.Promise.new (α := Unit)
+  let task ← IO.asTask (prio := .dedicated) do
+    physical.run delayed do
+      entered.resolve ()
+      discard <| IO.wait done.result?
+      run delayed
+  try
+    for _ in [:500] do
+      if ← entered.isResolved then break
+      IO.sleep 10
+    require ((← entered.isResolved) && (← boundary.observesUnjoinedAdmission delayed) &&
+      (← cold.confirmQuiescence delayed) == some .active && (← cold.settle delayed) == .busy &&
+      (← journal.read delayed).any (·.quiescence.isNone) && (← submit 105) == .reservationRefused)
+      "unjoined occurrence freed capacity"
+    held fresh delayed
+  finally done.resolve ()
+  require ((← IO.ofExcept (← IO.wait task)) == some "joined".toUTF8) "executor did not report"
+  settle delayed "whole-action-joined"
+  let other ← grant 106
+  held pool other
+  require ((← boundary.run victim (run victim)).isNone && (← launched) == #[h, delayed]) "late reentry"
+  IO.println "explicit retirement: prevented / delayed then joined, one release each, still pending, peer admitted"
+
 def main (args : List String) : IO Unit := do
   let [psql, services, directory] := args | throw (IO.userError "expected psql services directory")
   let svc := (⟨"probe", services⟩ : Hydra.Sql.Postgres.ServiceTarget).connection psql

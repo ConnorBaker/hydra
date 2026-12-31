@@ -169,12 +169,13 @@ structure Session where
   checked : order.check = .ok claim
 
 /-- Establish local preconditions before contacting either party. -/
-def prepare (order : Order) (expected : Option String) : Except String Session := do
-  match checked : order.check with
+def prepare (order : Order) (expected : Option String)
+    (validation : { r // r = order.check } := ⟨_, rfl⟩) : Except String Session := do
+  match checked : validation.val with
   | .error e => throw e
   | .ok claim =>
     if let some ref := expected then checkReference claim order.directory ref
-    return ⟨order, expected, claim, checked⟩
+    return ⟨order, expected, claim, validation.property.symm.trans checked⟩
 
 /-- A checked answer for this session. Authenticity and liveness depend
 on the actual respondent and the deployment's channel. -/

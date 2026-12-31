@@ -57,10 +57,24 @@ public theorem ObservedRealization.reported {admission : Admission} (r : Observe
     simp [found] at first
   subst expected; simpa [Option.all_eq_true] using valid
 
-section
-set_option experimental.vcgen true
+/-- The common installation path for seeds, creates and clones selects a fresh
+history without changing any prior slot (including tombstones) or owner. -/
+private theorem State.append_lookup (st : State) (cfg : JobsetConfig) :
+    let next := st.append cfg
+    next.findActive? cfg.project cfg.name = some ((st.entries.size, .ofArray #[]), { jobset := cfg }) ∧
+      next.owners = st.owners ∧ ∀ i : Fin st.entries.size, next.entries[i.val]? = st.entries[i.val]? := by
+  refine ⟨?_, rfl, fun i => ?_⟩
+  · simp only [State.append, State.findActive?, Std.ExtTreeMap.getElem?_insert_self,
+      Option.bind_eq_bind, Option.bind_some, Array.getElem?_push_size, beq_self_eq_true]
+    rfl
+  · simp only [State.append, Array.getElem?_push, ite_eq_right (Nat.ne_of_lt i.isLt)]
 
-end
+/-- A fresh slot cannot inherit a run owned by a prior slot. -/
+private theorem State.append_not_owner (st : State) (cfg : JobsetConfig) {slot id : Nat}
+    (prior : st.owns slot id) (old : slot < st.entries.size) :
+    ¬ (st.append cfg).owns st.entries.size id := by
+  simp only [State.owns, Bool.and_eq_true, beq_iff_eq] at prior ⊢
+  exact fun new => (Nat.ne_of_lt old) (Option.some.inj (prior.2.symm.trans new.2))
 
 end Hydra.Web.Jobsets
 

@@ -381,7 +381,9 @@ public theorem bindEntry_iff :
         .ok order ∧ (order == e.issued.order) = true ∧
       order.checkReport e.first = .ok reference := by
   have option {α : Type} (x : Except String α) (a : α) : x.toOption = some a ↔ x = .ok a := by cases x <;> simp [Except.toOption]
-  simp [bindEntry, guard, Option.bind_eq_some_iff, and_assoc, option]
+  simp [bindEntry, bindChecked, pin, guard, Option.bind_eq_some_iff, and_assoc, option,
+    Issue.Assembled.checkReport, Issue.assemble, Except.map_eq_ok]
+  grind
 
 variable {s t : World} {call : Call} {root : PublicationEvidence.Artifact} {lookup : Query → IO (Option Entry)}
 
@@ -396,18 +398,25 @@ public theorem missing (absent : lookup q s = .ok none t) : reader lookup call q
 
 /-- A mismatched association cannot start a receiver request. -/
 public theorem conflict (found : lookup q s = .ok (some e) t) (invalid : bindEntry q e = none) : reader lookup call q s = ⟨.conflict, t⟩ := by
-  rw [reader_apply, read, EIO.bind_of_ok _ found]; simp only [invalid, EIO.pure_eq]
+  rw [reader_apply, read, EIO.bind_of_ok _ found]; simp only [Option.map_eq_none_iff.mp invalid, EIO.pure_eq]
 
 private theorem observation {u : World} (found : lookup q s = .ok (some e) u) (bound : bindEntry q e = some (order, reference)) :
-    read lookup call q s = observe order reference call u := by unfold read; simp only [EIO.bind_of_ok _ found, bound]
+    read lookup call q s = (observe order reference call) u := by
+  obtain ⟨⟨a, ref⟩, ok, eq⟩ := Option.map_eq_some_iff.mp bound
+  cases eq; unfold read; simp only [EIO.bind_of_ok _ found, ok, observe_checked]
 
 /-- Every reported artifact comes from a bound entry and a successful observation. -/
 public theorem observed_iff :
     reader lookup call q s = ⟨.observed root, t⟩ ↔
       ∃ e u order reference, lookup q s = .ok (some e) u ∧ bindEntry q e = some (order, reference) ∧
-        observe order reference call u = .ok (.observed root) t := by
+        (observe order reference call) u = .ok (.observed root) t := by
   rw [reader_apply]; refine ⟨fun h => ?_, fun ⟨e, u, order, ref, f, b, d⟩ => by rw [observation f b, d]⟩
-  cases ok : read lookup call q s <;> rw [ok] at h <;> cases h; apply Triple.of_ok ok; unfold read; set_option experimental.vcgen true in vcgen; all_goals grind
+  cases ok : read lookup call q s <;> rw [ok] at h <;> cases h
+  apply Triple.of_ok ok; unfold read; set_option experimental.vcgen true in vcgen
+  all_goals try contradiction
+  rename_i hfound _ _ a ref bound _ _ run _ _
+  subst_vars
+  exact ⟨_, _, a.order, ref, hfound, by rw [bindEntry, bound]; rfl, by simpa only [observe_checked] using run⟩
 
 open NamedReceipt hiding observe
 
@@ -424,7 +433,7 @@ public abbrev ObservedCapture (claim : Claim) (registry : Retention.Registry)
 
 /-- Invert a positive `observe` call to its underlying `.observe` RPC exchange. -/
 public theorem observe_confirmed {order : Order} {reference : String}
-    (run : observe order reference call s = .ok (.observed root) t) :
+    (run : (observe order reference call) s = .ok (.observed root) t) :
     ∃ claim nonce report u, order.check = .ok claim ∧ claim.root = root ∧
       ∃ echo, call ⟨order, nonce, .observe reference⟩ u = .ok ⟨echo, .confirmed report⟩ t := by
   apply Triple.of_ok run; unfold observe; set_option experimental.vcgen true in vcgen
@@ -436,7 +445,7 @@ public theorem observe_confirmed {order : Order} {reference : String}
 
 private theorem active {registry : Retention.Registry} {transfer : Transfer} {a b : World}
     (opened : Receiver.openCallWith order registry transfer a = .ok call b)
-    (run : observe order reference call s = .ok (.observed root) t) :
+    (run : (observe order reference call) s = .ok (.observed root) t) :
     ∃ claim, order.check = .ok claim ∧ root = claim.root ∧
       registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
       ∃ u v result, NamedReceipt.observe claim registry reference u = .ok result v ∧
@@ -468,7 +477,7 @@ public theorem observed_read {registry : Retention.Registry} {transfer : Transfe
     IssuedCapture e order registry reference root := by
   obtain ⟨_, _, _, _, _, winner, _, _, _, _, issued, _, pin⟩ := bindEntry_iff.mp bound
   obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, _, _, cited, checked, decoded, _, _, path, rootEq, rows⟩ := Issue.attributed issued
-  rw [reader_apply, observation found bound] at ok; cases h : observe order reference call u <;> rw [h] at ok <;> cases ok
+  rw [reader_apply, observation found bound] at ok; cases h : (observe order reference call) u <;> rw [h] at ok <;> cases ok
   obtain ⟨claim, valid, rfl, dest, dir, x, y, result, read, verified⟩ := active opened h; rw [checked] at valid; cases valid
   exact ⟨winner, pin, path, by rwa [path], held, original, decoded, checked, rootEq, rfl, dir, dest, x, y, result, read, result.singleton, fun p => (rows p).symm.trans (result.metadata_eq p), verified⟩
 
@@ -538,25 +547,29 @@ variable {target : Target} {event : Entry} {order : Order} {receipt : Receipt}
   {s t : World} {call : Call}
 
 private theorem bind_iff :
-    target.bind event = some order ↔
+    (target.bind event).map Issue.Assembled.order = some order ↔
       bindEntry target.query event = some (order, target.reference) ∧
       target.query.registration.isSome ∧ target.query.workerPath = some target.root.path ∧
       order.source = target.source ∧ order.directory = target.directory := by
-  simp [Target.bind, guard, Option.bind_eq_some_iff, Prod.exists, and_assoc]
+  simp [Target.bind, bindEntry, guard, Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.exists, and_assoc]
+  grind
 
 /-- A checked receipt records one actual pinned receiving call. -/
 public theorem captured (ok : capture target event call s = .ok (some receipt) t) :
-    ∃ order, target.bind event = some order ∧
-      observe order target.reference call s = .ok (.observed target.root) t ∧
+    ∃ order, (target.bind event).map Issue.Assembled.order = some order ∧
+      (observe order target.reference call) s = .ok (.observed target.root) t ∧
       receipt.event = event ∧ receipt.root = target.root ∧ receipt.scope = target.scope ∧
       receipt.key = target.key ∧ receipt.occurrence = target.occurrence := by
   apply Triple.of_ok ok; unfold capture; set_option experimental.vcgen true in vcgen
-  · rename_i hrec _; subst_vars; cases Option.some.inj hrec; exact ⟨_, ‹target.bind event = some _›, ‹observe _ _ _ _ = _›, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i hrec _; subst_vars; cases Option.some.inj hrec
+    rename_i a bound _ run
+    exact ⟨a.order, congrArg (Option.map Issue.Assembled.order) bound,
+      by simpa only [observe_checked] using run, rfl, rfl, rfl, rfl, rfl⟩
   all_goals exact absurd ‹none = some receipt› (by simp)
 
 private theorem recover_captured {path : System.FilePath} (ok : recover target path call s = .ok (some receipt) t) :
-    ∃ u order, ReadAck path receipt.event s u ∧ target.bind receipt.event = some order ∧
-      observe order target.reference call u = .ok (.observed target.root) t ∧
+    ∃ u order, ReadAck path receipt.event s u ∧ (target.bind receipt.event).map Issue.Assembled.order = some order ∧
+      (observe order target.reference call) u = .ok (.observed target.root) t ∧
       receipt.root = target.root ∧ receipt.scope = target.scope ∧ receipt.key = target.key ∧ receipt.occurrence = target.occurrence := by
   unfold recover at ok; obtain ⟨_ | e, u, found, rest⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok rest).1
   obtain ⟨order, bound, live, eventEq, rootEq, scopeEq, keyEq, occEq⟩ := captured rest
@@ -576,9 +589,9 @@ observation. A partial push without either document or a failed challenge
 cannot produce this evidence. -/
 private theorem recovered {path : System.FilePath} {registry : Retention.Registry} {transfer : Transfer}
     (ok : recover target path call s = .ok (some receipt) t)
-    (opened : ∀ order, target.bind receipt.event = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) :
-    ∃ u order, ReadAck path receipt.event s u ∧ target.bind receipt.event = some order ∧
-      observe order target.reference call u = .ok (.observed target.root) t ∧
+    (opened : ∀ order, (target.bind receipt.event).map Issue.Assembled.order = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) :
+    ∃ u order, ReadAck path receipt.event s u ∧ (target.bind receipt.event).map Issue.Assembled.order = some order ∧
+      (observe order target.reference call) u = .ok (.observed target.root) t ∧
       ∃ claim result, order.check = .ok claim ∧ CapturedAt target registry claim result := by
   obtain ⟨u, order, ack, bound, live, _⟩ := recover_captured ok; obtain ⟨_, _, provision⟩ := opened order bound
   obtain ⟨claim, checked, root, dest, dir, x, y, result, read, verified⟩ := active provision live
@@ -649,13 +662,13 @@ public theorem published {Fact Id InputKey Provenance Job Diagnostic : Type*}
       (targets i).query.citation.derivation = selected.result.terminal ∧ (targets i).root = selected.result.output i ∧ (targets i).query.receiver = destination)
     (deliveredAll : ∀ i, ∃ path call receipt s t registry transfer,
       recover (targets i) path call s = .ok (some receipt) t ∧ Issued successfulDispatch (targets i).query receipt.event ∧
-      (∀ order, (targets i).bind receipt.event = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) ∧
+      (∀ order, ((targets i).bind receipt.event).map Issue.Assembled.order = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) ∧
       ∀ claim result, CapturedAt (targets i) registry claim result →
         Coherent claim.table worker.references worker.resolve worker.accepted ∧ Coherent result.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     (source, selected.result.output) ∈ JobPublication.citedResults history invocation name
       (fun source job => JobPublication.directResults (allowed source job) classify (root job) request.chain request.names receiver) facts ∧
     ∀ i, ∃ (event : Entry) (order : Order),
-      Issued successfulDispatch (targets i).query event ∧ (targets i).bind event = some order ∧
+      Issued successfulDispatch (targets i).query event ∧ ((targets i).bind event).map Issue.Assembled.order = some order ∧
       event.issued.request.selection = ⟨registrations, project, jobset, trigger, toString invocation, name, i.val⟩ ∧
       event.winner.derivation = selected.result.terminal ∧ event.winner.handle = (targets i).query.winner ∧ event.issued.request.receiver = destination := by
   constructor
@@ -694,11 +707,13 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
 
 private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
   apply Triple.of_ok ok; unfold readRow; set_option experimental.vcgen true in vcgen
-  rename_i loaded _ hEvent order reference hBound hChk _ valid _ _ prior _ _ hSaved hItem _
+  rename_i loaded event hEvent a reference hBound _ valid _ _ prior _ _ hSaved hItem _
   subst hEvent; rw [hSaved] at prior; rw [← hItem]
   obtain ⟨issuer, original, wp, dir, dest, key, exactRef⟩ := valid
-  exact ⟨s, _, order, reference, claim, Publication.loadAck_read loaded, hBound, issuer, original, hChk,
-    prior, dir, dest, rfl, rfl, key, exactRef, wp, fun _ iss => iss.dispatch hBound wp⟩
+  have bound : Publication.bindEntry row.query event = some (a.order, reference) := by
+    rw [Publication.bindEntry, hBound]; rfl
+  exact ⟨s, _, a.order, reference, a.parsed.claim, Publication.loadAck_read loaded, bound, issuer, original,
+    a.checked, prior, dir, dest, rfl, rfl, key, exactRef, wp, fun _ iss => iss.dispatch bound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publication.Entry × FamilyMember)}
     (ok : rows.mapM readRow s = .ok result t) : List.Forall₂ ScheduledMember rows result := by

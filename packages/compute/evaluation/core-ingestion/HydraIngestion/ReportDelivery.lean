@@ -40,7 +40,8 @@ public def Action.apply [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagno
   | .seal terminal certificate => discovery.finish terminal certificate
 
 /-- The current inbox and the first terminal marker delivered for this invocation. -/
-public structure State (Name Job Diagnostic Terminal : Type*) where
+public structure State (Name Job Diagnostic Terminal : Type*)
+    [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name] where
   /-- The ordinal-indexed inbox for the invocation. -/
   reports : Reports Name Job Diagnostic
   /-- The retained first marker, if a terminal observation has arrived. -/
@@ -48,12 +49,14 @@ public structure State (Name Job Diagnostic Terminal : Type*) where
 
 namespace State
 
+variable [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name]
+
 /-- The receiver before any deliveries. -/
 public def initial : State Name Job Diagnostic Terminal :=
   ⟨Reports.empty, none⟩
 
 /-- Receive one event. Later markers leave the first marker in place. -/
-public def deliver [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public def deliver [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) :
     Event Name Job Diagnostic Terminal → State Name Job Diagnostic Terminal
   | .report position name answer =>
@@ -68,7 +71,7 @@ A marker is retained with all its fields, including any coverage. -/
   | .report i n a => s.reports.positions[i]? = some (n, a)
 
 /-- Observe the receiver through the evaluation prefix interface. -/
-public def project [DecidableEq Name] (state : State Name Job Diagnostic Terminal)
+public def project (state : State Name Job Diagnostic Terminal)
     (source : InputObservation Id Key Provenance) : Prefix Id Key Provenance Name Job Diagnostic Terminal :=
   state.reports.project source state.marker
 
@@ -76,47 +79,50 @@ public def project [DecidableEq Name] (state : State Name Job Diagnostic Termina
 public def ready (state : State Name Job Diagnostic Terminal) : Option (EndMarker Name Terminal) :=
   state.reports.readyMarker state.marker
 
-/-- Only growth can expose a new report. Take the already computed successor so
-tracing never redelivers the event to determine the offer or seal. -/
-private def emitted [DecidableEq Name] (state next : State Name Job Diagnostic Terminal)
-    (event : Event Name Job Diagnostic Terminal) : List (Action Name Job Diagnostic Terminal) :=
-  if state.ready.isSome then [] else
+/-- A new ordinal can repeat an answer. Emit an offer only when the name
+domain grows, and a seal only when readiness changes. -/
+private def advance [DecidableEq Job] [DecidableEq Diagnostic] (state : State Name Job Diagnostic Terminal)
+    (event : Event Name Job Diagnostic Terminal) :
+    State Name Job Diagnostic Terminal × List (Action Name Job Diagnostic Terminal) :=
+  let closed := state.ready.isSome
+  let names := state.reports.answers.size
+  let next := state.deliver event
+  (next, if closed then [] else
     let seals : List (Action Name Job Diagnostic Terminal) := match next.ready with
       | some m => [.seal m.terminal m.certificate]
       | none => []
     match event with
     | .ended _ => seals
     | .report _ name answer =>
-      if next.reports.positions.size ≠ state.reports.positions.size ∧ state.reports.report name = none then
-        .offer name answer :: seals else seals
+      if next.reports.answers.size ≠ names then .offer name answer :: seals else seals)
 
 /-- A delivery can expose an offer, enable a seal, or do both in that order.
 An event that leaves the visible prefix unchanged emits no actions. -/
-public def actions [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public def actions [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (event : Event Name Job Diagnostic Terminal) : List (Action Name Job Diagnostic Terminal) :=
-  state.emitted (state.deliver event) event
+  (state.advance event).2
 
 /-- The receiver after a finite history. -/
-public def run [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public def run [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (events : List (Event Name Job Diagnostic Terminal)) : State Name Job Diagnostic Terminal :=
   events.foldl deliver state
 
 /-- The visible actions generated along a finite delivery history. -/
-public def trace [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public def trace [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) :
     List (Event Name Job Diagnostic Terminal) → List (Action Name Job Diagnostic Terminal)
   | [] => []
   | event :: later =>
-    let next := state.deliver event
-    state.emitted next event ++ next.trace later
+    let (next, visible) := state.advance event
+    visible ++ next.trace later
 
 private theorem ready_some_iff (state : State Name Job Diagnostic Terminal) (marker : EndMarker Name Terminal) :
     state.ready = some marker ↔ state.marker = some marker ∧ state.reports.Complete marker.reportCount := by
   simp only [ready, Reports.readyMarker, Option.filter_eq_some_iff, decide_eq_true_eq]
 
-private theorem project_eq [DecidableEq Name] (state : State Name Job Diagnostic Terminal)
+private theorem project_eq (state : State Name Job Diagnostic Terminal)
     (source : InputObservation Id Key Provenance) :
     state.project (Terminal := Terminal) source =
       ⟨source, state.reports.report, match state.ready with
@@ -126,7 +132,7 @@ private theorem project_eq [DecidableEq Name] (state : State Name Job Diagnostic
 /-- Even for conflicting histories, delivery adds exactly its own event if
 it fills a new slot. The first marker occupies a separate slot; only new
 report positions increase the map size, never replays or refusals. -/
-public theorem retains_deliver_iff [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem retains_deliver_iff [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) (x e : Event Name Job Diagnostic Terminal) :
     (state.deliver x).Retains e ↔ state.Retains e ∨ (e = x ∧ match x with
       | .ended _ => state.marker = none
@@ -149,7 +155,7 @@ public theorem retains_deliver_iff [DecidableEq Name] [DecidableEq Job] [Decidab
       · simp
 
 /-- Any retained observation survives any finite suffix, including conflicts. -/
-public theorem run_retains [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem run_retains [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) (events : List (Event Name Job Diagnostic Terminal))
     (e : Event Name Job Diagnostic Terminal) (kept : state.Retains e) :
     (state.run events).Retains e :=
@@ -157,20 +163,20 @@ public theorem run_retains [DecidableEq Name] [DecidableEq Job] [DecidableEq Dia
     (s.retains_deliver_iff x e).mpr (.inl prior)
 
 /-- A delivery preserves the first retained marker. -/
-public theorem deliver_retains_marker [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem deliver_retains_marker [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (event : Event Name Job Diagnostic Terminal) (marker : EndMarker Name Terminal)
     (retained : state.marker = some marker) : (state.deliver event).marker = some marker :=
   (state.retains_deliver_iff event (.ended marker)).mpr (.inl retained)
 
 /-- Every suffix of deliveries preserves the first retained marker. -/
-public theorem run_retains_marker [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem run_retains_marker [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (events : List (Event Name Job Diagnostic Terminal)) (marker : EndMarker Name Terminal)
     (retained : state.marker = some marker) : (state.run events).marker = some marker :=
   state.run_retains events (.ended marker) retained
 
-private theorem deliver_eq_of_ready [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+private theorem deliver_eq_of_ready [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (event : Event Name Job Diagnostic Terminal) (marker : EndMarker Name Terminal)
     (ready : state.ready = some marker) : state.deliver event = state := by
@@ -178,23 +184,38 @@ private theorem deliver_eq_of_ready [DecidableEq Name] [DecidableEq Job] [Decida
   cases event <;> simp [deliver, retained, Reports.receive_after_complete _ _ complete] <;>
     rw [← retained]
 
-private theorem run_eq_of_ready [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+private theorem run_eq_of_ready [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) (events : List (Event Name Job Diagnostic Terminal))
     (marker : EndMarker Name Terminal) (ready : state.ready = some marker) : state.run events = state :=
   events.foldlRecOn (motive := (· = state)) deliver rfl fun _ eq e _ =>
     eq ▸ state.deliver_eq_of_ready e marker ready
 
-private theorem report_deliver_iff [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+/-- Growth of the name domain is exactly an update at a fresh name. Filling
+another position with the same answer changes no name, but may enable sealing. -/
+private theorem names [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+    (state : State Name Job Diagnostic Terminal) (i : Nat) (n : Name) (a : Except Diagnostic Job) :
+    let next := state.deliver (.report i n a)
+    if next.reports.answers.size ≠ state.reports.answers.size then
+      state.reports.report n = none ∧
+        Function.update state.reports.report n (some a) = next.reports.report
+    else next.reports.report = state.reports.report := by
+  simp only [deliver, Reports.receive]
+  split
+  · simp only [Reports.report, Std.ExtTreeMap.size_insertIfNew,
+      ← Std.ExtTreeMap.isSome_getElem?_iff_mem, funext_iff, Function.update_apply,
+      Std.ExtTreeMap.getElem?_insertIfNew, Std.LawfulEqCmp.compare_eq_iff_eq]
+    cases state.reports.answers[n]? <;> simp [eq_comm]
+  · simp
+
+private theorem report_other [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal) (i : Nat) (n : Name) (a : Except Diagnostic Job)
-    (k : Name) (b : Except Diagnostic Job) :
-    (state.deliver (.report i n a)).reports.report k = some b ↔
-      state.reports.report k = some b ∨ k = n ∧ b = a ∧
-        (state.deliver (.report i n a)).reports.positions.size ≠ state.reports.positions.size := by
-  have seen (s : State Name Job Diagnostic Terminal) :
-      s.reports.report k = some b ↔ ∃ j, s.Retains (.report j k b) := s.reports.report_eq_some_iff k b
-  rw [seen, seen]
-  refine (exists_congr fun j => state.retains_deliver_iff (.report i n a) (.report j k b)).trans ?_
-  simp only [exists_or, Event.report.injEq, and_assoc, exists_eq_left]
+    (k : Name) (ne : k ≠ n) :
+    (state.deliver (.report i n a)).reports.report k = state.reports.report k := by
+  have h := state.names i n a
+  dsimp only at h
+  split at h
+  · rw [← h.2, Function.update_of_ne ne]
+  · rw [h]
 
 /-- Each delivery refines its sequence of prefix actions. A final delayed report may both
 offer a new answer and enable the retained terminal marker. -/
@@ -205,7 +226,7 @@ public theorem step_refines [DecidableEq Name] [DecidableEq Job] [DecidableEq Di
   cases ready : state.ready with
   | some marker =>
     have same := state.deliver_eq_of_ready event marker ready
-    simp [actions, emitted, ready, same]
+    simp [actions, advance, ready, same]
   | none =>
     let next := state.deliver event
     let seals : List (Action Name Job Diagnostic Terminal) := match next.ready with
@@ -217,33 +238,18 @@ public theorem step_refines [DecidableEq Name] [DecidableEq Job] [DecidableEq Di
       unfold seals
       cases next.ready <;> rfl
     rw [finish, project_eq state, ready]
-    simp only [actions, emitted, ready, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+    simp only [actions, advance, ready, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
     cases event with
     | ended => rfl
     | report i n a =>
       dsimp only
-      have graph := state.report_deliver_iff i n a
-      by_cases fresh : next.reports.positions.size ≠ state.reports.positions.size ∧ state.reports.report n = none
-      · have eq : Function.update state.reports.report n (some a) = next.reports.report :=
-          Function.update_eq_iff.mpr ⟨((graph n a).mpr (.inr ⟨rfl, rfl, fresh.1⟩)).symm,
-            fun k ne => Option.ext fun b => by simp [next, graph, ne]⟩
-        rw [ite_eq_left fresh, List.foldl_cons]
-        simp only [Action.apply, Prefix.offer, fresh.2, Phase.offerDisposition, ite_true, eq]
+      have update := state.names i n a
+      dsimp only at update
+      split at update
+      · rw [ite_eq_left ‹_›, List.foldl_cons]
+        simp only [Action.apply, Prefix.offer, update.1, Phase.offerDisposition, ite_true, update.2]
         rfl
-      · rw [ite_eq_right fresh]
-        have eq : next.reports.report = state.reports.report := by
-          funext k
-          apply Option.ext
-          intro b
-          unfold next
-          rw [graph, or_iff_left_iff_imp]
-          rintro ⟨rfl, rfl, kept⟩
-          cases before : state.reports.report k with
-          | none => exact (fresh ⟨kept, before⟩).elim
-          | some prior =>
-            exact ((graph k prior).mpr (.inl before)).symm.trans
-              ((graph k b).mpr (.inr ⟨rfl, rfl, kept⟩))
-        rw [eq]
+      · rw [ite_eq_right ‹_›, update]
 
 /-- Every finite delivery history refines a finite trace of evaluation prefix actions.
 An empty action list for a delivery represents stuttering. -/
@@ -255,16 +261,17 @@ public theorem run_refines [DecidableEq Name] [DecidableEq Job] [DecidableEq Dia
   | nil => rfl
   | cons event later ih =>
     simp only [run, trace, List.foldl_cons, List.foldl_append]
-    rw [← actions, ← state.step_refines source event]
+    change _ = ((state.deliver event).trace later).foldl Action.apply ((state.actions event).foldl Action.apply (state.project source))
+    rw [← state.step_refines source event]
     exact ih (state.deliver event)
 
 /-- Before delivery the receiver denotes the initial evaluation prefix. -/
-public theorem initial_project [DecidableEq Name] (source : InputObservation Id Key Provenance) :
+public theorem initial_project (source : InputObservation Id Key Provenance) :
     (initial : State Name Job Diagnostic Terminal).project source = Prefix.initial source := by
   simp [initial, project_eq, ready, Reports.readyMarker, Prefix.initial, funext_iff]
 
 /-- An exact replay has no visible action and preserves the receiver. -/
-public theorem report_replay [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem report_replay [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (position : Nat) (name : Name) (answer : Except Diagnostic Job)
     (recorded : state.reports.positions[position]? = some (name, answer)) :
@@ -273,34 +280,34 @@ public theorem report_replay [DecidableEq Name] [DecidableEq Job] [DecidableEq D
   have unchanged : state.deliver (.report position name answer) = state := by
     simp [deliver, Reports.receive_replay _ _ _ _ _ recorded]
   refine ⟨unchanged, ?_⟩
-  cases enabled : state.ready <;> simp [actions, emitted, unchanged, enabled]
+  cases enabled : state.ready <;> simp [actions, advance, unchanged, enabled]
 
 /-- Once the first marker has arrived, receiving a marker again has
 no effect, including while the inbox still has gaps. -/
-public theorem marker_replay [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem marker_replay [DecidableEq Job] [DecidableEq Diagnostic]
     (state : State Name Job Diagnostic Terminal)
     (first later : EndMarker Name Terminal) (retained : state.marker = some first) :
     state.deliver (.ended later) = state ∧ state.actions (.ended later) = [] := by
   have same : state.deliver (.ended later) = state := by
     simp only [deliver, Option.or_eq_left_of_isSome (Option.isSome_of_eq_some retained)]
   refine ⟨same, ?_⟩
-  cases enabled : state.ready <;> simp [actions, emitted, same, enabled]
+  cases enabled : state.ready <;> simp [actions, advance, same, enabled]
 
 /-- A single missing report arriving after a one-row marker exposes
 the offer before the seal, for any answer and declared scope. -/
-public theorem offer_then_seal [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
+public theorem offer_then_seal [DecidableEq Job] [DecidableEq Diagnostic]
     (name : Name) (answer : Except Diagnostic Job)
     (outcome : Terminal) (scope : Option (Set Name)) :
     let marker : EndMarker Name Terminal := ⟨1, outcome, scope⟩
     let awaiting := (initial : State Name Job Diagnostic Terminal).deliver (.ended marker)
     awaiting.actions (.report 0 name answer) = [.offer name answer, .seal outcome scope] := by
   intro marker awaiting
-  simp [actions, emitted, ready, Reports.readyMarker, Option.filter_some, awaiting, initial,
+  simp [actions, advance, ready, Reports.readyMarker, Option.filter_some, awaiting, initial,
     deliver, Reports.receive, Reports.Complete, marker]
-  simp [Reports.empty, Std.ExtTreeMap.size_insert, Std.ExtTreeMap.maxKey?_insert]
+  simp [Reports.empty, Std.ExtTreeMap.size_insertIfNew, Std.ExtTreeMap.size_insert, Std.ExtTreeMap.maxKey?_insert]
 
 /-- A missing report remains unknown while delivery has yet to enable a seal. -/
-public theorem lookup_unknown_of_pending [DecidableEq Name] (state : State Name Job Diagnostic Terminal)
+public theorem lookup_unknown_of_pending (state : State Name Job Diagnostic Terminal)
     (source : InputObservation Id Key Provenance) (name : Name)
     (pending : state.ready = none) (missing : state.reports.report name = none) :
     (state.project source).discovery.lookup name = .unknown := by
@@ -330,14 +337,13 @@ public theorem reordered_delivery_example :
   have received : s.reports.positions[1]? = some (1, .ok ()) := by rw [one]; simp
   have replay := ((s.deliver (.ended marker)).report_replay 1 1 (.ok ()) received).1
   have other (k : Nat) (ne : k ≠ 1) : s.reports.report k = none := by
-    simp [s, first, Option.eq_none_iff_forall_ne_some, report_deliver_iff, ne]
-    simp [initial]
+    simp [s, first, report_other, ne, initial]
   have gap : (s.deliver (.ended marker)).ready = none := by
     simp [deliver, ready, Reports.readyMarker, Reports.Complete, one, Std.ExtTreeMap.size_insert,
       show s.marker = none from rfl, Option.filter_some, marker]
   have missing : (s.deliver (.ended marker)).reports.report 2 = none := other 2 (by decide)
   have absent : ((s.deliver (.ended marker)).deliver late).reports.report 2 = none := by
-    simp [Option.eq_none_iff_forall_ne_some, late, report_deliver_iff, missing]
+    simpa [late, report_other] using missing
   have complete : (s.reports.receive (some 2) 0 0 (.ok ())).Complete 2 := by
     simp [Reports.receive, other 0 (by decide), one, Reports.Complete,
       Std.ExtTreeMap.size_insert, Std.ExtTreeMap.maxKey?_insert, Nat.isLE_compare]

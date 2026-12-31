@@ -19,7 +19,7 @@ open Hydra.Evaluator.ReportStream
 variable {Invocation Id Key Provenance Name Job Diagnostic Terminal : Type*}
 
 /-- Resume one invocation from its checkpoint, applying only its attributed deliveries. -/
-public def replay [DecidableEq Invocation] [DecidableEq Name] [DecidableEq Job]
+public def replay [DecidableEq Invocation] [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name] [DecidableEq Job]
     [DecidableEq Diagnostic] (invocation : Invocation)
     (checkpoint : State Name Job Diagnostic Terminal)
     (receipts : List (Invocation × Event Name Job Diagnostic Terminal)) :
@@ -29,7 +29,7 @@ public def replay [DecidableEq Invocation] [DecidableEq Name] [DecidableEq Job]
 
 /-- Recovering a checkpoint from the earlier receipts and then replaying the suffix agrees
 with replaying the whole attributed sequence. -/
-public theorem replay_append [DecidableEq Invocation] [DecidableEq Name] [DecidableEq Job]
+public theorem replay_append [DecidableEq Invocation] [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name] [DecidableEq Job]
     [DecidableEq Diagnostic] (invocation : Invocation)
     (checkpoint : State Name Job Diagnostic Terminal)
     (earlier later : List (Invocation × Event Name Job Diagnostic Terminal)) :
@@ -53,7 +53,7 @@ private theorem pending_projects_initial :
 
 private theorem unreported_false (s : Inbox) (missing : s.reports.report false = none) :
     (s.deliver exampleReport).reports.report false = none := by
-  simp [exampleReport, Option.eq_none_iff_forall_ne_some, State.report_deliver_iff, missing]
+  simp [exampleReport, State.report_other, missing]
 
 private theorem unmarked_suffix_unknown :
     (((State.initial : Inbox).deliver exampleReport).project exampleSource).discovery.lookup false =
@@ -113,7 +113,7 @@ public theorem mixing_attempts_can_seal :
 /-- A received report provides the whole cited result set for that job, with its original
 source and name. Its realization demand and acceptance policy are supplied by the caller.
 The terminal marker and delivery completeness are immaterial to this positive evidence. -/
-public theorem cited_results_of_received {Fact Answer : Type*} [DecidableEq Name]
+public theorem cited_results_of_received {Fact Answer : Type*} [Ord Name] [Std.TransOrd Name] [Std.LawfulEqOrd Name]
     (inbox : State Name Job Diagnostic Terminal) (source : InputObservation Id Key Provenance)
     (position : Nat) (name : Name) (job : Job)
     (received : inbox.reports.positions[position]? = some (name, .ok job))

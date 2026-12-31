@@ -42,85 +42,58 @@ public inductive Polls (src : Source) (wait : IO Unit) :
       (rest : Polls src wait n next v tail stop t) :
       Polls src wait (n+1) r s (next :: tail) stop t
 
-section
-set_option experimental.vcgen true
-
-private theorem reading {src : Source} {s t : World} {out}
-    (run : src.readBound s = .ok out t) :
-    match out with
-    | none => Lost src s t
-    | some r => src.read s = .ok (some r) t ∧ r.incarnation = src.incarnation := by
-  apply Triple.of_ok run; unfold Source.readBound
-  vcgen <;> simp_all [Lost, Option.filter] <;> cases out <;> grind
-
-@[local spec]
-private theorem Spec.readBound (src : Source)
-    (post : Option Reading → World → Prop) (eposts : IO.Error → World → Prop) :
-    Triple src.readBound
-      (fun s => (∀ t, Lost src s t → post none t) ∧
-        (∀ r t, src.read s = .ok (some r) t → r.incarnation = src.incarnation → post (some r) t))
-      post eposts := by
-  refine Triple.intro fun s ⟨hnone, hsome⟩ => ?_
-  rw [EIO.wp_apply_eq]
-  cases h : src.readBound s with
-  | error e t => exfalso; apply Triple.of_error h; unfold Source.readBound; vcgen
+set_option experimental.vcgen true in
+private theorem reading (src : Source) (s : World) :
+    ∃ out t, src.tryRead s = .ok out t ∧
+      match out with
+      | none => Lost src s t
+      | some r => src.read s = .ok (some r) t := by
+  cases run : src.tryRead s with
+  | error => exfalso; apply Triple.of_error run; unfold Source.tryRead; vcgen
   | ok out t =>
-    have hr := reading h
-    cases out with | none => exact hnone t hr | some r => exact hsome r t hr.1 hr.2
+    refine ⟨out, t, rfl, ?_⟩
+    apply Triple.of_ok run; unfold Source.tryRead
+    vcgen <;> cases out <;> grind [Lost]
 
-private abbrev Acc := Option Capture × Reading × Array Point
-
-private def poll (src : Source) (wait : IO Unit) (_ : Nat) (acc : Acc) : IO (ForInStep Acc) := do
-  let previous := acc.2.1; let points := acc.2.2
-  wait
-  let some current ← src.readBound | return .done (some (← finish src points .sourceUnavailable), previous, points)
-  let some observed := interval previous current | return .done (some (← finish src points .clockStalled), previous, points)
-  return .yield (none, current, points.push observed)
-
-private def scan (src : Source) (wait : IO Unit) (ticks : List Nat) (r : Reading)
-    (ps : Array Point) : IO Capture := do
-  let acc ← forIn ticks (none, r, ps) (poll src wait)
-  match acc.1 with | some result => return result | none => finish src acc.2.2 .sampleLimit
-
-private theorem finished {src : Source} {ps : Array Point} {reason out} {s t : World}
-    (run : finish src ps reason s = .ok out t) : out.stopped = reason := by
-  apply Triple.of_ok run; unfold finish finishM nowMs; vcgen; all_goals grind
-
-private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : Reading}
-    {ps : Array Point} {s t : World} {out : Capture} (bound : r.incarnation = src.incarnation)
-    (run : scan src wait ticks r ps s = .ok out t) :
-    ∃ tail last more v,
-      Polls src wait ticks.length r s tail out.stopped v ∧ Chain r tail more last ∧
-      finish src (ps ++ more.toArray) out.stopped v = .ok out t := by
-  induction ticks generalizing r ps s with
-  | nil =>
-    unfold scan at run; rw [List.forIn_nil, pure_bind] at run; dsimp only at run
-    rw [finished run]; exact ⟨[], r, [], s, .limit, .nil _, by simpa using run⟩
-  | cons tick ticks ih =>
-    have hstep : (∃ u v, wait s = .ok () u ∧ Lost src u v ∧
-          finish src ps .sourceUnavailable v = .ok out t) ∨
-        (∃ u v next, wait s = .ok () u ∧ src.read u = .ok (some next) v ∧
-          next.incarnation = src.incarnation ∧ next.clockUsec ≤ r.clockUsec ∧
-          finish src ps .clockStalled v = .ok out t) ∨
-        (∃ u v next point, wait s = .ok () u ∧ src.read u = .ok (some next) v ∧
-          next.incarnation = src.incarnation ∧ interval r next = some point ∧
-          scan src wait ticks next (ps.push point) v = .ok out t) := by
-      unfold scan at run; rw [List.forIn_cons, bind_assoc] at run
-      obtain ⟨step, _, hpoll, hrest⟩ := EIO.bind_ok run
-      apply Triple.of_ok hpoll; unfold poll; vcgen
-      all_goals
-        rename_i hstep hv; rw [← hstep] at hrest; cases hv
-        simp_all [scan, pure_bind, EIO.pure_ok_iff]; try grind
-      · cases ‹Option Point› <;> simp_all [interval, guard]
-    rcases hstep with ⟨u, v, delay, absent, result⟩ |
-        ⟨u, v, next, delay, got, same, stale, result⟩ |
-        ⟨u, v, next, point, delay, got, same, h, subrun⟩
-    · rw [finished result]; exact ⟨[], r, [], v, .lost delay absent, .nil _, by simpa using result⟩
-    · rw [finished result]; exact ⟨[], r, [], v, .stalled delay got same stale, .nil _, by simpa using result⟩
-    · obtain ⟨tail, last, more, z, polls, chain, result⟩ := ih same subrun
-      have later := (List.isChain_cons_cons.mp (Chain.cons h chain).comparable).1.2
-      exact ⟨next :: tail, last, point :: more, z, .step delay got same later polls,
-        .cons h chain, by rw [List.toArray_cons, ← Array.append_assoc, ← Array.push_eq_append]; exact result⟩
+private theorem polled {src : Source} {wait : IO Unit} {limit : Nat} {r : Reading}
+    {ps out : Array Point} {s t : World} {stop : Stop} (bound : r.incarnation = src.incarnation)
+    (run : poll src.tryRead wait limit r ps s = .ok (out, stop) t) :
+    ∃ tail last more, Polls src wait (limit - ps.size) r s tail stop t ∧ Chain r tail more last ∧
+      out.toList = ps.toList ++ more := by
+  generalize budget : limit - ps.size = n
+  induction n generalizing r ps s with
+  | zero =>
+    rw [poll, ite_eq_right (by omega)] at run
+    obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+    exact ⟨[], r, [], .limit, .nil _, by simp⟩
+  | succ n ih =>
+    rw [poll, ite_eq_left (by omega)] at run
+    obtain ⟨_, u, delay, run⟩ := EIO.bind_ok run
+    obtain ⟨_ | next, v, got, read⟩ := reading src u <;> rw [EIO.bind_of_ok _ got] at run
+    · obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+      exact ⟨[], r, [], .lost delay read, .nil _, by simp⟩
+    dsimp only [inline] at run
+    dsimp only at read
+    split at run
+    · rename_i same
+      have eq := (beq_iff_eq.mp same).symm.trans bound
+      cases step : interval r next with
+      | none =>
+        rw [step] at run; obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+        have stale : next.clockUsec ≤ r.clockUsec := by
+          by_contra! later
+          simp [interval, same, later, guard] at step
+        exact ⟨[], r, [], .stalled delay read eq stale, .nil _, by simp⟩
+      | some point =>
+        rw [step] at run
+        obtain ⟨tail, last, more, polls, chain, result⟩ := ih eq run (by rw [Array.size_push]; omega)
+        exact ⟨next :: tail, last, point :: more, .step delay read eq (checked step).2.1 polls,
+          .cons step chain, by rw [result, Array.toList_push, List.append_assoc]; rfl⟩
+    · rename_i replaced
+      obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+      have absent : Lost src u v := .inr (.inr ⟨next, read,
+        fun h => replaced (beq_iff_eq.mpr (bound.trans h.symm))⟩)
+      exact ⟨[], r, [], .lost delay absent, .nil _, by simp⟩
 
 /-- A retained collection at the supplied source. Its clock and meter
 labels are unchanged and its points cover the consecutive reads only.
@@ -136,49 +109,45 @@ The final wall-clock query stamps the citation after the last poll. -/
     p = ⟨⟨src.incarnation, src.worker, src.workKey, atTime.toMillisecondsSinceUnixEpoch.val.toNat⟩,
       src.execution, p.points, some src.clock, some src.scope, src.kind⟩
 
+/-- The initial clock belongs to the very same read that starts the chain. -/
+public theorem acquired {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
+    {start : Nat} {p : RetainedProfile} {stop : Stop}
+    (run : acquire src limit wait s = .ok (some (start, p), stop) t) :
+    ∃ first tail last, first.clockUsec = start ∧ Collected src limit wait s t p stop first tail last := by
+  unfold acquire collectM at run
+  split at run; · cases (EIO.pure_ok run).1
+  dsimp only at run
+  cases valid : validateAttribution src.execution src.incarnation src.worker src.workKey (some src.scope) with
+  | error => rw [valid] at run; cases (EIO.pure_ok run).1
+  | ok _ =>
+    rw [valid] at run; dsimp only at run
+    obtain ⟨_ | first, u, got, initial⟩ := reading src s <;> rw [EIO.bind_of_ok _ got] at run
+    · cases (EIO.pure_ok run).1
+    dsimp only at run; split at run; case isFalse => cases (EIO.pure_ok run).1
+    rename_i same
+    obtain ⟨⟨points, stopped⟩, v, sampled, run⟩ := EIO.bind_ok run
+    dsimp only at run; split at run; · cases (EIO.pure_ok run).1
+    rename_i nonempty
+    obtain ⟨_, _, completion, run⟩ := EIO.bind_ok run
+    obtain ⟨stamp, _, clock, completion⟩ := EIO.bind_ok completion
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok completion
+    obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+    have eq := beq_iff_eq.mp same
+    obtain ⟨tail, last, more, polls, chain, result⟩ := polled eq sampled
+    exact ⟨first, tail, last, rfl, valid, by simpa using nonempty, by simpa [result] using chain,
+      eq, u, v, stamp, initial, polls, clock, rfl⟩
+
 /-- Invert a successful nonempty collection from the native sampler.
 Neither the ordered chain nor an assumption of gap-free CPU is required. -/
 public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
     {p : RetainedProfile} {stop : Stop}
     (run : collect src limit wait s = .ok ⟨some p, stop⟩ t) :
     ∃ first tail last, Collected src limit wait s t p stop first tail last := by
-  have hcol : ∃ first u,
-      validateAttribution src.execution src.incarnation src.worker src.workKey (some src.scope) = .ok () ∧
-      src.read s = .ok (some first) u ∧ first.incarnation = src.incarnation ∧
-      scan src wait (List.range' [:limit].start [:limit].size [:limit].step) first #[] u =
-        .ok ⟨some p, stop⟩ t := by
-    unfold collect collectM at run
-    split at run; · cases (EIO.pure_ok run).1
-    cases hval : validateAttribution src.execution src.incarnation src.worker src.workKey (some src.scope) with
-    | error => rw [hval] at run; dsimp only at run; cases (EIO.pure_ok run).1
-    | ok u0 =>
-      cases u0; rw [hval] at run; dsimp only at run
-      obtain ⟨initial, u, hread, hloop⟩ := EIO.bind_ok run
-      cases initial with
-      | none => dsimp only at hloop; cases (EIO.pure_ok hloop).1
-      | some first =>
-        dsimp only at hloop; obtain ⟨got, same⟩ := reading hread
-        refine ⟨first, u, rfl, got, same, ?_⟩
-        rw [Std.Legacy.Range.forIn_eq_forIn_range'] at hloop; unfold scan
-        convert hloop using 3
-        · funext _ acc; rfl
-        · rename_i acc; cases acc.1 <;> rfl
-  obtain ⟨first, u, valid, got, same, actual⟩ := hcol
-  obtain ⟨tail, last, more, v, polls, chain, result⟩ := scanned same actual
-  simp only [List.length_range', Std.Legacy.Range.size] at polls; simp at polls
-  simp only [Array.empty_append] at result
-  have hfin : more.toArray ≠ #[] ∧ ∃ stamp,
-      (liftM Std.Time.Timestamp.now : IO _) v = .ok stamp t ∧
-      (⟨some p, stop⟩ : Capture) =
-        ⟨some ⟨⟨src.incarnation, src.worker, src.workKey, stamp.toMillisecondsSinceUnixEpoch.val.toNat⟩,
-          src.execution, more.toArray, some src.clock, some src.scope, src.kind⟩, stop⟩ := by
-    apply Triple.of_ok result; unfold finish finishM nowMs; vcgen
-    all_goals simp_all
-  obtain ⟨nonempty, stamp, clock, hcap⟩ := hfin; cases hcap
-  exact ⟨first, tail, last, valid, by simpa using nonempty, by simpa using chain,
-    same, u, v, stamp, got, polls, clock, rfl⟩
-
-end
+  unfold collect at run
+  obtain ⟨⟨_ | ⟨_, _⟩, _⟩, _, got, run⟩ := EIO.bind_ok run; · cases (EIO.pure_ok run).1
+  obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok run
+  obtain ⟨first, tail, last, _, result⟩ := acquired got
+  exact ⟨first, tail, last, result⟩
 
 variable {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
   {p : RetainedProfile} {stop : Stop} {first last : Reading} {tail : List Reading}
@@ -233,8 +202,7 @@ section Recording
 
 open PhaseRecording
 
-/-- The recording wrapper tracks the first offset after reading the meter.
-Its bookkeeping may change the world token but cannot invent a reading. -/
+/-- All accepted readings come from the supplied source at or after the event. -/
 public def Recorded (source : Source) (event limit : Nat) (wait : IO Unit)
     (recording : Recording) (first : Reading) (tail : List Reading) (last : Reading) : Prop :=
   ∃ read s t,
@@ -242,29 +210,29 @@ public def Recorded (source : Source) (event limit : Nat) (wait : IO Unit)
     ∀ u r v, read u = .ok (some r) v →
       event ≤ r.clockUsec ∧ ∃ w, source.read u = .ok (some r) w
 
-/-- A successful recording contains exactly the accepted sampler intervals.
-Every accepted reading came from the original source at or after the event. -/
+/-- The offset locates the actual first reading, even for a partial prefix
+or a series without CPU readings. -/
 public theorem recorded {source : Source} {ref : Reference} {event limit : Nat}
     {wait : IO Unit} {recording : Recording} {s t : World}
     (ok : collectFrom source ref event limit wait s = .ok (some recording) t) :
-    ∃ first tail last, Recorded source event limit wait recording first tail last := by
+    ∃ first tail last, (∃ u, source.read s = .ok (some first) u) ∧
+      first.clockUsec = event + recording.offsetUsec ∧
+      Recorded source event limit wait recording first tail last := by
   unfold collectFrom at ok
   split at ok; case isFalse => cases (EIO.pure_ok ok).1
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  obtain ⟨⟨_ | p, stop⟩, _, sampled, ok⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok ok).1
-  obtain ⟨_ | delay, _, _, ok⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok ok).1
-  obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok ok
-  obtain ⟨first, tail, last, run⟩ := collected sampled
-  refine ⟨first, tail, last, _, _, _, run, fun u r v got => ?_⟩
-  obtain ⟨_ | x, w, actual, rest⟩ := EIO.bind_ok got; · cases (EIO.pure_ok rest).1
-  dsimp only at rest; split at rest; · cases (EIO.pure_ok rest).1
-  rename_i later
-  have same : x = r := by
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-    split at done
-    · obtain ⟨_, _, _, final⟩ := EIO.bind_ok done; exact Option.some.inj (EIO.pure_ok final).1
-    · exact Option.some.inj (EIO.pure_ok done).1
-  exact ⟨same ▸ Nat.le_of_not_gt later, w, same ▸ actual⟩
+  extract_lets read at ok
+  obtain ⟨⟨_ | ⟨_, _⟩, _⟩, _, sampled, ok⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok ok).1
+  cases (EIO.pure_ok ok).1
+  obtain ⟨first, tail, last, rfl, run⟩ := acquired sampled
+  have raw : ∀ u r v, read u = .ok (some r) v →
+      event ≤ r.clockUsec ∧ ∃ w, source.read u = .ok (some r) w := by
+    intro u r v got
+    obtain ⟨_, actual, result⟩ := EIO.map_ok_iff.mp got
+    obtain ⟨rfl, later⟩ := Option.filter_eq_some_iff.mp result
+    exact ⟨of_decide_eq_true later, v, actual⟩
+  have ⟨_, _, _, _, _, _, _, initial, _⟩ := run
+  obtain ⟨later, got⟩ := raw _ _ _ initial
+  exact ⟨first, tail, last, got, (Nat.add_sub_of_le later).symm, read, _, _, run, raw⟩
 
 private theorem known {ps : Array Point} (nonempty : ps.toList ≠ [])
     (present : ps.all (·.cpuUsec.isSome) = true) :

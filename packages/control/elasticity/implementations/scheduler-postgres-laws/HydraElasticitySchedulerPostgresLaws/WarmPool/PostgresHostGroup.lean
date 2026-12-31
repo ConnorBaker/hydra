@@ -346,7 +346,7 @@ public theorem routine_election_cut {psql cfg s reply t} (ok : runGroupElection 
   obtain ⟨_, _, inspected, ok⟩ := EIO.bind_ok ok
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  obtain ⟨⟨_, _⟩, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   obtain ⟨elected, _, election, ok⟩ := EIO.bind_ok ok
   refine ⟨_, _, _, _, _, _, _, _, installed, inspected, election, ?_⟩
   rintro rfl

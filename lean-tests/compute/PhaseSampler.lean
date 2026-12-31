@@ -439,3 +439,16 @@ def main (args : List String) : IO Unit := do
     observed.stopped == .sourceUnavailable && observed.profile.kind == .evaluation &&
     observed.profile.points.map (·.cpuUsec) == #[some 0, none])
     "elapsed capture changed the event, lost the prefix or invented CPU"
+  -- Compare a clock reversal just before the event with one exactly at it.
+  for (terminal, reason) in [(9, Stop.sourceUnavailable), (10, .clockStalled)] do
+    let stamps := #[13, 23, terminal, 40]
+    let calls ← IO.mkRef ""
+    next.set 0
+    let reader := { elapsed with read := do
+      calls.modify (· ++ "r")
+      let i ← next.modifyGet fun i => (i, i + 1)
+      return stamps[i]?.map (⟨elapsed.incarnation, ·, some 0, none, none⟩) }
+    let some segment ← capture reader .postSpawn 10 3 (calls.modify (· ++ "w"))
+      | throw (IO.userError "clock reversal erased the complete interval")
+    expect (segment.stopped == reason && segment.offsetUsec == 3 && (← calls.get) == "rwrwr" &&
+      segment.profile.points.map (·.runningUsec) == #[10]) "wrong event cutoff, offset or polling order"

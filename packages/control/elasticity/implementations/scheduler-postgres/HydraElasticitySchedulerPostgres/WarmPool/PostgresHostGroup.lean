@@ -289,7 +289,7 @@ private structure PreProbe extends demand : WarmPool.Demand where
 
 private def collectProbes (cfg : GroupHostConfig) (observations : Array WarmPool.Observation)
     (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
-    (probe := probeMember) : IO (Array HostMember × Array PreProbe) := do
+    (probe := probeMember) : IO (Array PreProbe) := do
   let fleet := cfg.toWarmFleet
   let sortedMembers := cfg.members.mergeSort (fun a b => a.claimant ≤ b.claimant)
   let demands := observations.lookupByKey Prod.fst sortedMembers.size
@@ -301,10 +301,8 @@ private def collectProbes (cfg : GroupHostConfig) (observations : Array WarmPool
       probe (memberEndpoint m) (fleet.route m.claimant)
         m.expectedWorker demand.admitted (entry.map (·.worker))
     return (m, demand, revision, task)
-  let probes ← tasks.mapM fun (member, demand, revision, task) => do
-    let result ← IO.wait task
-    return { member, demand, revision, result }
-  return (sortedMembers, probes)
+  tasks.mapM fun (member, demand, revision, task) => do
+    return { member, demand, revision, result := ← IO.wait task }
 
 /-- Only `demand` (including its pulse and up to 4096 complete directory rows)
 is a single statement. Without bindings `demand` is null. Gate observations
@@ -320,7 +318,7 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
   let installation ← WarmPool.Postgres.Managed.installation fleet
   let observations ← installation.inspect (roTx.asTransaction "host inspection")
   let (snapshot, demandJson, pulse) ← readDemandSnapshotRo roTx installation
-  let (_, preProbes) ← collectProbes cfg observations snapshot
+  let preProbes ← collectProbes cfg observations snapshot
   let memberReports ← preProbes.mapM fun pre => do
     let m := pre.member
     let demand := pre.demand
@@ -341,31 +339,30 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
     , ("epoch", observedEpoch.elim Json.null toJson), ("pulse", pulse)
     , ("demand", demandJson), ("members", Json.arr memberReports) ])
 
--- Probe the exact configured members before acquiring the election. Keep the
--- sorted order, but re-read both directory and gate after acquisition.
+-- Both callers validate distinct members before inspection. Each probe carries
+-- its member in claimant order; the gate and directory still need fresh reads.
 private def reconcileGroup (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHostConfig)
     (elect : IO (Option WarmPool.Scaler)) : IO Json := do
   let fleet := cfg.toWarmFleet
   let installation ← WarmPool.Postgres.Managed.installation fleet
   let observations ← installation.inspect tx
   let directory ← openDirectory tx cfg
-  let (sortedMembers, preProbes) ← collectProbes cfg observations (← directory.read)
+  let preProbes ← collectProbes cfg observations (← directory.read)
   let some scaler ← elect
     | return Json.mkObj ([ ("status", Json.str "not_elected")
         , ("outcomeClass", Json.str "election_missed"), ("elected", toJson false)
         , ("reason", Json.str "contested_or_superseded") ] ++ fleetMeta cfg)
-  IO.ofExcept cfg.validate
   scaler.checkUsable
   let hasBarrier ← checkBarrierCompat tx cfg.workerActivationBarrier
   let actRows ← if hasBarrier then readActivationRows tx cfg.claimants else pure {}
   let directory ← openDirectory tx cfg
   let snapshot ← directory.read
-  let probes := preProbes.lookupByKey (·.member.claimant) sortedMembers.size
   let mut memberReports : Array Json := #[]
   let mut failures : Array String := #[]
   let mut scalerDisabled := false
   let mut anyUnadvertised := false
-  for m in sortedMembers do
+  for pre in preProbes do
+    let m := pre.member
     if scalerDisabled then
       let msg := "[uncertain_gate_write] skipped after scaler became unusable"
       failures := failures.push s!"claimant {m.claimant}: {msg}"
@@ -378,8 +375,6 @@ private def reconcileGroup (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHos
       let demand ← scaler.ledger.observe m.claimant
       let current := snapshot.observation role
       let ⟨_, revision, entry⟩ := current
-      let some pre := probes.get m.claimant
-        | throw (IO.userError s!"missing pre-election probe for claimant {m.claimant}")
       let (live, routeReachable) ← IO.ofExcept pre.result
       let directoryMatches := directoryMatchesEntry entry demand.admitted address
       let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested

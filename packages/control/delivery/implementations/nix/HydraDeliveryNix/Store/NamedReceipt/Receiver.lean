@@ -179,9 +179,10 @@ public def FamilySelection.matchesRow (family : FamilySelection) (row : FamilyRo
 
 private def readRow (row : FamilyRow) : IO (Publication.Entry × FamilyMember) := do
   let some event ← Publication.loadAck row.ack | throw (IO.userError "missing confirmed publication")
-  let some (order, reference) := Publication.bindEntry row.query event
+  let some (a, reference) := Publication.bindChecked row.query event
     | throw (IO.userError "conflicting scheduled publication")
-  let claim ← IO.ofExcept order.check
+  let order := a.order
+  let claim := a.parsed.claim
   let handle ← IO.ofExcept (Handle.decodeReference reference.toUTF8)
   let issued : Issuance.Stored := ⟨event.issued, some event.winner, event.registration?⟩
   unless row.original?.all (fun e => toJson e == toJson issued) = true ∧

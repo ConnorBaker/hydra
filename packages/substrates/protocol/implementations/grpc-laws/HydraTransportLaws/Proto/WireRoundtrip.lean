@@ -22,24 +22,20 @@ public theorem varint_grows (acc : ByteArray) (n : UInt64) :
     acc.size < (encodeVarint acc n).size := by
   fun_induction encodeVarint <;> simp_all only [ByteArray.size_push] <;> omega
 
-private theorem encodeVarint_eq_append_aux (v : UInt64) :
-    ∃ bs : List UInt8, ∀ acc : ByteArray, (encodeVarint acc v).data.toList = acc.data.toList ++ bs := by
-  fun_induction encodeVarint ByteArray.empty v
+private theorem encodeVarint_append_acc (pre acc : ByteArray) (v : UInt64) :
+    encodeVarint (pre ++ acc) v = pre ++ encodeVarint acc v := by
+  have push (a : ByteArray) (b : UInt8) : (pre ++ a).push b = pre ++ a.push b := by
+    ext1; simp only [ByteArray.data_push, ByteArray.data_append, Array.append_push]
+  fun_induction encodeVarint acc v
   · rename_i _ n small
-    exact ⟨[n.toUInt8], fun a => by rw [encodeVarint, dite_eq_left small]; simp⟩
+    rw [encodeVarint, dite_eq_left small, push]
   · rename_i _ n _ large ih
-    obtain ⟨bs, eq⟩ := ih
-    exact ⟨((n.toUInt8 &&& 0x7f) ||| 0x80) :: bs, fun a => by
-      rw [encodeVarint, dite_eq_right large, eq]; simp⟩
+    rw [encodeVarint, dite_eq_right large, push, ih]
 
 /-- `encodeVarint` appends the standalone encoding of `v` to `acc`. -/
 public theorem encodeVarint_eq_append (acc : ByteArray) (v : UInt64) :
     encodeVarint acc v = acc ++ encodeVarint ByteArray.empty v := by
-  obtain ⟨bs, eq⟩ := encodeVarint_eq_append_aux v
-  apply ByteArray.ext
-  apply Array.toList_inj.mp
-  rw [eq acc, ByteArray.data_append, Array.toList_append, eq ByteArray.empty]
-  simp
+  simpa only [ByteArray.append_empty] using encodeVarint_append_acc acc ByteArray.empty v
 
 /-- Appending a varint increases size by the standalone encoding length. -/
 public theorem encodeVarint_size (acc : ByteArray) (v : UInt64) :
@@ -125,7 +121,7 @@ public theorem encodeUInt32_size (acc : ByteArray) (field : Nat) (v : UInt32) :
   unfold encodeUInt32
   rw [encodeVarint_size, encodeKey_eq_append, ByteArray.size_append]
 
-private theorem slice_get?_mid (pre : ByteArray) (b : UInt8) (post : ByteArray) :
+public theorem slice_get?_mid (pre : ByteArray) (b : UInt8) (post : ByteArray) :
     (Bytes.Slice.ofByteArray (pre.push b ++ post)).get? pre.size = some b := by
   simp only [Bytes.Slice.get?, Bytes.Slice.ofByteArray, Bytes.Slice.size, Nat.sub_zero, Nat.zero_add]
   have hlt : pre.size < (pre.push b ++ post).size := by
@@ -579,3 +575,37 @@ public theorem fieldUInt32?_cons_skip (f : Field) (rest : List Field) (n : Nat)
 
 public theorem fieldUInt32?_nil (n : Nat) : fieldUInt32? #[] n = none := rfl
 
+end Hydra.Transport.Proto.WireRoundtrip
+
+namespace Hydra.Transport.Grpc.Varint
+
+open Proto.Wire (encodeVarint)
+open Hydra.Transport.Proto.WireRoundtrip
+open Hydra.Transport.Proto.Strict (readUInt64)
+
+/-- The encoder appends exactly these digits, independent of its accumulator. -/
+public theorem encoded (acc : ByteArray) (v : UInt64) :
+    (encodeVarint acc v).data.toList = acc.data.toList ++ (encodeVarint ByteArray.empty v).data.toList := by
+  rw [encodeVarint_eq_append, ByteArray.data_append, Array.toList_append]
+
+/-- A fitting varint advances the production reader by at most the given
+budget. Neither preceding bytes nor a following field affect the read. -/
+public theorem bounded (fuel : Nat) (v : UInt64) (fits : v.toNat < 128^fuel)
+    (pre post : ByteArray) (positive : 0 < fuel) (label : String := "protobuf") :
+    readUInt64 (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)) pre.size label =
+      .ok (v, (encodeVarint pre v).size) ∧ (encodeVarint pre v).size ≤ pre.size + fuel := by
+  rw [encodeVarint_eq_append, ByteArray.size_append, readUInt64_encodeVarint _ _ _ label]
+  exact ⟨rfl, Nat.add_le_add_left (encodeVarint_empty_size_le_of_lt fuel v fits positive) _⟩
+
+/-- Recover every UInt64 at its original position, leaving the suffix untouched. -/
+public theorem read_digits (v : UInt64) (pre post : ByteArray) (label : String := "protobuf") :
+    readUInt64 (Bytes.Slice.ofByteArray (encodeVarint pre v ++ post)) pre.size label =
+      .ok (v, (encodeVarint pre v).size) :=
+  (bounded 10 v (Nat.lt_trans v.toNat_lt (by decide)) pre post (by decide) label).1
+
+/-- The longest UInt64 takes ten bytes. -/
+public theorem length_digits (v : UInt64) (pre : ByteArray) :
+    (encodeVarint pre v).size ≤ pre.size + 10 :=
+  (bounded 10 v (Nat.lt_trans v.toNat_lt (by decide)) pre ByteArray.empty (by decide)).2
+
+end Hydra.Transport.Grpc.Varint

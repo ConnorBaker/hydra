@@ -81,26 +81,6 @@ private theorem probe_observed {offers : Capture} {policy : Policy} (clock : IO 
 
 end
 
-/-- A change requires an in-window second solve and a strictly smaller
-reported sum across the complete plan. The original hard check and selected
-work order hold for every result, including late and malformed replies. -/
-private theorem finish_spec {snapshot : Snapshot} {incumbent : Snapshot.Plan}
-    (estimate : Locality.Estimate) (candidate : PhaseAdvice.Advice snapshot incumbent)
-    (start before after deadline : Nat) (valid : snapshot.validate incumbent = .ok ()) :
-    let result := (finish estimate candidate start before after deadline).result.1
-    result.selected.map Snapshot.Selection.requestId =
-        incumbent.selected.map Snapshot.Selection.requestId ∧
-    snapshot.validate result = .ok () ∧
-    (result ≠ incumbent → start ≤ before ∧ before ≤ after ∧ after < deadline ∧
-      ∃ old new, Locality.total estimate incumbent = some old ∧
-        Locality.total estimate result = some new ∧ new < old) := by
-  unfold finish
-  split
-  · rename_i window
-    obtain ⟨work, hard, cheaper⟩ := Locality.prefer_spec estimate candidate valid
-    exact ⟨work, hard, fun changed => ⟨window.1, window.2.1, window.2.2, cheaper changed⟩⟩
-  · simp [PhaseAdvice.Advice.unavailable_plan, valid]
-
 variable {clock : IO Nat} {config : Config} {policy : Policy} {observe : Observe}
   {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Snapshot.Plan)} {offers : Capture}
@@ -122,32 +102,6 @@ hard offer. The comparison covers even alternatives in neither plan. -/
   ∃ old new, incumbent.selected.toList.mapM estimate = some old ∧
     result.selected.toList.mapM estimate = some new ∧ new.sum < old.sum
 
-private theorem accepted {estimate : Locality.Estimate} {grid : PhaseAdvice.Forecast}
-    {comparison : PhaseAdvice.Comparison} {projected : Snapshot}
-    {reply : Except String Snapshot.Plan} {start before after deadline : Nat}
-    (prepared : PhaseAdvice.prepare offers.snapshot incumbent grid = .ok comparison)
-    (sent : comparison.projection = some projected)
-    (changed : (finish estimate (.compared comparison ⟨grid, prepared⟩ reply.toOption)
-      start before after deadline).result.1 ≠ incumbent) :
-    ∃ plan, reply = .ok plan ∧ projected.validate plan = .ok () := by
-  have same : comparison.incumbent = incumbent := by
-    unfold PhaseAdvice.prepare at prepared; split at prepared <;> cases prepared; rfl
-  have keep : PhaseAdvice.finish comparison reply.toOption ≠ comparison.incumbent := by
-    intro rejected; apply changed; unfold finish; split
-    · unfold Locality.prefer; dsimp only
-      have eq : (PhaseAdvice.Advice.compared comparison ⟨grid, prepared⟩ reply.toOption).result.1 =
-          incumbent := by unfold PhaseAdvice.Advice.result; split <;> [rfl; exact rejected.trans same]
-      split
-      · exact False.elim ((PhaseAdvice.Advice.changed_iff _).mp ‹_› eq)
-      · exact eq
-    · exact PhaseAdvice.Advice.unavailable_plan
-  cases reply with
-  | error => exact False.elim (keep (PhaseAdvice.finish_none comparison))
-  | ok plan =>
-    cases valid : projected.validate plan with
-    | error message => exact False.elim (keep (PhaseAdvice.finish_rejected _ _ _ message sent valid))
-    | ok => exact ⟨plan, rfl, valid⟩
-
 /-- The second planner invocation lies between a complete probe and the
 last lineage check. The result uses this exact answer and estimate table. -/
 @[expose] public def Compared (clock : IO Nat) (config : Config) (policy : Policy)
@@ -166,7 +120,7 @@ last lineage check. The result uses this exact answer and estimate table. -/
       authority.verify e = .ok () f ∧ clock f = .ok after t ∧
       start ≤ before ∧ last ≤ before ∧ before ≤ after ∧ after < deadline ∧
       projected.validate plan = .ok () ∧
-      result = (finish estimate (.compared comparison ⟨grid, prepared⟩ (some plan))
+      result = (finish estimate comparison ⟨grid, prepared⟩ (some plan)
         start before after deadline).result.1 ∧
       Improvement offers policy observe deadline estimate incumbent result
 
@@ -196,15 +150,25 @@ private theorem compared {authority : LedgerLineage}
   subst_vars
   have unchanged := kept _ _ _ _ _ _ ‹decide _ _ _ _ _ _ = EST.Out.ok _ _›
   cases unchanged
-  obtain ⟨plan, rfl, admissible⟩ := accepted ‹_› ‹_› changed
-  obtain ⟨same, hard, costs⟩ := finish_spec _ (.compared _ ⟨_, ‹_›⟩ (some plan)) _ _ _ _ valid
-  obtain ⟨early, ordered, late, old, new, was, now, less⟩ := costs changed
+  unfold finish at changed
+  split at changed
+  case isFalse => exact absurd PhaseAdvice.Advice.unavailable_plan changed
+  rename_i window
+  let estimate := ‹Locality.Estimate›
+  have prepared := ‹PhaseAdvice.prepare offers.snapshot incumbent _ = .ok _›
+  obtain ⟨plan, rfl, admissible, _⟩ :=
+    PhaseAdvice.Advice.compared_changed prepared ‹_› (Locality.prefer_changed changed)
+  obtain ⟨same, hard, costs⟩ := Locality.prefer_spec _ (.compared _ ⟨_, prepared⟩ (some plan)) valid
+  obtain ⟨old, new, was, now, less⟩ := costs changed
   obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
   obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
   simp only [Bool.and_eq_true, decide_eq_true_eq] at *
-  have improvement : Improvement offers policy observe (_ + config.timeoutMs) _ incumbent _ :=
-    ⟨fun _ _ => probe_observed _ _ _ _ _ _ _ ‹probe _ _ _ _ _ _ = EST.Out.ok (some _) _›,
-     fun _ => Locality.coverage ‹_› ‹_› ‹_›, same, hard, xs, ys, prior, next, less⟩
+  have improvement : Improvement offers policy observe (start + config.timeoutMs) estimate incumbent
+      (finish estimate _ ⟨_, prepared⟩ (some plan) start before after (start + config.timeoutMs)).result.1 := by
+    rw [finish, ite_eq_left window]
+    exact ⟨fun _ _ => probe_observed _ _ _ _ _ _ _ ‹probe _ _ _ _ _ _ = EST.Out.ok (some _) _›,
+      fun _ => Locality.coverage ‹_› prepared ‹_›, same, hard, xs, ys, prior, next, less⟩
+  obtain ⟨early, ordered, late⟩ := window
   exact ⟨_, ⟨start, _, _, _, _, _, _, before, plan, after, _, _, _, _, _, _,
       ‹clock s = EST.Out.ok start _›, by assumption, by assumption, by assumption, by assumption,
       by assumption, ‹clock _ = EST.Out.ok before _›, by assumption, by assumption,

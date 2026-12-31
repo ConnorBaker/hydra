@@ -61,7 +61,7 @@ Sequence diagrams show a particular exchange; local session states also include 
 * * Directory & warm pool
   * Identity/revision edits and idle gate closure: {bpref "executor-registration"}[Directory], {bpref "warm-pool-turns"}[Warm pool]
 * * Notification & artifact delivery
-  * Inbox survival vs. sender ack and receiver Install on miss: {bpref "named-delivery-session"}[Delivery], {bpref "named-sender-delivery"}[Receiver]
+  * Inbox survival vs. sender ack and receiver Install on miss: {bpref "named-delivery-session"}[Delivery], {bpref "receiving-client-agreement"}[Receiver]
 :::
 
 The packaged `lean-laws` suite inspects installed service entry points for unchecked gRPC dispatch and exercises the browser HTTP gateway, registry, evaluator, placement, worker, directory, warm pool, notifications, and artifact delivery.

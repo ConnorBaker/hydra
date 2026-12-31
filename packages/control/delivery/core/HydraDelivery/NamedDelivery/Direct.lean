@@ -44,31 +44,32 @@ abbrev Matches (q : CheckedExpectation) (target : Issue.Target) (s : Selection) 
 
 /-- Use the direct registration name as the selection in the shared offer,
 joined output and closure checks. Never derive eligible offers from the winner. -/
-def issue (q : CheckedExpectation) (target : Issue.Target) (s : Selection) :
-    Except String Order :=
+def issueChecked (q : CheckedExpectation) (target : Issue.Target) (s : Selection) :
+    Except String Issue.Assembled := do
   let id := s.identity
   let job := ["hydra.adhoc.v1", id.authority, id.history, id.scope, id.token]
   let citation : Issue.Citation := ⟨id.history, id.scope, s.key.request, s.key.generation,
     job, s.build.outputName, s.build.derivationPath, s.build.expectedPath, s.offers⟩
-  if Matches q target s then
-    match Issue.assembleChecked job s.build.outputName citation s.winner target s.source s.receipt with
-    | .ok ⟨order, checked⟩ =>
-      if checked.work.storeDir = some s.build.storeDir then
-        .ok order
-      else .error "direct delivery store directory changed"
-    | .error e => .error e
-  else .error "direct delivery differs from the saved submission, grant or destination"
+  unless Matches q target s do
+    throw "direct delivery differs from the saved submission, grant or destination"
+  let a ← Issue.assembleChecked job s.build.outputName citation s.winner target s.source s.receipt
+  unless a.parsed.work.storeDir = some s.build.storeDir do
+    throw "direct delivery store directory changed"
+  return a
+
+/-- Export only the wire order, not the local evidence. -/
+def issue (q : CheckedExpectation) (target : Issue.Target) (s : Selection) : Except String Order :=
+  Issue.Assembled.order <$> issueChecked q target s
 
 /-- A direct order is bound to the original scoped submission and the
 independently selected receiving route, even for identical output paths. -/
 theorem issue_matches {q : CheckedExpectation} {target : Issue.Target}
     {s : Selection} {order : Order} (issued : issue q target s = .ok order) :
     Matches q target s := by
-  unfold issue at issued
-  dsimp only at issued
-  split at issued
-  · assumption
-  · contradiction
+  obtain ⟨_, assembled, _⟩ := Except.map_eq_ok.mp issued
+  unfold issueChecked at assembled
+  dsimp only at assembled
+  split at assembled <;> first | assumption | contradiction
 
 /-- The protected first confirmation belongs to the exact exported order. -/
 structure Entry where
@@ -83,9 +84,8 @@ structure Entry where
 invalid proof or unavailable receiver conveys no evidence of absence. -/
 def observe (q : CheckedExpectation) (target : Issue.Target) (entry : Entry)
     (call : Call) : BaseIO Publication.Answer := do
-  let .ok order := issue q target entry.selection | return .conflict
-  unless order == entry.order do return .conflict
-  let .ok reference := order.checkReport entry.first | return .conflict
-  return (← (Publication.observe order reference call).toBaseIO).toOption.getD .unavailable
+  let .ok a := issueChecked q target entry.selection | return .conflict
+  let some (_, ref) := Publication.pin a entry.order entry.first | return .conflict
+  return (← (Publication.observe a.order ref call a.validation).toBaseIO).toOption.getD .unavailable
 
 end Hydra.Controller.NamedDelivery.Direct

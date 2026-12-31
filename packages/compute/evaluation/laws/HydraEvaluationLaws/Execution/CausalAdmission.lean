@@ -412,7 +412,7 @@ public structure Producer (Invocation : Type := Nat) (ObsId : Type := Nat)
   /-- Reports and any terminal marker from the protected history. -/
   journal : List Delivery
   /-- All entries agree by position and name and respect the declared bound. -/
-  consistent : ∃ inbox, Witnesses inbox journal
+  consistent : Compatible journal
   /-- Independent evidence rule for terminal results and coverage. -/
   certifies : Invocation → Evaluation.InputObservation ObsId Inputs Provenance →
     ReportStream.EndMarker (List String) Bool → Prop
@@ -509,10 +509,10 @@ private theorem valid (p : Producer Invocation ObsId Inputs Provenance)
 
 omit [DecidableEq Invocation] [DecidableEq ObsId] [DecidableEq Inputs]
   [DecidableEq Provenance] [DecidableEq Operation] [DecidableEq Worker] in
-private theorem witnessed (p : Producer Invocation ObsId Inputs Provenance)
+private theorem compatible (p : Producer Invocation ObsId Inputs Provenance)
     (xs : List (Contact Invocation ObsId Inputs Provenance Operation Worker)) :
-    ∃ w, Witnesses w (xs.flatMap (accepted p)) :=
-  let ⟨w, ok⟩ := p.consistent; ⟨w, ok.subset (valid p xs)⟩
+    Compatible (xs.flatMap (accepted p)) :=
+  p.consistent.subset (valid p xs)
 
 /-- A suffix refines offers and seals from the actual checkpoint. -/
 public theorem suffix (p : Producer Invocation ObsId Inputs Provenance)
@@ -530,9 +530,8 @@ public theorem replay (p : Producer Invocation ObsId Inputs Provenance)
     (same : ∀ e, e ∈ xs.flatMap (accepted p) ↔ e ∈ ys.flatMap (accepted p)) :
     (run p (.initial, a) xs).1.project p.source =
       (run p (.initial, b) ys).1.project p.source := by
-  obtain ⟨_, ok⟩ := witnessed p xs
   rw [receive, receive]
-  exact project_eq_of_same_events ok same p.source
+  exact project_eq_of_same_events (compatible p xs) same p.source
 
 /-- The terminal observation carries the original certificate, and the
 receiver needs every ordinal before using that certificate. -/
@@ -543,9 +542,8 @@ public theorem terminal (p : Producer Invocation ObsId Inputs Provenance)
     (run p (.initial, a) xs).1.ready = some m ↔
       p.certifies p.invocation p.source m ∧ .ended m ∈ xs.flatMap (accepted p) ∧
       ∀ i < m.reportCount, ∃ n answer, .report i n answer ∈ xs.flatMap (accepted p) := by
-  obtain ⟨_, ok⟩ := witnessed p xs
   rw [receive]
-  exact (ready_iff_all_positions ok m).trans ⟨fun h => ⟨p.verified m (valid p xs h.1), h⟩, And.right⟩
+  exact (ready_iff_all_positions (compatible p xs) m).trans ⟨fun h => ⟨p.verified m (valid p xs h.1), h⟩, And.right⟩
 
 /-- A first dispatch cites an actual delivered ordinal, input observation and selected output. -/
 public theorem dispatch (p : Producer Invocation ObsId Inputs Provenance)
@@ -571,10 +569,10 @@ public theorem dispatch (p : Producer Invocation ObsId Inputs Provenance)
   rw [State.project, ReportStream.Reports.project_report] at report
   obtain ⟨i, position⟩ := (ReportStream.Reports.report_eq_some_iff ..).mp report
   have retained : Retains s.1 (.report i c.work.name (.ok c.work.job)) := position
-  unfold s at retained; rw [receive] at retained; obtain ⟨_, witness⟩ := witnessed p xs; have grant := admit ready
+  unfold s at retained; rw [receive] at retained; have grant := admit ready
   have same : next = (submit (current p s) c).2 := by simp [next, step, ok]
   rw [same, State.project_eq] at *
-  exact ⟨rfl, ok.1, source.symm, ⟨i, (retains_iff_mem witness _).mp retained⟩, paths, ready, grant.2.1, grant.2.2.1, grant.2.2.2.1⟩
+  exact ⟨rfl, ok.1, source.symm, ⟨i, (retains_iff_mem (compatible p xs) _).mp retained⟩, paths, ready, grant.2.1, grant.2.2.1, grant.2.2.2.1⟩
 
 private theorem held (p : Producer Invocation ObsId Inputs Provenance)
     (s : Checkpoint R Invocation ObsId Inputs Provenance Operation Worker)
@@ -616,15 +614,42 @@ public def producer : Producer where
   invocation := 4
   source := ⟨1, 2, 3⟩
   journal := [row]
-  consistent := ⟨State.initial.deliver row, fun _ mem => by
-    cases List.mem_singleton.mp mem
-    exact ReportStream.Reports.receive_fresh _ _ _ _ _ rfl (by simp [State.initial, ReportStream.Reports.empty]) (by simp [State.initial, ReportStream.Reports.empty]), by simp [row]⟩
+  consistent := by
+    constructor <;> simp [row, Set.Subsingleton]
   certifies := fun _ _ _ => False
   verified := by simp [row]
 
 public def authority : Scope Unit :=
   ⟨⟨∅, ⟨fun _ => .initial producer.source, fun _ _ _ => true, fun _ _ => true,
     fun _ _ => true, fun _ => 1, fun _ _ => 1⟩⟩, GrantRecovery.State.empty.reserve candidate.key⟩
+
+/-- Sharing the authenticated page does not coordinate two copies of the
+initial authority. Either can assign this generation first, even with
+different operations and workers. Compare `no_second_dispatch`. -/
+public theorem independent_first (op worker : Nat) :
+    let c := { candidate with operation := op, worker }
+    let pages : List Contact := [.page producer.invocation producer.source [row]]
+    (step producer (run producer (.initial, authority) pages) (.attempt c)).1 = some c := by
+  intro c pages
+  let s := run producer (.initial, authority) pages
+  have inv : c.work.invocation = producer.invocation := rfl
+  suffices ready : Ready (current producer s) c by
+    change (step producer s (.attempt c)).1 = some c
+    simp only [step, inv, (enabled_iff _ _).mpr ready, and_self, ↓reduceIte]
+  have retained : s.1.Retains row := by
+    have delivered : pages.flatMap (accepted producer) = producer.journal := by
+      simp [pages, accepted, producer]
+    unfold s
+    rw [receive, delivered, ReportDelivery.State.retains_iff_mem producer.consistent]
+    simp [producer]
+  have eligible : c.work.present (s.1.project producer.source) = true := by
+    unfold Work.present
+    rw [decide_eq_true_eq, ReportDelivery.State.project, ReportStream.Reports.project_report]
+    exact ⟨rfl, (ReportStream.Reports.report_eq_some_iff ..).mpr ⟨1, retained⟩, by simp [c, candidate]⟩
+  simp only [Ready, current, inv, Function.update_self, eligible]
+  simp [s, pages, run, step, c, authority, GrantRecovery.State.reserve,
+    GrantRecovery.State.empty, Authorized.State.reserve, Authorized.State.empty, Capacity.withinCapacity,
+    Capacity.load, candidate]
 
 end Example
 

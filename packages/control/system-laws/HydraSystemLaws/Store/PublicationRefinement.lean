@@ -576,8 +576,9 @@ set_option experimental.vcgen true
 open PublicationEvidence
 variable {opts : Array String} {pin : Retained} {key : String}
 
--- The same tag, ordered roots and original table must occur together.
-private def CapturedWith (registry : Registry) (tag : String) (opts : Array String)
+/-- The actual capture, with the same tag, ordered roots, original table and
+verification policy. Use `captureWith_calls` before choosing any receiving view. -/
+@[expose] public def CapturedWith (registry : Registry) (tag : String) (opts : Array String)
     (table : Table) (receipt : Receipt) : Prop :=
   ∃ x y, captureWithVerifyOptions registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
     receipt.roots (some table) opts x = .ok receipt y
@@ -587,7 +588,9 @@ private theorem capture_scope {table : Table} {receipt : Receipt} {roots}
       roots (some table) opts s = .ok receipt t) : CapturedWith registry tag opts table receipt :=
   ⟨s, t, (captureWith_calls h).2.2.1 ▸ h⟩
 
-private theorem observed_capture
+/-- A retained replay decodes the original handle and performs a fresh
+capture, even when no installation is needed. -/
+public theorem observed_capture
     (ok : registry.observeReferenceWithVerifyOptions reference tag opts s = .ok (.retained pin) t) :
     Handle.decodeReference reference = .ok pin.handle ∧ CapturedWith registry tag opts pin.original pin.observation := by
   apply Triple.of_ok ok
@@ -609,11 +612,16 @@ private theorem finished_capture {binding : Binding} {prior : Receipt}
     exact capture_scope ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
   · exact ⟨x, y, prev⟩
 
+/-- The registry checked for a release marker and found none. This is an
+observation, not authority for a later installation. -/
+public def Unreleased (registry : Registry) (key : String) : Prop :=
+  ∃ a z, released registry key a = .ok false z
+
 -- On a hit, the prepared capture uses the durable binding. On a miss,
 -- writing the fresh identity leaves its table unchanged.
 private theorem prepared_capture {binding : Binding} {table : Table} {keep : Binding → Receipt → IO Retained}
     (h : prepareLocked registry key binding table tag keep opts s = .ok pin t) :
-    (∃ a z, released registry key a = .ok false z) ∧
+    Unreleased registry key ∧
     ∃ b before u, keep b before u = .ok pin t ∧ CapturedWith registry tag opts b.table before := by
   apply Triple.of_ok h; unfold prepareLocked Retention.capture
   vcgen <;> subst_vars
@@ -623,9 +631,12 @@ private theorem prepared_capture {binding : Binding} {table : Table} {keep : Bin
     | have done := ‹keep _ _ _ = _›
       exact ⟨_, _, _, done, capture_scope ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›⟩
 
-private theorem ensured_capture {e : Receipt} {attachment : Option String}
+/-- A successful installation or repair checks the tombstone under the
+directory lock and captures against the durable table with the given options.
+Lock exclusion and filesystem durability remain external. -/
+public theorem ensured_capture {e : Receipt} {attachment : Option String}
     (ok : registry.ensureWithVerifyOptions key e opts attachment s = .ok pin t) :
-    (∃ a z, released registry key a = .ok false z) ∧
+    Unreleased registry key ∧
       CapturedWith registry e.scope.observation opts pin.original pin.observation := by
   unfold Registry.ensureWithVerifyOptions prepareBinding at ok
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok

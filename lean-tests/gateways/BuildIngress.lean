@@ -291,7 +291,32 @@ private def exercise (log : Log) (client : Client) (id : Identity) (submits obse
   metadata log client id submits
   fragmented log client.port id submits
 
+-- Positional replies and inner field schemas have different acceptance rules.
+-- A permissive general decoder would admit padded tags at the outer boundary.
+private def positional : IO Unit := do
+  let bytes := fun (xs : Array UInt8) => ByteArray.mk xs
+  let sent := bytes #[128,0,42]
+  let read := Observe.decodeAnswer 256 sent
+  let echoed := echo sent
+  let key := bytes #[8,0,16,0]
+  let build := bytes #[10,0,18,0,26,0,34,0,42,0,58,0]
+  let body := fun k => (encodeBytes (encodeBytes .empty 1 k) 2 build) ++ bytes #[24,0]
+  let registered := fun row => encodeBytes echoed 5 row
+  let charge := bytes #[8,0,18,1,48]
+  let some (.registered ⟨0,0⟩ _ .unknown (some ⟨0,0,false⟩)) :=
+      read (registered (encodeBytes (body key) 4 (charge ++ bytes #[24,0])))
+    | throw (IO.userError "explicit false hold was lost")
+  expect (read (registered (encodeBytes (body key) 4 charge))).isNone "missing hold defaulted to false"
+  for inner in [bytes #[136,0,0,16,0], bytes #[8,0]] do
+    let some (.registered ⟨0,0⟩ _ .unknown none) := read (registered (body inner))
+      | throw (IO.userError "changed inner key or implicit-zero generation policy")
+    expect (decodeReceipt sent (encodeBytes echoed 2 inner)).isNone "Submit accepted a noncanonical key"
+  for malformed in [echoed ++ bytes #[146,0,0], echoed ++ bytes #[18,128,0],
+      (registered (body key)).push 0, registered ((body key) ++ bytes #[24,0])] do
+    expect (read malformed).isNone "accepted a padded, repeated or trailing field"
+
 def main : IO Unit := do
+  positional
   let scope : Scope := ⟨"authority", "history", "scope"⟩
   let id : Identity := ⟨scope, "token"⟩
   let submits ← IO.mkRef 0

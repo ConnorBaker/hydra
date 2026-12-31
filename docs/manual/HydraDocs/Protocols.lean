@@ -194,8 +194,16 @@ Projection covers the straight-line communications and selection above from arbi
 Discovery report delivery
 :::
 
-:::theorem "report-delivery-refinement" (parent := "discovery-delivery") (uses := "absence-requires-coverage") (lean := "Hydra.Evaluator.ReportDelivery.State.step_refines, Hydra.Evaluator.ReportDelivery.State.run_refines, Hydra.CausalAdmission.Discovery.no_second_dispatch")
-At a fixed invocation, any delivery order projects to the fold of visible offers and seals while preserving the first marker and blocking absence until covered receipt. On one protected journal, rival controllers cannot dispatch a generation twice.
+:::theorem "report-delivery-refinement" (parent := "discovery-delivery") (uses := "absence-requires-coverage") (lean := "Hydra.Evaluator.ReportDelivery.State.step_refines, Hydra.Evaluator.ReportDelivery.State.run_refines, Hydra.CausalAdmission.Discovery.no_second_dispatch, Hydra.Evaluator.ReportDelivery.State.run_retains_marker")
+At a fixed invocation, every finite delivery history projects to the fold of its visible offers and seals, preserving the first marker. Authenticity remains the adapter’s obligation. In a discovery session with one shared reservation and completion authority and no releases, a generation cannot receive a second first assignment. This constrains assignment, not physical execution.
+:::
+
+:::theorem "independent-discovery-authorities" (parent := "discovery-delivery") (uses := "report-delivery-refinement") (lean := "Hydra.CausalAdmission.Discovery.Example.independent_first")
+Sharing the producer’s journal alone is insufficient. Give each controller a separate copy of the example’s initial authority and the same authenticated page. Each can issue the first assignment for the same generation, even to different workers. Neither needs a seal.
+:::
+
+:::theorem "inbox-offer-and-seal" (parent := "discovery-delivery") (uses := "report-inbox-name-projection, report-delivery-refinement") (lean := "Hydra.Evaluator.ReportStream.Reports.lookup_absent_iff, Hydra.Evaluator.ReportDelivery.State.offer_then_seal, Hydra.Evaluator.ReportDelivery.State.report_replay")
+An exact replay emits nothing. With one missing position after a one-row marker, the fresh offer precedes the seal. Absence requires a complete interval, a missing name and covering scope. The executable control also checks a repeated answer at a new position: it may fill the last gap and seal without a second offer. A conflicting answer leaves that gap.
 :::
 
 # Starting a configured evaluator
@@ -316,8 +324,8 @@ Unary request–reply and paged upload sessions for snapshot placement advice.
 
 {session_table HydraDocs.SessionDiagramData.requestReplyTable "The request and reply session used for a placement call or a single range read"}
 
-:::theorem "snapshot-placement-service" (parent := "placement-protocol") (uses := "placement-caller-session, snapshot-placement-validation, authority-call-retry") (lean := "Hydra.Protocol.Placement.Service.exchange_iff, Hydra.Protocol.Placement.Upload.Global.exchange_trace, Hydra.Scheduler.Grpc.Upload.Refinement.read_delivers_retained")
-Delivery from every planner cell equals producer admission plus snapshot validation; challenge-tagged load observations echo full nonblank scope and 32-byte tags, and finite uploads assemble ordered requests synchronously.
+:::theorem "snapshot-placement-service" (parent := "placement-protocol") (uses := "placement-caller-session, snapshot-placement-validation, authority-call-retry") (lean := "Hydra.Protocol.Placement.Service.exchange_iff, Hydra.Protocol.Placement.Service.exists_maximumCardinality_iff, Hydra.Protocol.Placement.Upload.Global.exchange_trace, Hydra.Scheduler.Grpc.Upload.Refinement.read_delivers_retained")
+A maximum-count exchange exists exactly when the snapshot accepts the empty plan. This existence theorem does not certify a particular solver response. Delivery from every planner cell equals producer admission plus snapshot validation; challenge-tagged load observations echo full nonblank scope and 32-byte tags, and finite uploads assemble ordered requests synchronously.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.placement "One completed placement exchange. The snapshot includes the supplied offers and held charges. Individual upload calls are omitted."}

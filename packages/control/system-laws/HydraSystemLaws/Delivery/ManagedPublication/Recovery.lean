@@ -23,7 +23,6 @@ import all HydraQueuePostgres.GroupEvaluationBudget
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all HydraStore.DurablePublication
-import all HydraStore.Retention
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWeb.Jobsets.Durable
@@ -208,22 +207,6 @@ open PublicationEvidence DurablePublication
 section
 set_option experimental.vcgen true
 
-/-- Invert a capture *with* trust options. The final recursive read and the
-verification of the bytes must be interpreted at the same receiving view. -/
-public theorem pinned_capture {nix client dest roots expected opts received}
-    (ok : captureWithVerifyOptions nix client dest roots (some expected) opts s = .ok received t) :
-    received.scope = dest ∧ received.selector = client.store ∧ received.roots = roots ∧
-    received.table = expected ∧
-    ∃ a b stdout before after,
-      Query nix client dest roots before s a ∧ sameObservation before expected = true ∧
-      Command nix client (#["store", "verify"] ++ opts ++ #["--stdin"])
-        (some (String.intercalate "\n" (expected.toList.map Prod.fst) ++ "\n")) stdout a b ∧
-      Query nix client dest roots after b t ∧ sameObservation expected after = true := by
-  obtain ⟨scope, selector, roots, exactTable, trace⟩ := captureWith_calls ok
-  have same := exactTable expected rfl
-  rw [same] at trace
-  exact ⟨scope, selector, roots, same, trace⟩
-
 /-- The cache observation for this exact root in one store namespace. -/
 public def RemoteRows (nix : System.FilePath) (cache : Nix.Client) (dest : PublicationEvidence.Scope)
     (root : Artifact) (raw : String) (table : Table) (s t : World) : Prop :=
@@ -261,66 +244,41 @@ public theorem recover_checked {nix cache client dest root digest pub received}
     ∃ opts z, VerifiedCopy nix cache client dest root pub received.table opts s z ∧
       captureWithVerifyOptions nix client dest #[root] (some received.table) opts z = .ok received t := by
   apply Triple.of_ok ok; unfold DurablePublication.recover; vcgen <;> subst_vars
-  all_goals obtain ⟨scope, selector, roots, table, _⟩ := pinned_capture ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
+  all_goals obtain ⟨scope, selector, roots, exactTable, _⟩ :=
+    captureWith_calls ‹captureWithVerifyOptions _ _ _ _ (some _) _ _ = _›
   · exact scope
   · exact selector
   · exact roots
   · exact (eq_of_beq (show (digest == closureSha256 received.table) = true from by assumption)).symm
-  · rw [table]; exact ⟨copyTrust, _, ⟨_, _, _, _, _, by assumption, ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
+  · rw [exactTable _ rfl]; exact ⟨copyTrust, _, ⟨_, _, _, _, _, by assumption, ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
 
 end
 
-section Retained
-open Retention NamedReceipt.Handoff
-
-variable {reg : Registry} {pin : Retained} {tag : String} {opts : Array String}
-
-/-- Recover the final checked capture with explicit trust options, both
-when a root had to be installed and on an already-live binding. -/
-public def Captured (reg : Registry) (tag : String) (pin : Retained) (opts : Array String) : Prop :=
-  ∃ x y, captureWithVerifyOptions reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩
-    pin.observation.roots (some pin.original) opts x = .ok pin.observation y
-
-/-- Even replay needs a current verified capture, not just historical bytes. -/
-public theorem rechecked {ref} (_nonempty : opts.toList ≠ [])
-    (ok : reg.observeReferenceWithVerifyOptions ref tag opts s = .ok (.retained pin) t) :
-    Handle.decodeReference ref = .ok pin.handle ∧ Captured reg tag pin opts :=
-  observed_capture ok
-
-/-- Even a late installer must observe the absence of the release marker
-under the directory lock. Filesystem durability and lock exclusion are external. -/
-public def Unreleased (reg : Registry) (key : String) : Prop :=
-  ∃ a z, released reg key a = .ok false z
-
-/-- A successful install or repair checked the tombstone and the local closure. -/
-public theorem installed {key : String} {r : Receipt} (_nonempty : opts.toList ≠ [])
-    (ok : reg.ensureWithVerifyOptions key r opts none s = .ok pin t) :
-    Unreleased reg key ∧ Captured reg r.scope.observation pin opts :=
-  ensured_capture ok
-
-end Retained
-
-/-- A retained read and a complete interpretation at its final query give
+/-- A capture of an expected table and a complete interpretation at its final query give
 one usable selection. Removing even a single required artifact or withdrawing
 trust in it invalidates that answer, regardless of its historical receipt. -/
-public theorem Captured.usable {reg tag pin opts} (captured : Captured reg tag pin opts)
+public theorem Captured.usable {reg tag opts table receipt}
+    (captured : NamedReceipt.Handoff.CapturedWith reg tag opts table receipt)
     (view : JobPublication.DestinationObservation Artifact String)
     (faithful : ∀ u v t stdout live,
       Command reg.nix reg.client (#["store", "verify"] ++ opts ++ #["--stdin"])
-        (some (String.intercalate "\n" (pin.original.toList.map Prod.fst) ++ "\n")) stdout u v →
-      Query reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩ pin.observation.roots live v t →
+        (some (String.intercalate "\n" (table.toList.map Prod.fst) ++ "\n")) stdout u v →
+      Query reg.nix reg.client ⟨reg.destination, tag, reg.storeDir⟩ receipt.roots live v t →
       Coherent live view.references view.resolve view.accepted) :
-    let roots := {a | a ∈ pin.observation.roots}
+    let roots := {a | a ∈ receipt.roots}
     AddressedClosure.usable view.references view.resolve view.accepted roots ∧
     ∀ lost, AddressedClosure.usable view.references view.resolve (view.accepted \ lost) roots ↔
-      Disjoint (Availability.referenceClosure (PublicationRefinement.recordedView pin.original).resolved.refersTo roots) lost := by
+      Disjoint (Availability.referenceClosure (PublicationRefinement.recordedView table).resolved.refersTo roots) lost := by
   obtain ⟨_, _, run⟩ := captured
-  obtain ⟨_, _, _, eq, _, _, _, _, _, _, _, verified, query, same⟩ := pinned_capture run
+  obtain ⟨_, _, _, exactTable, _, _, _, _, _, _, _, verified, query, same⟩ := captureWith_calls run
+  rw [← exactTable _ rfl] at faithful
   have coherent := PublicationRefinement.Joint.Coherent.of_sameObservation same (faithful _ _ _ _ _ verified query)
-  rw [← eq] at coherent
-  have usable := pin.usable coherent
+  obtain rfl := (exactTable _ rfl).symm
+  obtain ⟨usable, closure, _⟩ := (PublicationRefinement.transfer_of_receipt receipt
+    (PublicationRefinement.agreesOnRows_of_sameMetadata (by simp [sameMetadata]))
+    (PublicationRefinement.recorded_coherent receipt.table) coherent).exact
   refine ⟨usable, fun lost => ?_⟩
-  rw [JobPublication.usable_sdiff_iff, and_iff_right usable, ← (PublicationRefinement.retained_closure pin coherent).1]
+  rw [JobPublication.usable_sdiff_iff, and_iff_right usable, closure]
 
 /-- Abandonment is an evaluator outcome. The scheduled reader displays
 that failure even with a successful child, online or via the fallback. -/
@@ -527,6 +485,14 @@ public def Received (p : PublishedRecovery) (key : String) (answer : Result) (or
   Coherent observed.table view.references view.resolve view.accepted ∧
   r.result.artifact ∈ roots
 
+/-- The receiving observation initializes `Joint.kept_iff` at the first cut.
+Protection of later cuts is not implied. -/
+public theorem Received.coherent {p key answer origin reg pin view roots}
+    (live : Received p key answer origin reg pin view roots) :
+    Coherent pin.observation.table view.references view.resolve view.accepted := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, coherent, _⟩ := live
+  exact coherent
+
 /-- The receiver sees the same reachable artifacts as the worker. No
 claim about future trust or registration follows without protection. -/
 public theorem Received.transfer {p key answer origin reg pin view roots}
@@ -535,7 +501,8 @@ public theorem Received.transfer {p key answer origin reg pin view roots}
     AddressedClosure.usable view.references view.resolve view.accepted selected ∧
     Availability.referenceClosure view.resolved.refersTo selected =
       Availability.referenceClosure (PublicationRefinement.recordedView origin.table).resolved.refersTo selected := by
-  obtain ⟨_, _, _, _, _, _, chosen, _, same, coherent, _⟩ := live
+  have coherent := live.coherent
+  obtain ⟨_, _, _, _, _, _, chosen, _, same, _⟩ := live
   have usable := pin.usable coherent
   have closure := (PublicationRefinement.retained_closure pin coherent).1
   have eq := PublicationRefinement.Joint.recordedView_eq ((sameObservation_iff pin.original origin.table).mpr
@@ -557,20 +524,6 @@ public def Continuous (pin : Retention.Retained) (first retry last : World) (lat
     (∀ z, later first z → later z last → ∃ i < n, cuts i = z) ∧
     (∀ i < n, Joint.Protected {a | a ∈ r.roots} (roots (cuts i)) (view (cuts i)) (view (cuts (i+1)))) ∧
     (Joint.promise r n).kept (fun _ i => (view (cuts i)).resolved)
-
-/-- Reuse the interval law: even uninterrupted root protection still needs
-continuous acceptance of every reachable artifact. -/
-public theorem Received.kept_iff {p key answer origin reg pin} (cuts : Nat → World) (n : Nat)
-    (view : World → View) (roots : World → Set Artifact)
-    (first : Received p key answer origin reg pin (view (cuts 0)) (roots (cuts 0)))
-    (protect : ∀ i < n, Joint.Protected {a | a ∈ pin.observation.roots}
-      (roots (cuts i)) (view (cuts i)) (view (cuts (i+1)))) :
-    (Joint.promise pin.observation n).kept (fun _ i => (view (cuts i)).resolved) ↔
-      ∀ i < n, ∀ a ∈ Joint.required pin.observation, a ∈ (view (cuts i)).accepted →
-        a ∈ (view (cuts (i+1))).accepted := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, coherent, _⟩ := first
-  exact (Joint.kept_iff (receipt := pin.observation) (fun _ i => view (cuts i)) n
-    (fun i => roots (cuts i)) coherent protect).2
 
 /-- Open: retirement is checked separately. Even a positive cache read
 is not authority to release a worker. Require the original retired claim,

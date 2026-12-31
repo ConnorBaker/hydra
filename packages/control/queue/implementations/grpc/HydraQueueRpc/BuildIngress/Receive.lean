@@ -5,7 +5,6 @@ public import HydraFoundation.Hex
 public import HydraQueueRpc.BuildIngress.Correlation
 public import HydraQueueRpc.BuildIngress.Wire
 public import HydraTransport.Grpc
-public import HydraTransport.Grpc.Varint
 public import HydraTransport.Proto.Canonical
 public import HydraTransport.Proto.Schema
 
@@ -21,25 +20,41 @@ namespace Hydra.Controller.BuildIngress.Native
 
 open Hydra.Transport.Grpc
 
-/-- Read the two explicit uint64 fields emitted by keyBytes. The caller
-checks the entire payload again, including the length and the exact echo. -/
-private def parseReceipt : List UInt8 → Option Result
-  | [26, 0] => some .conflict
-  | [34, 0] => some .exhausted
-  | [42, 0] => some .rejected
-  | 18 :: _ :: 8 :: rest => do
-    let some (request, 16 :: tail) := Varint.read rest | none
-    let some (generation, []) := Varint.read tail | none
-    return .registered ⟨request, generation⟩
+open Hydra.Transport.Proto.Strict (readUInt64 readPayload)
+
+/-- The positional envelope uses only one-byte keys. In particular a padded
+key is not an alias for its canonical tag, even when its field number fits. -/
+private def blob (bytes : ByteArray) (pos : Nat) : Option (UInt8 × ByteArray × Nat) := do
+  let tag ← (Bytes.Slice.ofByteArray bytes).get? pos
+  let (value, next) ← (readPayload bytes (pos + 1) "reply" true .bytes).toOption
+  return (tag, value, next)
+
+/-- Exactly one length-delimited alternative must remain. -/
+private def lastField (bytes : ByteArray) (pos : Nat) : Option (UInt8 × ByteArray) := do
+  let (tag, value, next) ← blob bytes pos
+  guard (next = bytes.size)
+  return (tag, value)
+
+private def key? (bytes : ByteArray) : Option Key := do
+  -- Require field 1; allow proto3 implicit-zero generation on field 2.
+  let wk ← (WireKey.iso.decodeDense bytes "key" (· == 1) (maxLen64 := true)).toOption
+  return ⟨wk.request, wk.generation⟩
+
+private def parseReceipt (payload : ByteArray) (pos : Nat) : Option Result := do
+  match ← lastField payload pos with
+  | (18, bytes) => Result.registered <$> key? bytes
+  | (26, _) => some .conflict
+  | (34, _) => some .exhausted
+  | (42, _) => some .rejected
   | _ => none
 
-/-- Check a native Submit reply against the exact retained input. Two
-uint64 fields occupy at most 22 bytes plus the wrapper tag and length. -/
+/-- Submit requires the canonical receipt, including both key fields (even
+zero) and the exact retained input. Two UInt64s and the wrapper fit in 24 bytes. -/
 def decodeReceipt (input payload : ByteArray) : Option Result := do
   guard (input.size ≤ maxRequestBytes)
   let prefixBytes := echo input
   guard (payload.size ≤ prefixBytes.size + 24)
-  let result ← parseReceipt (payload.extract prefixBytes.size payload.size).data.toList
+  let result ← parseReceipt payload prefixBytes.size
   guard (payload = receipt prefixBytes result)
   return result
 
@@ -68,26 +83,6 @@ structure WireGrant where
   charge_held : Bool := false
   deriving Inhabited, ProtoMessage
 
-private abbrev Bytes := List UInt8
-
-private def takeBlob (tag : Nat) (bytes : Bytes) : Option (ByteArray × Bytes) := do
-  let (t, bytes) ← Varint.read bytes
-  guard (t = ((tag <<< 3) + 2).toUInt64)
-  let (size, bytes) ← Varint.read bytes
-  let field := bytes.take size.toNat
-  guard (field.length = size.toNat)
-  return (⟨field.toArray⟩, bytes.drop size.toNat)
-
-private def takeScalar (tag : UInt64) (bytes : Bytes) : Option (UInt64 × Bytes) := do
-  let (t, bytes) ← Varint.read bytes
-  guard (t = tag)
-  Varint.read bytes
-
-private def key? (bytes : ByteArray) : Option Key := do
-  -- Require field 1; allow proto3 implicit-zero generation on field 2.
-  let wk ← (WireKey.iso.decodeDense bytes "key" (· == 1) (maxLen64 := true)).toOption
-  return ⟨wk.request, wk.generation⟩
-
 private def build? (bytes : ByteArray) : Option Build := do
   -- Require all non-optional fields {1, 2, 3, 4, 5, 7}.
   let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
@@ -113,30 +108,29 @@ private def decision? : UInt64 → Option Hydra.Completion.Observation
   | _ => none
 
 private def registration? (bytes : ByteArray) : Option Observation := do
-  let (key, bs) ← takeBlob 1 bytes.data.toList
-  let (build, bs) ← takeBlob 2 bs
-  let (tag, bs) ← takeScalar 24 bs
-  let grant ← if bs.isEmpty then some none else do
-    let (data, []) ← takeBlob 4 bs | none
+  let (10, key, pos) ← blob bytes 0 | none
+  let (18, build, pos) ← blob bytes pos | none
+  guard ((Bytes.Slice.ofByteArray bytes).get? pos = some 24)
+  let (tag, pos) ← (readUInt64 (Bytes.Slice.ofByteArray bytes) (pos + 1)).toOption
+  let grant ← if pos = bytes.size then some none else do
+    let (34, data) ← lastField bytes pos | none
     pure (some (← grant? data))
   return .registered (← key? key) (← build? build) (← decision? tag) grant
 
-private def outcome (rest : Bytes) : Option Observation := do
-  match takeBlob 5 rest with
-  | some (bytes, []) => registration? bytes
-  | _ =>
-    if rest = [18, 0] then return .absent
-    if rest = [50, 0] then return .keyMismatch
-    none
+private def outcome : UInt8 × ByteArray → Option Observation
+  | (42, bytes) => registration? bytes
+  | (18, bytes) => if bytes = ByteArray.empty then some .absent else none
+  | (50, bytes) => if bytes = ByteArray.empty then some .keyMismatch else none
+  | _ => none
 
 /-- Decode a bounded Observe answer for the exact input bytes. The caller
 retains the query. This reader does not authenticate the server or certify
 that the observed registration matches the caller's saved submission. -/
 def decodeAnswer (limit : Nat) (input payload : ByteArray) : Option Observation := do
   guard (input.size ≤ maxRequestBytes ∧ payload.size ≤ limit)
-  let (heard, rest) ← takeBlob 1 payload.data.toList
+  let (10, heard, pos) ← blob payload 0 | none
   guard (heard = input)
-  outcome rest
+  lastField payload pos >>= outcome
 
 /-- Send these exact Observe bytes for a previously registered submission.
 The reply reader checks the echo, including the scoped token and both key fields. -/

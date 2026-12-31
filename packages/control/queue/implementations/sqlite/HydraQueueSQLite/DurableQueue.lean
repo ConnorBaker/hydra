@@ -191,9 +191,6 @@ private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHa
     IO (Array Placement) :=
   placements mode intent.evidence (intent := some intent)
 
-private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
-  inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
-
 private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)
     (call : QueuedCall) : IO Bool := do
   if isEvaluationRequest call.key.request then
@@ -407,7 +404,7 @@ public def run (config : Config) (once : Bool)
   let observePlanning := recorder.elim diagnostics fun (pending, _) => some fun obs => do
     if let some observe := diagnostics then observe obs
     ProposalBatch.capture pending obs
-  let failed ← IO.mkRef false; let observed ← IO.mkRef (none : Option Inventory); let sweepPlanner ← IO.mkRef (none : Option Planner)
+  let failed ← IO.mkRef false; let observed ← IO.mkRef none; let sweepPlanner ← IO.mkRef (none : Option Planner)
   let planner : Planner := fun snapshot => do
     let current ← match ← sweepPlanner.get with | some c => pure c | none => let c ← openSweep; sweepPlanner.set (some c); pure c
     current snapshot
@@ -422,11 +419,12 @@ public def run (config : Config) (once : Bool)
       unless ← pageAdvanced.get do advancePage p offers.snapshot remote.isSome (← reportedEnd.get); pageAdvanced.set true
     return advice
   let wake ← if config.wakeOnRegistrationChange && !once && config.registrations != config.ledger then SweepWake.file config.registrations else pure SweepWake.disabled
-  let inventory : IO Inventory := do
+  let byKey := boundByKey sqlite config.registrations config.evaluationScopes mode
+  let capture : IO (Inventory × (QueuedCall → IO Bool)) := do
     if let some frame ← observed.get then return frame
     wake.arm
     if let some observe := paged then
-      let current ← observe; let frame := ⟨toString (← tick.get), current.work⟩
+      let current ← observe; let frame := (⟨toString (← tick.get), current.work⟩, byKey)
       page.set (some current); observed.set (some frame); return frame
     let mut evaluations := #[]
     for scope in config.evaluationScopes do
@@ -435,10 +433,13 @@ public def run (config : Config) (once : Bool)
     let realizations ← LiveAdmission.realizations realizations (realizationPlacements mode)
     let iteration ← tick.get
     let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
-    let frame := ⟨toString iteration, (first.toList.zipWithAll (·.toList ++ ·.toList) second.toList).flatten.toArray⟩
+    let work := (first.toList.zipWithAll (·.toList ++ ·.toList) second.toList).flatten.toArray
+    let calls := LiveAdmission.firstCalls work
+    let frame := (⟨toString iteration, work⟩, fun call => pure (calls.get.contains call))
     observed.set (some frame); return frame
-  let byKey := boundByKey sqlite config.registrations config.evaluationScopes mode
-  let enrolled := fun call => if paged.isSome then byKey call else return bound (← inventory) call
+  let inventory := Prod.fst <$> capture
+  -- A pending call need not be on this page, or wait for a page capture.
+  let enrolled := if paged.isSome then byKey else fun call => do (← capture).2 call
   let authorize := authorizeSubmission binding ((withdrawals.map Prod.fst).getD {}) enrolled config.realizationEligibility
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop

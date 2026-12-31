@@ -11,8 +11,6 @@ public import HydraSessions.AuthorityCall.Reply
 public import HydraTransport.Grpc
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
-import HydraTransport.Grpc.Varint
-import HydraTransportLaws.Grpc.Gzip
 import HydraTransportLaws.Proto.Strict
 import HydraTransportLaws.Proto.ProtoSchema
 import HydraTransportLaws.Proto.ProtoSchema.DecodeStrict
@@ -26,7 +24,6 @@ import all HydraQueueRpc.BuildIngress.Receive
 import all HydraQueueRpc.BuildIngress.Wire
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Routes
-import all HydraTransport.Grpc.Varint
 import all HydraTransportLaws.Grpc.Unary
 import all HydraTransport.Proto.Strict
 import all HydraTransport.Proto.Canonical
@@ -44,43 +41,97 @@ namespace Hydra.Controller.BuildIngress.Native
 open Hydra.Transport.Grpc
 open Hydra.Transport.Grpc.Routes (Unique lookup registerUnaryList unique_registerUnary_list Ran.of_unique)
 open Hydra.Transport.Proto
+open Hydra.Transport.Proto.WireRoundtrip
+open Hydra.Transport.Proto.ProtoSchema
 
-private theorem digit (n : Nat) (h : n < 128) : Varint.digits n.toUInt64 = [n.toUInt8] := by
-  have low : n.toUInt64 < 128 := UInt64.lt_iff_toNat_lt.mpr (by change n % 2^64 < 128; omega)
-  simp [Varint.digits, encodeVarint, low]
+private theorem small_key (pre : ByteArray) (n : Nat) (wire : WireType)
+    (small : (n <<< 3) + wire.toNat < 128) :
+    encodeKey pre n wire = pre.push ((n <<< 3) + wire.toNat).toUInt64.toUInt8 := by
+  have low : ((n <<< 3) + wire.toNat).toUInt64 < 128 := by
+    rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat']; change _ < 128; omega
+  rw [encodeKey, encodeVarint, dite_eq_left low]
 
-private theorem key_digits (key : Key) : (keyBytes key).data.toList = 8 :: Varint.digits key.request ++ (16 :: Varint.digits key.generation) := by
-  simp only [keyBytes, number, encodeKey, Varint.encoded, WireType.toNat, ByteArray.data_empty,
-    Array.toList_empty, List.nil_append, List.append_assoc]
-  rw [digit (1 <<< 3 + 0) (by decide), digit (2 <<< 3 + 0) (by decide)]; simp
+private theorem blob_read (pre post : ByteArray) (n : Nat) (b : ByteArray)
+    (small : n < 16) (fits : b.size < 2^64) :
+    blob (encodeBytes pre n b ++ post) pre.size =
+      some (((n <<< 3) + 2).toUInt64.toUInt8, b, (encodeBytes pre n b).size) := by
+  let tag := ((n <<< 3) + 2).toUInt64.toUInt8
+  have key : encodeKey pre n .lengthDelimited = pre.push tag :=
+    small_key pre n .lengthDelimited (by rw [WireType.toNat, Nat.shiftLeft_eq]; omega)
+  let hdr := encodeVarint (pre.push tag) b.size.toUInt64
+  have h : (Bytes.Slice.ofByteArray (hdr ++ b ++ post)).get? pre.size = some tag := by
+    unfold hdr; rw [encodeVarint_eq_append, ByteArray.append_assoc, ByteArray.append_assoc, slice_get?_mid]
+  have len := Varint.read_digits b.size.toUInt64 (pre.push tag) (b ++ post) "reply"
+  rw [← ByteArray.append_assoc, ByteArray.size_push] at len
+  have bound : hdr.size + b.size ≤ (hdr ++ b ++ post).size := by rw [ByteArray.size_append, ByteArray.size_append]; omega
+  unfold blob; rw [encodeBytes, key, Bytes.Pool.pushBytes, h]
+  simp only [Option.bind, Strict.readPayload, Strict.readLength, ↓reduceIte,
+    len, bind, Except.bind, pure, Except.pure, UInt64.toNat_ofNat', Nat.mod_eq_of_lt fits]
+  rw [ite_eq_left bound, extract_mid, ByteArray.size_append]; rfl
 
-private theorem key_size (key : Key) : (keyBytes key).size ≤ 22 := by
-  have eq := congrArg List.length (key_digits key); have := Varint.length_digits key.request; have := Varint.length_digits key.generation; simp at eq; omega
+private theorem last_read (pre : ByteArray) (n : Nat) (b : ByteArray) (small : n < 16)
+    (fits : b.size < 2^64) :
+    lastField (encodeBytes pre n b) pre.size = some (((n <<< 3) + 2).toUInt64.toUInt8, b) := by
+  have h := blob_read pre ByteArray.empty n b small fits
+  rw [ByteArray.append_empty] at h
+  simp only [lastField, h, Option.bind_eq_bind, Option.bind, guard, ↓reduceIte]; rfl
 
-private theorem suffix (acc : ByteArray) (tag : Nat) (small : tag < 16) (bytes : ByteArray) (fits : bytes.size ≤ 22) :
-    (encodeBytes acc tag bytes).data.toList = acc.data.toList ++ (((tag <<< 3) + 2).toUInt8 :: bytes.size.toUInt8 :: bytes.data.toList) := by
-  have low : (tag <<< 3) + 2 < 128 := by rw [Nat.shiftLeft_eq]; omega
-  simp only [encodeBytes, encodeKey, Bytes.Pool.pushBytes, ByteArray.data_append, Array.toList_append,
-    Varint.encoded, show WireType.lengthDelimited.toNat = 2 from rfl, digit _ low, digit _ (by omega : bytes.size < 128)]; simp
+private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
+  let s : ProtoSchema := [⟨1, .uint64, true⟩, ⟨2, .uint64, true⟩]
+  let vs : HValues s := (key.request, key.generation, ())
+  have henc : keyBytes key = encodeSchema s vs := rfl
+  have hstrict := decodeStrict64_encodeSchema (denseKinds WireKey.schema) (· == 1) none "key" s vs
+    (by decide) (by decide)
+    (by simp [s, vs, AllRequiredEmitted, shouldEmit])
+    (by decide)
+    ⟨trivial, trivial, trivial⟩ (fun _ h => by cases h)
+  have proj : WireKey.iso.project (rawFields s vs).toArray = ⟨key.request, key.generation⟩ :=
+    congrArg WireKey.iso.ofValues (projectSchema_rawFields s vs (by decide))
+  unfold key? MessageIso.decodeDense; rw [henc, hstrict]
+  simp only [Functor.map, Except.map, proj]; rfl
 
-private theorem parsed (acc : ByteArray) (result : Result) :
-    (receipt acc result).size ≤ acc.size + 24 ∧ parseReceipt ((receipt acc result).data.toList.drop acc.size) = some result := by
-  have bounded (tag : Nat) (small : tag < 16) (bytes : ByteArray) (fits : bytes.size ≤ 22) : (encodeBytes acc tag bytes).size ≤ acc.size + 24 := by
-    have eq := congrArg List.length (suffix acc tag small bytes fits); simp at eq; omega
+private theorem receipt_size (pre : ByteArray) (result : Result) :
+    (receipt pre result).size ≤ pre.size + 24 := by
+  have sized (n : Nat) (b : ByteArray) (small : n < 16) (fits : b.size ≤ 22) :
+      (encodeBytes pre n b).size ≤ pre.size + 24 := by
+    have short : b.size.toUInt64 < 128 := by
+      rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat']; change _ < 128; omega
+    rw [encodeBytes_size, small_key _ _ _ (by rw [WireType.toNat, Nat.shiftLeft_eq]; omega),
+      encodeVarint, dite_eq_left short, ByteArray.size_push, ByteArray.size_push, ByteArray.size_empty]
+    omega
   cases result with
-  | registered key =>
-    refine ⟨bounded 2 (by decide) _ (key_size key), ?_⟩
-    rw [receipt, suffix _ 2 (by decide) _ (key_size key), List.drop_left' (by simp), key_digits]
-    simp [parseReceipt, Varint.read_digits, by simpa using Varint.read_digits key.generation []]
-  | conflict | exhausted | rejected =>
-    unfold receipt; refine ⟨bounded _ (by decide) _ (by decide), ?_⟩; rw [suffix _ _ (by decide) _ (by decide), List.drop_left' (by simp)]; rfl
+  | registered k =>
+    apply sized 2 _ (by decide)
+    have number_size (acc : ByteArray) (n : Nat) (v : UInt64) (small : n < 16) :
+        (number acc n v).size ≤ acc.size + 11 := by
+      apply Nat.le_trans (Varint.length_digits v (encodeKey acc n .varint))
+      rw [small_key _ _ _ (by rw [WireType.toNat, Nat.shiftLeft_eq]; omega), ByteArray.size_push]
+    unfold keyBytes
+    have h := number_size .empty 1 k.request (by decide)
+    rw [ByteArray.size_empty] at h
+    have := number_size (number .empty 1 k.request) 2 k.generation (by decide)
+    omega
+  | conflict | exhausted | rejected => exact sized _ _ (by decide) (by decide)
 
 /-- All four native outcomes, with no bound on either key field beyond UInt64. -/
 public theorem decodeReceipt_iff {input payload : ByteArray} {result : Result} :
     decodeReceipt input payload = some result ↔ input.size ≤ maxRequestBytes ∧ payload = receipt (echo input) result := by
   constructor
-  · intro accepted; simp [decodeReceipt, guard, Option.bind_eq_some_iff] at accepted; exact ⟨accepted.1, accepted.2.2.2⟩
-  · rintro ⟨fits, rfl⟩; obtain ⟨bound, read⟩ := parsed (echo input) result; simp [decodeReceipt, fits, bound, read, guard, List.extract, List.take_of_length_le]
+  · intro accepted
+    simp [decodeReceipt, guard, Option.bind_eq_some_iff] at accepted
+    exact ⟨accepted.1, accepted.2.2.2⟩
+  · rintro ⟨fits, rfl⟩
+    have sz := receipt_size (echo input) result
+    have read : parseReceipt (receipt (echo input) result) (echo input).size = some result := by
+      cases result with
+      | registered k =>
+        rw [receipt, encodeBytes_size] at sz
+        rw [parseReceipt, receipt, last_read _ 2 _ (by decide) (by omega)]
+        simp [key_read]
+      | conflict => rw [parseReceipt, receipt, last_read _ 3 _ (by decide) (by decide)]; rfl
+      | exhausted => rw [parseReceipt, receipt, last_read _ 4 _ (by decide) (by decide)]; rfl
+      | rejected => rw [parseReceipt, receipt, last_read _ 5 _ (by decide) (by decide)]; rfl
+    simp [decodeReceipt, guard, fits, sz, read]
 
 /-- One invocation selected by the pinned server lookup, after framing.
 Pairing this invocation with a caller remains a transport assumption. -/
@@ -160,60 +211,6 @@ public def Returned (scope : Scope) (service : Service) (a b : World)
 
 namespace Observe
 
-open Hydra.Transport.Proto.ProtoSchema
-
-private def blob (tag : Nat) (value : ByteArray) : Bytes :=
-  Varint.digits ((tag <<< 3) + 2).toUInt64 ++ (Varint.digits value.size.toUInt64 ++ value.data.toList)
-
-private def scalar (tag value : UInt64) : Bytes :=
-  Varint.digits tag ++ Varint.digits value
-
-private theorem bytes_field (acc : ByteArray) (n : Nat) (b : ByteArray) :
-    (encodeBytes acc n b).data.toList = acc.data.toList ++ blob n b := by
-  simp only [encodeBytes, encodeKey, Bytes.Pool.pushBytes, ByteArray.data_append,
-    Array.toList_append, Varint.encoded, WireType.toNat, blob, List.append_assoc]
-
-private theorem uint_field (acc : ByteArray) (n : Nat) (v : UInt64) :
-    (number acc n v).data.toList = acc.data.toList ++ scalar (n <<< 3).toUInt64 v := by
-  simp only [number, encodeKey, Varint.encoded, WireType.toNat, Nat.add_zero, scalar, List.append_assoc]
-
-private theorem bytes_bound (acc : ByteArray) (n : Nat) (b : ByteArray) :
-    acc.size + b.size < (encodeBytes acc n b).size := by
-  rw [WireRoundtrip.encodeBytes_size]
-  have := WireRoundtrip.varint_grows ByteArray.empty b.size.toUInt64
-  omega
-
-private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes} (fits : b.size < 2^64) :
-    takeBlob tag (blob tag b ++ rest) = some (b, rest) := by
-  have hmod : b.size % 18446744073709551616 = b.size := Nat.mod_eq_of_lt (by simpa using fits)
-  simp [takeBlob, blob, Varint.read_digits, guard, hmod]
-
-private theorem blob_end {tag : Nat} {b : ByteArray} (fits : b.size < 2^64) :
-    takeBlob tag (blob tag b) = some (b, []) := by simpa only [List.append_nil] using blob_read (tag := tag) (rest := []) fits
-
-private theorem scalar_read (tag value : UInt64) (rest : Bytes) :
-    takeScalar tag (scalar tag value ++ rest) = some (value, rest) := by
-  simp [takeScalar, scalar, Varint.read_digits, guard]
-
-private theorem scalar_end (tag value : UInt64) :
-    takeScalar tag (scalar tag value) = some (value, []) := by simpa only [List.append_nil] using scalar_read tag value []
-
-private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
-  let s : ProtoSchema := [⟨1, .uint64, true⟩, ⟨2, .uint64, true⟩]
-  let vs : HValues s := (key.request, key.generation, ())
-  have henc : keyBytes key = encodeSchema s vs := by
-    simp only [keyBytes, number, s, vs, encodeSchema, encodeSchemaAux, encodeField,
-      shouldEmit, Strict.FieldKind.encodeOne, encodeUInt64, Bool.true_or, ↓reduceIte]
-  have hstrict := decodeStrict64_encodeSchema (denseKinds WireKey.schema) (· == 1) none "key" s vs
-    (by decide) (by decide)
-    (by simp [s, vs, AllRequiredEmitted, shouldEmit])
-    (by decide)
-    ⟨trivial, trivial, trivial⟩ (fun _ h => by cases h)
-  have proj : WireKey.iso.project (rawFields s vs).toArray = ⟨key.request, key.generation⟩ :=
-    congrArg WireKey.iso.ofValues (projectSchema_rawFields s vs (by decide))
-  unfold key? MessageIso.decodeDense; rw [henc, hstrict]
-  simp only [Functor.map, Except.map, proj]; rfl
-
 /-- Only the local build shape survives encoding. Normalize the digest
 via the same byte sequence used by the service. -/
 public def Local (build : Build) : Prop :=
@@ -260,16 +257,10 @@ private theorem build_read {build : Build} {bytes : ByteArray} (localBuild : Loc
 
 private def grantBytes (g : Grant) : ByteArray := encodeBool (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)) 3 g.chargeHeld
 
-private theorem uint32_bound (acc : ByteArray) (n : Nat) (v : UInt32) : acc.size < (encodeUInt32 acc n v).size := by
-  unfold encodeUInt32; have := WireRoundtrip.varint_grows (encodeKey acc n .varint) v.toUInt64
-  have := WireRoundtrip.varint_grows acc ((n <<< 3 + WireType.varint.toNat).toUInt64); unfold encodeKey at *; omega
-
 private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) : grant? (grantBytes g) = some g := by
   let s : ProtoSchema := [⟨1, .uint64, true⟩, ⟨2, .text, true⟩, ⟨3, .bool, true⟩]
   let vs : HValues s := (g.operation, toString g.assignment, g.chargeHeld, ())
-  have henc : grantBytes g = encodeSchema s vs := by
-    simp only [grantBytes, number, s, vs, encodeSchema, encodeSchemaAux, encodeField,
-      shouldEmit, Strict.FieldKind.encodeOne, encodeUInt64, Bool.true_or, ↓reduceIte]
+  have henc : grantBytes g = encodeSchema s vs := rfl
   rw [henc] at fits ⊢
   have hstrict := decodeStrict64_encodeSchema (denseKinds WireGrant.schema) (fun _ => true) none "grant" s vs
     (by decide) (by decide) (by simp [s, vs, AllRequiredEmitted, shouldEmit])
@@ -291,22 +282,45 @@ private def registration (key : Key) (build : ByteArray) (d : Hydra.Completion.O
 private theorem registration_read {build : Build} {bytes : ByteArray} (localBuild : Local build) (encoded : buildBytes build a = .ok bytes b)
     (key : Key) (d : Hydra.Completion.Observation) (grant : Option Grant) (fits : (registration key bytes d grant).size < 2^64) :
     registration? (registration key bytes d grant) = some (.registered key build d grant) := by
-  let acc1 := encodeBytes ByteArray.empty 1 (keyBytes key); let acc2 := encodeBytes acc1 2 bytes
-  have b1 := bytes_bound ByteArray.empty 1 (keyBytes key); have b2 := bytes_bound acc1 2 bytes; have b3 := uint32_bound acc2 3 (decisionTag d)
-  dsimp only [acc1, acc2] at b2 b3
-  have fields : (registration key bytes d grant).data.toList =
-      blob 1 (keyBytes key) ++ (blob 2 bytes ++ (scalar 24 (decisionTag d).toUInt64 ++ grant.elim [] (fun g => blob 4 (grantBytes g)))) := by
-    cases grant <;> simp only [registration, Option.elim_none, Option.elim_some, bytes_field,
-      show ∀ acc tag, encodeUInt32 acc 3 tag = number acc 3 tag.toUInt64 from fun _ _ => rfl, uint_field, ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc, List.append_nil] <;> rfl
-  unfold registration?; rw [fields]
+  let acc1 := encodeBytes ByteArray.empty 1 (keyBytes key)
+  let acc2 := encodeBytes acc1 2 bytes
+  let fields := encodeUInt32 acc2 3 (decisionTag d)
+  let tail := grant.elim ByteArray.empty (fun g => encodeBytes ByteArray.empty 4 (grantBytes g))
+  have eq : registration key bytes d grant = fields ++ tail := by
+    cases grant <;> simp only [registration, Option.elim_none, Option.elim_some, tail, fields, acc2, acc1,
+      ByteArray.append_empty]; exact encodeBytes_eq_append _ _ _
+  have sizes : acc1.size + bytes.size ≤ acc2.size := by
+    rw [encodeBytes_size acc1 2 bytes]; omega
+  have keyBound : (keyBytes key).size ≤ acc1.size := encodeBytes_payload_le _ _
+  have grow : acc2.size ≤ fields.size := by
+    unfold fields; rw [encodeUInt32_size]; omega
+  rw [eq, ByteArray.size_append] at fits
+  have short : bytes.size < 2^64 := by omega
+  have h1 : blob (fields ++ tail) 0 = some (10, keyBytes key, acc1.size) := by
+    unfold fields acc2; rw [encodeUInt32_eq_append, encodeBytes_eq_append, ByteArray.append_assoc, ByteArray.append_assoc]
+    exact blob_read .empty _ 1 _ (by decide) (by omega)
+  have h2 : blob (fields ++ tail) acc1.size = some (18, bytes, acc2.size) := by
+    unfold fields; rw [encodeUInt32_eq_append, ByteArray.append_assoc]
+    exact blob_read acc1 _ 2 _ (by decide) short
+  have hd : fields = encodeVarint (acc2.push 24) (decisionTag d).toUInt64 := by
+    unfold fields encodeUInt32; rw [small_key _ 3 _ (by decide)]; rfl
+  have tag : (Bytes.Slice.ofByteArray (fields ++ tail)).get? acc2.size = some 24 := by
+    rw [hd, encodeVarint_eq_append, ByteArray.append_assoc, slice_get?_mid]
+  have val := Varint.read_digits (decisionTag d).toUInt64 (acc2.push 24) tail
+  rw [← hd, ByteArray.size_push] at val
+  rw [eq, registration?]
+  simp only [h1, h2, Option.bind_eq_bind, Option.bind, tag, guard, ↓reduceIte, val,
+    key_read, build_read localBuild encoded short, decision_read, pure, Except.toOption]
   cases grant with
-  | none => simp only [registration, Option.elim_none] at fits
-            simp [Option.elim_none, blob_read (by omega : (keyBytes key).size < 2^64), blob_read (by omega : bytes.size < 2^64), scalar_end, key_read, build_read localBuild encoded (by omega : bytes.size < 2^64), decision_read]
+  | none => simp [tail]
   | some g =>
-    have b4 := bytes_bound (encodeUInt32 acc2 3 (decisionTag d)) 4 (grantBytes g); dsimp only [acc2, acc1] at b4; simp only [registration, Option.elim_some] at fits
-    have hg : (grantBytes g).size < 2^64 := by omega
-    have nonempty : ¬ blob 4 (grantBytes g) = [] := by unfold blob; rw [digit _ (by decide)]; simp
-    simp [Option.elim_some, blob_read (by omega : (keyBytes key).size < 2^64), blob_read (by omega : bytes.size < 2^64), scalar_read, key_read, build_read localBuild encoded (by omega : bytes.size < 2^64), decision_read, nonempty, blob_end hg, grant_read g hg]
+    have h := encodeBytes_eq_append fields 4 (grantBytes g)
+    have hg : (grantBytes g).size < 2^64 := by
+      simp only [tail, Option.elim_some, encodeBytes_size] at fits; omega
+    have more : fields.size ≠ (encodeBytes fields 4 (grantBytes g)).size := by
+      rw [encodeBytes_size]; have := varint_grows .empty (grantBytes g).size.toUInt64; omega
+    simp only [tail, Option.elim_some, ← h, more, ↓reduceIte, last_read _ 4 _ (by decide) hg,
+      show ((4 : Nat) <<< 3 + 2).toUInt64.toUInt8 = 34 from rfl, grant_read g hg]
 
 /-- The native wire omits a delivery destination and sends the manifest
 digest as bytes. This is a representation condition, not an approval check. -/
@@ -315,30 +329,15 @@ public def Representable : Observation → Prop
   | .absent | .keyMismatch => True
 
 private theorem echoed {input bytes : ByteArray} {tag limit : Nat}
-    (fits : input.size ≤ maxRequestBytes)
+    (fits : input.size ≤ maxRequestBytes) (tiny : tag < 16) (short : bytes.size < 2^64)
     (small : (encodeBytes (echo input) tag bytes).size ≤ limit) :
-    decodeAnswer limit input (encodeBytes (echo input) tag bytes) = outcome (blob tag bytes) := by
-  have short : input.size < 2^64 := by unfold maxRequestBytes at fits; omega
-  unfold decodeAnswer
-  simp only [fits, small, and_self, guard, ite_true, pure, Option.bind_eq_bind, Option.bind]
-  unfold echo; rw [bytes_field, bytes_field]
-  simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, blob_read short, ite_true]
-
-private theorem empty_roundtrip {limit : Nat} {input payload : ByteArray} {result : Observation}
-    {tag : Nat} (other : tag = 2 ∨ tag = 6) (fits : input.size ≤ maxRequestBytes) (bounded : payload.size ≤ limit)
-    (eq : payload = encodeBytes (echo input) tag ByteArray.empty)
-    (ok : (tag = 2 ∧ result = .absent) ∨ (tag = 6 ∧ result = .keyMismatch)) :
-    decodeAnswer limit input payload = some result := by
-  subst payload; rw [echoed fits bounded]; unfold outcome
-  have mk : takeBlob 5 (blob tag ByteArray.empty) = none := by
-    simp only [takeBlob, blob, Varint.read_digits, Option.bind_eq_bind, Option.bind, guard]
-    rcases other with rfl | rfl <;> rfl
-  rw [mk]
-  rcases ok with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-  · simp only [blob, digit _ (by decide : ((2 : Nat) <<< 3) + 2 < 128),
-      digit _ (by decide : ByteArray.empty.size < 128)]; rfl
-  · simp only [blob, digit _ (by decide : ((6 : Nat) <<< 3) + 2 < 128),
-      digit _ (by decide : ByteArray.empty.size < 128)]; rfl
+    decodeAnswer limit input (encodeBytes (echo input) tag bytes) =
+      outcome (((tag <<< 3) + 2).toUInt64.toUInt8, bytes) := by
+  have h : blob (encodeBytes (echo input) tag bytes) 0 = some (10, input, (echo input).size) := by
+    rw [encodeBytes_eq_append]
+    exact blob_read .empty _ 1 _ (by decide) (by unfold maxRequestBytes at fits; omega)
+  simp only [decodeAnswer, fits, small, and_self, guard, ↓reduceIte, pure, Option.bind_eq_bind,
+    Option.bind, h, last_read _ _ _ tiny short]
 
 /-- Recover the exact generated outcome, including both uint64 fields,
 optional expected path, decision, optional grant, operation, unbounded
@@ -349,18 +348,19 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
     (encoded : observation (echo input) result a = .ok payload b) :
     decodeAnswer limit input payload = some result := by
   cases result with
-  | absent => obtain ⟨rfl, _⟩ := EIO.pure_ok encoded; exact empty_roundtrip (.inl rfl) fits bounded rfl (.inl ⟨rfl, rfl⟩)
-  | keyMismatch => obtain ⟨rfl, _⟩ := EIO.pure_ok encoded; exact empty_roundtrip (.inr rfl) fits bounded rfl (.inr ⟨rfl, rfl⟩)
+  | absent | keyMismatch =>
+    obtain ⟨rfl, _⟩ := EIO.pure_ok encoded
+    rw [echoed fits (by decide) (by decide) bounded]; rfl
   | registered key build decision grant =>
     unfold observation at encoded
     obtain ⟨bytes, _, built, sent⟩ := EIO.bind_ok encoded
     have eq : payload = encodeBytes (echo input) 5 (registration key bytes decision grant) := by
       cases grant <;> dsimp only at sent <;> obtain ⟨rfl, _⟩ := EIO.pure_ok sent <;>
         simp [registration, Hydra.Transport.Proto.fieldBytes, keyBytes, number, grantBytes]
-    subst payload; rw [echoed fits bounded]
-    have b5 := bytes_bound (echo input) 5 (registration key bytes decision grant)
-    have fitsReg : (registration key bytes decision grant).size < 2^64 := by omega
-    unfold outcome; rw [blob_end fitsReg]
+    subst payload
+    have fitsReg : (registration key bytes decision grant).size < 2^64 := by
+      rw [encodeBytes_size] at bounded; omega
+    rw [echoed fits (by decide) fitsReg bounded]
     exact registration_read localResult built key decision grant fitsReg
 
 /-- The paired query and exact decoded observation are backed by the

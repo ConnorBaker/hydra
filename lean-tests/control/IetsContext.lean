@@ -32,7 +32,20 @@ private def validate (scratch : System.FilePath) (input : ParallelEvaluation.Inp
     (profile : Profiles.Profile) : Except String (Option IetsContext.Launch) :=
   IetsContext.fromDescriptor profile.bindingDescriptor profile.source input.executable profile.evaluationArgs (some scratch)
 
+-- A name may occupy two ordinals. Only the gap-filling occurrence can seal,
+-- and only if its answer agrees. The first marker retains its own scope.
+private def checkInbox : IO Unit := do
+  let initial : ReportDelivery.State (List String) Nat Nat Nat := .initial
+  let waiting := initial.run [.ended ⟨2, 4, none⟩, .report 1 ["pkg"] (.ok 7), .ended ⟨1, 5, some Set.univ⟩]
+  let refused := waiting.deliver (.report 0 ["pkg"] (.error 7))
+  check (refused.ready.isNone && refused.reports.positions[0]?.isNone) "conflicting answer filled the gap"
+  let [.seal 4 none] := refused.trace [.report 0 ["pkg"] (.ok 7), .report 1 ["pkg"] (.ok 7)]
+    | throw (IO.userError "duplicate offer, changed marker or missing seal")
+  let masked := initial.run [.report 0 ["pkg"] (.ok 7), .report 2 ["pkg"] (.ok 7), .ended ⟨2, 4, none⟩]
+  check masked.ready.isNone "count without ordinal coverage sealed delivery"
+
 private def checkContract : IO Unit := do
+  checkInbox
   let contract : IetsContext.Contract :=
     ⟨"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nix/bin/nix-store", "source NAR", "evaluator NAR"⟩
   let source := "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-fixture/jobs.nix"

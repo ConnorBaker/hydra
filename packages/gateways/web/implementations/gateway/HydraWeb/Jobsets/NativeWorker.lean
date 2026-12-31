@@ -551,26 +551,11 @@ private def prepareFresh (pool : Pool) (store : ReservedStore UInt64 UInt64 Stri
       let ⟨_, launch⟩ ← IO.ofExcept (LaunchScope.resolve (scope.launch pool.tools) call.request.descriptor)
       discard <| launch.prepare pool.tools.nix
 
-end Hydra.Web.Jobsets.NativeWorker
-
-namespace Hydra.Web.Jobsets.NativeAdmission
-
-open Hydra.Controller
-
-/-- Pending submissions, like fresh calls, must match a current first-grant
-offer. A prepared call can outlive this controller's configured scope. -/
-def authorize (work : Array (LiveAdmission.Work UInt64 UInt64 String)) :
-    AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
-  if work.any (fun row => decide (row.kind = .realization) &&
-      row.placements.any fun offer => decide (offer.firstCall row.key = call))
-  then return some (← submit)
-  else return none
-
-end Hydra.Web.Jobsets.NativeAdmission
-
-namespace Hydra.Web.Jobsets.NativeWorker
-
-open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.Controller.WorkerDispatch
+private def Pool.withStore {α : Type} (pool : Pool)
+    (k : ∀ {Decision Read : Type}, ReservedStore UInt64 UInt64 String Decision Read → α) : α :=
+  match pool.store with
+  | .inl store => k store
+  | .inr store => k store
 
 /-- Run one planning pass on the worker's own authority. Only an authorized
 submission can prepare a dynamic launch. A retry with no visible grant must
@@ -586,15 +571,16 @@ def Pool.admit (pool : Pool) (journal : GrantProposalJournal.Journal UInt64 UInt
     let some job ← selection intent | return #[]
     let .ok offer := pool.offer job intent.origin.selection | return #[]
     return #[offer]
-  let run {Decision Read : Type} (store : ReservedStore UInt64 UInt64 String Decision Read) := do
+  -- Pending proposals may outlive this scope; check both retries and fresh calls.
+  let calls := LiveAdmission.firstCalls work (fun kind => decide (kind = .realization))
+  let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
+    if calls.get.contains call then some <$> submit else return none
+  pool.withStore fun store => do
     let guarded := { store with grant := fun key operation request => do
       prepareFresh pool store ⟨key, operation, request⟩
       store.grant key operation request }
     discard <| LiveAdmission.run journal guarded resource limit (pure ⟨id, work⟩)
-      planner (NativeAdmission.authorize work) (pure .stop) observe
-  match pool.store with
-  | .inl store => run store
-  | .inr store => run store
+      planner authorize (pure .stop) observe
 
 private def publishCompleted (pool : Pool) (store : EvidenceStore) (key : Key)
     (job : Iets.Job) (output : String) (result : Bool) : IO Bool := do
@@ -604,12 +590,6 @@ private def publishCompleted (pool : Pool) (store : EvidenceStore) (key : Key)
   let some completed := completed | throw (IO.userError "The exact historical worker result is unconfirmed")
   unless ← NativePublication.publish publication.journal publication.destination completed do return false
   return result
-
-private def Pool.withStore {α : Type} (pool : Pool)
-    (k : ∀ {Decision Read : Type}, ReservedStore UInt64 UInt64 String Decision Read → α) : α :=
-  match pool.store with
-  | .inl store => k store
-  | .inr store => k store
 
 def Pool.recovered (pool : Pool) (call : FirstCall) : IO Hydra.Controller.WorkerDispatch.Recovery :=
   pool.withStore (recover · call)

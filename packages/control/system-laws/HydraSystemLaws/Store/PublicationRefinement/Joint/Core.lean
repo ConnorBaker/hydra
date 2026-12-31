@@ -100,7 +100,7 @@ public def SelectedBindings (registry : Retention.Registry) (handles : Array Ret
     .ok (some (roots, attachments, table)) t
 
 /-- The same registry lock encloses the capture and synchronous consumer. -/
-private theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
+public theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
     (observed : registry.withSelectedObservation handles tag act s = .ok (some answer) t) :
     handles.isEmpty = false ∧
       ∃ lock opened held before received used expected receipt attachments,
@@ -116,8 +116,10 @@ private theorem selected_observation {act : Receipt → Array (Option String) �
   have hsb := ‹Retention.selectedBindings _ _ = _›; have hcap := ‹capture _ _ _ _ _ _ = _›; rw [← same] at hsb hcap
   exact ⟨_, _, _, _, _, _, hsb, hcap, ‹act _ _ _ = _›, ‹IO.FS.Handle.unlock _ _ = _›⟩
 
-/-- Recover the one receiving capture used by the registry, including the
-actual scope and the expected merged metadata. -/
+/-- Fix the registry capture before choosing a receiver or an interval.
+`capture_calls` gives both queries and the verification between them. At
+this fixed final query `verified_rows` supplies the coherence used by
+`transfer` (given delivery) and `kept_iff` (given protection) independently. -/
 public theorem selected_capture
     (observed : registry.observeSelectedWithAttachments handles tag s = .ok (some (receiving, attachments)) t) :
     handles.isEmpty = false ∧ ∃ expected a b, capture registry.nix registry.client
@@ -169,41 +171,13 @@ public theorem verified_rows {table live : Table} {receiver : DestinationObserva
     (trusted : ∀ path ∈ table.toList.map Prod.fst, ∀ artifact,
       receiver.resolve path = some artifact → artifact ∈ receiver.accepted) :
     Coherent table receiver.references receiver.resolve receiver.accepted := by
-  refine Coherent.of_sameObservation same fun path row present => ?_
-  obtain ⟨resolved, direct⟩ := registration path row present
-  have hmem : table[path]?.isSome := by
-    have m := (sameObservation_iff ..).mp same path; rw [present, Option.map_some] at m; cases h : table[path]? <;> simp [h] at m ⊢
-  obtain ⟨orig, found⟩ := Option.isSome_iff_exists.mp hmem
-  exact ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, orig), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, direct⟩
-
-/-- The registry's positive joint read followed by a checked selection
-identifies the receiver, the exact verification input and both recursive
-queries. A coherent origin, faithful final registrations and acceptance
-of those verified paths in one view suffice for the whole transfer. -/
-public theorem selected_transfer {request : Capabilities.Request String String} {transcript : Realization.ChainObservation}
-    {origin : Receipt} {q : Query request transcript origin}
-    (observed : registry.observeSelectedWithAttachments handles tag s = .ok (some (receiving, attachments)) t)
-    (delivery : Delivered check q receiving) :
-    registry.destination = q.scope.destination ∧ tag = q.scope.observation ∧ registry.storeDir = q.scope.storeDir ∧
-    registry.client.store = q.selector ∧ {a | a ∈ receiving.roots} = Set.range q.selected.result.output ∧
-    ∃ a u v b stdout before after,
-      PublicationEvidence.Query registry.nix registry.client q.scope receiving.roots before a u ∧
-      sameObservation before receiving.table = true ∧
-      Command registry.nix registry.client #["store", "verify", "--stdin"]
-        (some (String.intercalate "\n" (receiving.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-      PublicationEvidence.Query registry.nix registry.client q.scope receiving.roots after v b ∧
-      sameObservation receiving.table after = true ∧
-      ∀ worker receiver : DestinationObservation Artifact String,
-        Coherent origin.table worker.references worker.resolve worker.accepted →
-        (∀ path row, after[path]? = some row →
-          receiver.resolve path = some (row.artifact path) ∧ receiver.references (row.artifact path) = {p | p ∈ row.references}) →
-        (∀ path ∈ receiving.table.toList.map Prod.fst, ∀ artifact, receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
-        Transfer worker receiver (Set.range q.selected.result.output) := by
-  obtain ⟨_, _, _, _, ok⟩ := selected_capture observed; obtain ⟨dest, label, dir, _, selector, _⟩ := (capture_iff ok).mp delivery
-  have scope : (⟨registry.destination, tag, registry.storeDir⟩ : Scope) = q.scope := by dsimp only at dest label dir; rw [dest, label, dir]
-  rw [scope] at ok; obtain ⟨_, _, _, _, u, v, stdout, before, after, first, left, verify, last, right⟩ := capture_calls ok
-  exact ⟨dest, label, dir, selector, roots_eq delivery, _, u, v, _, stdout, before, after,
-    first, left, verify, last, right, fun _ _ s r t => transfer delivery s (verified_rows right r t)⟩
+  rw [Std.TreeMap.map_fst_toList_eq_keys] at trusted
+  intro path row found
+  obtain ⟨current, present, identity, refs⟩ := live_row same found
+  obtain ⟨resolved, direct⟩ := registration path current present
+  rw [identity] at resolved direct
+  have key := Std.TreeMap.mem_keys.mpr (Std.TreeMap.getElem?_eq_some_iff.mp found).choose
+  exact ⟨resolved, trusted path key _ resolved, direct.trans (Set.ext refs)⟩
 
 /-- Fresh reference order and duplicate edges are invisible in the
 recorded view. Every resolved identity and direct edge remains visible. -/
@@ -542,26 +516,32 @@ public theorem ProtectedUntil.present {receipt first last}
   | refl => exact initial
   | tail _ step ih => obtain ⟨_, p⟩ := step; exact ih.next p
 
-/-- Recover the selected registry capture and its actual verification
-and final query. Pair their interpretation with the initial cut. The
-lock supplies no evidence about subsequent protection or trust. -/
-public theorem selected_interval {registry : Retention.Registry} {handles : Array Retention.Handle} {tag : String} {s t : World} {attachments : Array (Option String)}
-    (observed : registry.observeSelectedWithAttachments handles tag s = .ok (some (receipt, attachments)) t) :
-    receipt.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧ receipt.selector = registry.client.store ∧
-    ∃ u v b stdout live,
-      Command registry.nix registry.client #["store", "verify", "--stdin"]
-        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-      PublicationEvidence.Query registry.nix registry.client receipt.scope receipt.roots live v b ∧
-      ∀ (views : String → Nat → View) (last : Nat) (active : Nat → Set Artifact),
-        let atCut := views receipt.scope.destination
-        (∀ path row, live[path]? = some row → (atCut 0).resolve path = some (row.artifact path) ∧ (atCut 0).references (row.artifact path) = {a | a ∈ row.references}) →
-        (∀ path ∈ receipt.table.toList.map Prod.fst, ∀ artifact, (atCut 0).resolve path = some artifact → artifact ∈ (atCut 0).accepted) →
-        (∀ i < last, Protected {a | a ∈ receipt.roots} (active i) (atCut i) (atCut (i+1))) →
-        ((promise receipt last).kept (fun dest i => (views dest i).resolved) ↔
-          ∀ i < last, ∀ a ∈ required receipt, a ∈ (atCut i).accepted → a ∈ (atCut (i+1)).accepted) := by
-  obtain ⟨_, _, _, b, captured⟩ := selected_capture observed; obtain ⟨scope, selector, _, _, u, v, stdout, _, live, _, _, verify, lastRead, same⟩ := capture_calls captured
-  exact ⟨scope, selector, u, v, b, stdout, live, verify, by rw [scope]; exact lastRead, fun views last active rows trusted protection =>
-    (kept_iff (receipt := receipt) views last active (verified_rows (receiver := views receipt.scope.destination 0) same rows trusted) protection).2⟩
+/-- Continuous protection and equal endpoints are not enough. Withdraw one
+required artifact at the promised destination only; every other destination
+can still accept the full recorded table. -/
+public theorem acceptance_gap (r : Receipt) {a : Artifact} (hit : a ∈ required r) :
+    ∃ v : String → Nat → View, let atCut := v r.scope.destination
+      atCut 0 = recordedView r.table ∧ atCut 2 = atCut 0 ∧
+      (atCut 1).accepted = (atCut 0).accepted \ {a} ∧
+      (∀ d ≠ r.scope.destination, ∀ i, v d i = recordedView r.table) ∧
+      (∀ i < 2, Protected {x | x ∈ r.roots} {x | x ∈ r.roots} (atCut i) (atCut (i+1))) ∧
+      (∀ i ≤ 2, Present r (atCut i)) ∧ ¬ (promise r 2).kept (fun d i => (v d i).resolved) := by
+  let start := recordedView r.table
+  let here := fun (i : Nat) => { start with accepted := if i = 1 then start.accepted \ {a} else start.accepted }
+  let v := Function.update (fun _ _ => start) r.scope.destination here
+  let roots := {x | x ∈ r.roots}
+  have atDest : v r.scope.destination = here := Function.update_self ..
+  have protect : ∀ i < 2, Protected roots roots (here i) (here (i+1)) :=
+    fun _ _ => ⟨fun x h => (mem_referenceClosure ..).mpr ⟨x, h, .refl⟩, fun _ _ h => ⟨h, rfl⟩⟩
+  have all := kept_iff (receipt := r) v 2 (fun _ => roots)
+  simp only [atDest] at all
+  have kept := all (recorded_coherent r.table) protect
+  refine ⟨v, ?_⟩
+  simp only [atDest]
+  refine ⟨rfl, rfl, rfl, fun d ne i => ?_, protect, kept.1, fun h => ?_⟩
+  · simp [v, ne, start]
+  · have initial := (present_of_coherent (receipt := r) (view := start) (recorded_coherent _)).2 hit
+    exact (kept.2.mp h 0 (by decide) a hit initial).2 rfl
 
 end Interval
 

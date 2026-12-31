@@ -86,17 +86,35 @@ order (assignment before claimant) and the full outer descriptor. -/
   ⟨target.receiver, target.directory, w.history, w.scope, toString h.request, toString h.generation,
     toString h.operation, toString h.assignment, toString h.claimant, h.descriptor, source, receipt⟩
 
+/-- Keep the actual validation of the exported order, not merely fields
+which could be copied from another launch or worker receipt. -/
+structure Assembled where
+  order : Order
+  parsed : CheckedOrder order
+  valid : order.validate = .ok parsed
+
+theorem Assembled.checked (a : Assembled) : a.order.check = .ok a.parsed.claim := by
+  rw [Order.check, a.valid]; rfl
+
+/-- Reuse the source evidence, never the outcome of a receiver challenge. -/
+def Assembled.validation (a : Assembled) : { r // r = a.order.check } :=
+  ⟨.ok a.parsed.claim, a.checked.symm⟩
+
+theorem Assembled.checkReport (a : Assembled) (first : Json) :
+    NamedReceipt.Receiver.checkReport a.parsed.claim a.order.directory first = a.order.checkReport first := by
+  rw [Order.checkReport, a.checked]; rfl
+
 /-- Preserve the original report. A fresh observation can carry a different
 tag, but must agree on the source, root and full table. -/
 def assembleChecked (job : List String) (output : String) (citation : Citation)
     (winner : Winner) (target : Target) (source : String) (receipt : Json) :
-    Except String ((order : Order) × CheckedOrder order) :=
+    Except String Assembled :=
   let order := winner.order target source receipt
   if citation.job = job ∧ citation.output = output ∧
       winner.history = citation.history ∧ winner.scope = citation.scope ∧
       winner.request = citation.request ∧ winner.generation = citation.generation ∧
       winner.offer ∈ citation.offers then
-    match order.validate, NamedReceipt.decode winner.retained source with
+    match valid : order.validate, NamedReceipt.decode winner.retained source with
     | .ok checked, .ok live =>
       let work := checked.work
       let original := checked.claim
@@ -106,7 +124,7 @@ def assembleChecked (job : List String) (output : String) (citation : Citation)
         if original.reference = source ∧ live.reference = source ∧
             original.root.path = winner.path ∧ live.root = original.root ∧
             PublicationEvidence.sameMetadata original.table live.table = true then
-          .ok ⟨order, checked⟩
+          .ok ⟨order, checked, valid⟩
         else .error "delivery retention differs from original selection"
       else .error "delivery selection differs from launch or joined result"
     | _, _ => .error "invalid delivery launch or retention report"
@@ -114,9 +132,9 @@ def assembleChecked (job : List String) (output : String) (citation : Citation)
 
 /-- Preserve the original report. A fresh observation can carry a different
 tag, but must agree on the source, root and full table. -/
-def assemble (job : List String) (output : String) (citation : Citation)
+@[expose] def assemble (job : List String) (output : String) (citation : Citation)
     (winner : Winner) (target : Target) (source : String) (receipt : Json) : Except String Order :=
-  (assembleChecked job output citation winner target source receipt).map Sigma.fst
+  Assembled.order <$> assembleChecked job output citation winner target source receipt
 
 /-- A successful join preserves the exact registered offer and key,
 agrees with the parsed launch and joined result, and retains the original
@@ -137,36 +155,18 @@ theorem attributed {job : List String} {output source : String} {c : Citation}
       original.reference = source ∧ live.reference = source ∧
       original.root.path = w.path ∧ live.root = original.root ∧
       ∀ p : String, original.table[p]? = live.table[p]? := by
-  unfold assemble at issued
-  cases hres : assembleChecked job output c w target source receipt with
-  | error e => rw [hres] at issued; cases issued
-  | ok pair =>
-    rw [hres, Except.map] at issued
-    cases issued
-    unfold assembleChecked at hres
-    dsimp only at hres
-    split at hres <;> try contradiction
-    rename_i registration
-    let order := w.order target source receipt
-    change (match order.validate, NamedReceipt.decode w.retained source with
-      | .ok checked, .ok live => _
-      | _, _ => _) = _ at hres
-    split at hres <;> try contradiction
-    rename_i checked live hval hdec
-    split at hres <;> try contradiction
-    split at hres <;> try contradiction
-    cases hres
-    rename_i selection evidence
-    obtain ⟨name, out, history, scope, key, generation, member⟩ := registration
-    obtain ⟨drv, label, path, built, selected, known⟩ := selection
-    obtain ⟨prior, current, resolved, root, rows⟩ := evidence
-    have hcheck : order.check = .ok checked.claim := by
-      unfold Order.check
-      rw [hval]
-      rfl
-    exact ⟨name, out, history, scope, key, generation, member, rfl, checked.launch,
-      checked.work, checked.claim, live, checked.bound ▸ checked.interpreted, drv, label, path, built,
-      selected, known, hcheck, hdec, prior, current, resolved, root,
-      fun _ => PublicationEvidence.sameMetadata_lookup rows⟩
+  obtain ⟨a, made, rfl⟩ := Except.map_eq_ok.mp issued
+  simp only [assembleChecked] at made
+  repeat' first | contradiction | split at made
+  rename_i registration _ checked live _ decoded selection evidence
+  have valid := a.checked
+  cases made
+  obtain ⟨name, out, history, scope, key, generation, member⟩ := registration
+  obtain ⟨drv, label, path, built, selected, known⟩ := selection
+  obtain ⟨prior, current, resolved, root, rows⟩ := evidence
+  exact ⟨name, out, history, scope, key, generation, member, rfl, checked.launch,
+    checked.work, checked.claim, live, checked.bound ▸ checked.interpreted, drv, label, path, built,
+    selected, known, valid, decoded, prior, current, resolved, root,
+    fun _ => PublicationEvidence.sameMetadata_lookup rows⟩
 
 end Hydra.Controller.NamedDelivery.Issue

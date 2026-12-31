@@ -40,6 +40,17 @@ public def prefer {snapshot : Snapshot} {incumbent : Snapshot.Plan}
     | _, _ => .unavailable
   else candidate
 
+/-- A strict-price veto can only remove a change, never introduce one. -/
+public theorem prefer_changed {snapshot : Snapshot} {incumbent : Snapshot.Plan}
+    {estimate : Estimate} {candidate : Advice snapshot incumbent}
+    (changed : (prefer estimate candidate).result.1 ≠ incumbent) :
+    candidate.result.1 ≠ incumbent := by
+  unfold prefer at changed
+  dsimp only at changed
+  split at changed
+  · exact candidate.changed_iff.mp ‹_›
+  · exact changed
+
 /-- The returned plan keeps the original work in order and passes the
 original hard check. Every changed placement strictly lowers the summed
 estimate on those offers, even when the planner is untrusted. -/

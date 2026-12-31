@@ -138,13 +138,6 @@ public def Service.logsEnabled (service : Service) : Bool :=
 public def Service.log (service : Service) (key : LogKey) : IO (Option LogObservation) :=
   service.logReader.elim (pure none) (· key)
 
-/-- Insert `name` into `project`'s jobset list, initializing the project record if absent. -/
-public def ProjectInfo.insertJobset (projects : Std.ExtTreeMap String ProjectInfo compare)
-    (project name : String) (owner : String := "") : Std.ExtTreeMap String ProjectInfo compare :=
-  let cur := projects.getD project { name := project, displayName := project, owner }
-  let js := if cur.jobsets.contains name then cur.jobsets else cur.jobsets.push name
-  projects.insert project { cur with jobsets := js }
-
 end Hydra.Jobset
 
 namespace Hydra.Web.Jobsets
@@ -156,10 +149,8 @@ public structure ParityReadOverlay where
   storeDir : String := "/nix/store"
   projects : Std.ExtTreeMap String ProjectInfo compare := {}
   projectOwner : String := ""
-  jobsetConfig? : Option (String → String → IO (Option JobsetConfig)) := none
   evaluationsPaused : IO Bool := pure false
   includeBuildPendingReasons : Bool := true
-  evaluatedJobs? : Option (String → String → Detail → IO (Array EvaluatedJobRow)) := none
   aggregateConstituents? :
     Option (String → String → List String → Detail → IO (Array (Selection × Option Status))) := none
   attemptBindings : InputKey → IO (Array LogAttempt) := fun _ => pure #[]
@@ -224,8 +215,8 @@ public def activeJobsetQueueEntries (ops : Operations)
 private def mergeJobsets (info : ProjectInfo) (live : Array String) : ProjectInfo :=
   { info with jobsets := info.jobsets ++ live.distinct.filterMembership info.jobsets false }
 
-/-- Shared read-only projection for all `ParityQuery` arms. Local and remote
-gateways customize only stateful/backend-specific projections via `overlay`. -/
+/-- Default read-only projection for `ParityQuery`. Gateways can use an overlay
+or answer from their own snapshot, for example for editable local jobsets. -/
 public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) :
     (q : ParityQuery) → IO (QueryResult q.projection.Payload)
   | .projects => do
@@ -240,8 +231,6 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
     if live.isEmpty then return .notFound
     return .found { name, displayName := name, owner := overlay.projectOwner, jobsets := live }
   | .jobsetConfig p n => do
-    if let some custom := overlay.jobsetConfig? then
-      if let some cfg ← custom p n then return .found cfg
     let some d ← src.read p n | return .notFound
     return .found {
       project := d.project, name := d.name, enabled := d.enabled
@@ -275,8 +264,6 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
     return .found (compareRunDetails b t)
   | .evaluatedJobs p n => do
     let some d ← src.read p n | return .notFound
-    if let some custom := overlay.evaluatedJobs? then
-      return .found (← custom p n d)
     return .found (evaluatedSelections d.selections (d.latest.elim #[] Run.builds))
   | .aggregateConstituents p n job => do
     let some d ← src.read p n | return .notFound

@@ -33,28 +33,6 @@ variable {clock : IO Nat} {authority : LedgerLineage}
   {snapshot : Snapshot} {incumbent : Snapshot.Plan} {report : PhaseTelemetry.Report}
   {acquired : Nat} {s t : World} {advice : PhaseAdvice.Advice snapshot incumbent}
 
-private theorem changed_compared {comparison : PhaseAdvice.Comparison} {projected : Snapshot}
-    {reply : Except String Snapshot.Plan}
-    (prepared : PhaseAdvice.prepare snapshot incumbent
-      (report.forecast snapshot.id (some acquired)) = .ok comparison)
-    (projection : comparison.projection = some projected)
-    (changed : (PhaseAdvice.Advice.compared comparison ⟨_, prepared⟩ reply.toOption).result.1 ≠ incumbent) :
-    ∃ plan, reply = .ok plan ∧ projected.validate plan = .ok () := by
-  have same : comparison.incumbent = incumbent := by
-    unfold PhaseAdvice.prepare at prepared; split at prepared <;> cases prepared; rfl
-  unfold PhaseAdvice.Advice.result at changed
-  split at changed
-  · exact absurd rfl changed
-  change PhaseAdvice.finish comparison reply.toOption ≠ incumbent at changed
-  cases reply with
-  | error => exact absurd ((PhaseAdvice.finish_none _).trans same) changed
-  | ok plan =>
-    refine ⟨plan, rfl, ?_⟩
-    cases valid : projected.validate plan with
-    | ok => rfl
-    | error reason =>
-      exact absurd ((PhaseAdvice.finish_rejected _ _ _ reason projection valid).trans same) changed
-
 /-- A change requires a valid projected answer between clock readings,
 successful lineage verification and a hard plan for the same ordered work.
 The caller supplies acquisition time. The guard bounds the readings only when the
@@ -93,7 +71,7 @@ public theorem changed_trace
   split at rest; swap; · cases (EIO.pure_ok rest).1; contradiction
   rename_i confirmed
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
-  obtain ⟨plan, rfl, validates⟩ := changed_compared prepared projection changed
+  obtain ⟨plan, rfl, validates, result⟩ := PhaseAdvice.Advice.compared_changed prepared projection changed
   simp only [Bool.and_eq_true, decide_eq_true_eq] at accepted confirmed
   have valid : snapshot.validate incumbent = .ok () := by
     unfold PhaseAdvice.prepare at prepared; split at prepared <;> [contradiction; assumption]
@@ -107,9 +85,7 @@ public theorem changed_trace
   refine ⟨valid, (PhaseAdvice.Advice.result_refines _ valid).1,
     (PhaseAdvice.Advice.result_refines _ valid).2, applicable, comparison, projected,
     before, plan, after, u, v, w, prepared, projection, first, accepted.1, accepted.2,
-    planned, validates, verified, last, confirmed.1, confirmed.2, ?_⟩
-  unfold PhaseAdvice.Advice.result at changed ⊢
-  split <;> [split at changed <;> contradiction; rfl]
+    planned, validates, verified, last, confirmed.1, confirmed.2, result⟩
 
 variable {mode : RecordingForecast.Coverage} {onRefusal : RecordingForecast.Refusal → BaseIO Unit}
   {feed : RecordingForecast.Report}
@@ -196,7 +172,7 @@ public theorem changed_manifest
   generalize action : refine clock file lineage pool planner offers incumbent = io at run
   unfold refine refineWithLog at action; dsimp only at action
   split at action
-  · subst io; cases (EIO.pure_ok run).1; exact absurd (by simp [PhaseAdvice.Advice.result]) changed
+  · subst io; cases (EIO.pure_ok run).1; exact absurd (by unfold PhaseAdvice.Advice.result; split <;> rfl) changed
   split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
   rename_i authority; subst io
   obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run

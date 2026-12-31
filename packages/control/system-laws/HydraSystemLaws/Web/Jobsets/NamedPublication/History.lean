@@ -393,7 +393,7 @@ private theorem Route.Paired.capture {remaining : Nat} {nonce : String} {echo : 
   exact ⟨claim, checked, claim, checked, rfl, destination, directory, result, x, y, z, live, roots, rows, trace⟩
 /-- The live indexed call reached the paired receiver for this exact root. -/
 public theorem Route.Paired.observed {deadline : Nat} (paired : route.Paired registry order reference)
-    (run : NamedDelivery.Publication.observe order reference (indexedCall route.call deadline) s =
+    (run : (NamedDelivery.Publication.observe order reference (indexedCall route.call deadline)) s =
       .ok (.observed root) t) : Capture registry order reference root := by
   obtain ⟨claim, nonce, report, u, checked, rfl, echo, called⟩ := observe_confirmed run
   have ⟨_, _, returned⟩ : ∃ remaining v,
