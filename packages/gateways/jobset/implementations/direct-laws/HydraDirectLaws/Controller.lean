@@ -38,30 +38,26 @@ open Hydra.Evaluator Hydra.Evaluation
 variable {Id Key Provenance Terminal : Type*}
 
 /-- Admission depends on the accepted job binding and its output names. -/
-public theorem admit_iff (selection : Selection)
+public theorem admit_iff (selection : Jobset.Selection)
     (table : Ingestion.ReportTable Id Key Provenance Iets.Job Iets.Diagnostic Terminal)
     (job : Iets.Job) :
     admit selection table = some ⟨table.interpret.result.source, selection, job⟩ ↔
       table.interpret.discovery.lookup selection.name = .present job ∧
       ∃ path, (selection.output, path) ∈ job.outputs := by
   rw [Discovery.lookup_present_iff]
-  have declares (reported : Iets.Job) :
-      reported.outputs.any (fun entry => entry.1 == selection.output) = true ↔
-        ∃ path, (selection.output, path) ∈ reported.outputs := by
-    rw [Array.any_eq_true']; simp [Prod.exists]
-  cases found : table.interpret.discovery.report selection.name with
-  | none => simp [admit, found]
-  | some answer => cases answer with
-    | error => simp [admit, found]
-    | ok reported =>
-      by_cases same : reported = job <;> simp [admit, found, same, declares]
+  simp only [admit]
+  split
+  · rename_i reported found
+    simp only [found, ite_eq_iff, Array.any_eq_true']
+    by_cases same : reported = job <;> simp [same, Prod.exists]
+  · rename_i found
+    simp [show ¬ _ from found job]
 
 /-- A finish and its coverage certificate leave positive admission unchanged. -/
-public theorem admit_finish (selection : Selection)
+public theorem admit_finish (selection : Jobset.Selection)
     (table : Ingestion.ReportTable Id Key Provenance Iets.Job Iets.Diagnostic Terminal)
     (terminal : Terminal) (certificate : Option (Set (List String))) :
     admit selection (table.finish terminal certificate) = admit selection table := by
-  have ⟨source, reports⟩ := Prefix.finish_preserves_source_and_reports table.interpret terminal certificate
-  simp only [admit, Ingestion.ReportTable.interpret_finish, source, reports]
+  unfold admit; rfl
 
 end Hydra.Scheduler

@@ -11,6 +11,7 @@ public import HydraPlacementRpc.RemotePlanner
 public import HydraNix.Nix.Log
 public import Std.Sync.Mutex
 public import HydraFoundationProof.WP
+import all HydraDirect.Scheduler
 import all HydraWebLocal.Jobsets
 import all HydraWebLocal.Jobsets.Definition
 import all HydraJobsetApi.Service.Types.Core
@@ -33,6 +34,36 @@ namespace Hydra.Web.Jobsets
 open Lean Hydra.Evaluator Hydra.Jobset
 open Hydra.Controller.JobsetDispatch (Failure Planner Pool Worker)
 open Hydra.WP Std.WP
+
+/-- Priority, task, attempt and subscriber lookups cannot cross build keys. -/
+public instance compareBuild_lawful : Std.LawfulEqCmp compareBuild where
+  eq_of_compare {a b} h := by
+    obtain ⟨p, n, e, i, ⟨j, o⟩⟩ := a
+    obtain ⟨p', n', e', i', ⟨j', o'⟩⟩ := b
+    simp [compareBuild, compareOn] at h
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+    rfl
+
+/-- A fresh positive binding yields precisely the singleton controller's
+admissions, with the same invocation, complete job, order and multiplicity. -/
+public theorem selectedOutputs_admissions (src : Invocation) (name : List String)
+    (job : Iets.Job) (sels : Array Selection) :
+    let t := Ingestion.ReportTable.initial (Terminal := Unit) (Diagnostic := Iets.Diagnostic) src
+    (selectedOutputs (byJob sels) name (job.outputs.map Prod.fst)).map
+        (fun out => (⟨src, ⟨name, out⟩, job⟩ : Admission)) =
+      sels.filterMap fun s => Scheduler.admit s (t.offer name (.ok job)).2 := by
+  intro t
+  rw [selectedOutputs_eq, Array.map_map, ← Array.filterMap_eq_filter rfl, Array.map_filterMap]
+  refine Array.filterMap_congr rfl ?_ rfl rfl
+  funext ⟨key, out⟩
+  simp only [Scheduler.admit, t, Ingestion.ReportTable.initial, Ingestion.ReportTable.offer,
+    Evaluation.Phase.offerDisposition, Ingestion.ReportTable.interpret, Evaluation.Prefix.discovery,
+    Std.HashMap.getElem?_empty, Array.contains_eq_any_beq, Array.any_map, Option.guard_eq_ite]
+  by_cases h : key = name
+  · have eq (x : String) : out = x ↔ x = out := eq_comm
+    simp [h, eq, Function.comp_def]
+    split <;> rfl
+  · simp [h, Ne.symm h]
 
 /-- Reordering is the only allowed difference between the two inventories. -/
 public theorem exactSelections_iff (selections : Array Selection) (builds : Array Build) :
@@ -142,39 +173,31 @@ public theorem Ordered.visible (ok : h.Ordered next) (epoch : String) (id : Nat)
     cases observed
     exact ⟨run, by simp [lookup, latest, Option.filter], active, rfl⟩
 
+private theorem Ordered.running_iff (ok : h.Ordered next) (id : Nat) (run : Run) :
+    h.lookup id = some run ∧ run.status = .running ↔ h.running = some run ∧ run.id = id := by
+  rw [running, Option.filter_eq_some_iff, beq_iff_eq]
+  constructor
+  · rintro ⟨atId, active⟩
+    obtain ⟨key, _, latest⟩ := ok.found atId
+    exact ⟨⟨latest active, active⟩, key⟩
+  · rintro ⟨⟨last, active⟩, rfl⟩
+    exact ⟨by simp [lookup, last], active⟩
+
 /-- An allowed trigger reuses precisely the running invocation, including
 when force bypasses the disabled flag. -/
 public theorem Ordered.reuse (ok : h.Ordered next) (enabled force : Bool) (id : Nat) :
     h.reply enabled force = some (.accepted id true) ↔
       (enabled || force) = true ∧ ∃ run, h.lookup id = some run ∧ run.status = .running := by
-  unfold reply; split
-  · rename_i allowed
-    refine ⟨fun seen => ?_, fun ⟨_, run, atId, active⟩ => ?_⟩
-    · obtain ⟨run, last, answer⟩ := Option.bind_eq_some_iff.mp seen
-      split at answer
-      · rename_i active; cases answer
-        exact ⟨allowed, run, by simp [lookup, last, Option.filter], eq_of_beq active⟩
-      · cases answer
-    · obtain ⟨key, _, latest⟩ := ok.found atId; simp [latest active, active, key]
-  · rename_i disabled; simp [disabled]
+  simp only [ok.running_iff]
+  by_cases allowed : enabled || force <;> simp [reply, allowed, Option.map_eq_some_iff]
 
 /-- Launch is permitted precisely when the policy allows a trigger and
 no retained aggregate is still running. -/
 public theorem Ordered.launch (ok : h.Ordered next) (enabled force : Bool) :
     h.reply enabled force = none ↔
       (enabled || force) = true ∧ ∀ id run, h.lookup id = some run → run.status ≠ .running := by
-  constructor
-  · intro launch
-    have allow : (enabled || force) = true := by
-      unfold reply at launch; split at launch
-      · assumption
-      · cases launch
-    refine ⟨allow, fun k old atId active => ?_⟩
-    simpa [launch] using (ok.reuse enabled force k).mpr ⟨allow, old, atId, active⟩
-  · rintro ⟨allow, quiet⟩
-    cases last : h.latest with
-    | none => simp [reply, allow, last]
-    | some r => simp [reply, allow, last, quiet r.id r (by simp [lookup, last, Option.filter])]
+  simp only [ne_eq, ← not_and, ok.running_iff]
+  by_cases allowed : enabled || force <;> cases live : h.running <;> simp [reply, allowed, live]
 
 /-- A fresh launch adds exactly one lookup, preserving all prior observations
 and advancing the common bound. -/

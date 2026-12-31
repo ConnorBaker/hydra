@@ -13,9 +13,12 @@ open Hydra.Scheduler Snapshot
 -- No schema diagnostic inspects charge values, only their width.
 private theorem sameCheck (o : Offers) (cost : Fin o.resources.size → Vector Nat o.resources.size) :
     (o.encode cost).check = o.snapshot.check := by
-  simp only [check, snapshot, encode, List.map_toArray, List.forIn_toArray, List.map_nil,
-    List.map_cons, List.forIn_nil, List.forIn_cons, Array.map_map, Function.comp_def,
-    Array.forIn_map, Vector.size_toArray]
+  cases req : o.request.trimAscii.isEmpty <;> cases over : o.resources.find? (fun r => r.limit < r.held) <;>
+    simp only [check, checkIndex, requireNames, snapshot, encode, List.foldlM_toArray, List.foldlM_nil,
+      List.foldlM_cons, List.forIn_toArray, List.forIn_nil, List.forIn_cons, req, over, Array.size_map,
+      Array.foldlM_map (w := rfl), Array.forIn_map, Vector.size_toArray, Std.HashMap.containsThenInsertIfNew_fst,
+      Std.HashMap.contains_emptyWithCapacity, Bool.false_eq_true, ↓reduceIte, bind_pure, pure_bind, bind_assoc]
+  all_goals split <;> simp only [map_bind, map_pure]
 
 private theorem verified (s : Snapshot) :
     (do let p ← s.plan; s.validate p; return p.selected[0]?.map (·.alternative.machine)) =
@@ -53,9 +56,9 @@ public theorem firstFit_eq (o : Offers) : o.firstFit = (do
         · next e => exact Fin.ext e ▸ h
         · exact s.checked_baseline ok j
     dsimp only [s, snapshot, encode] at fits
-    change _ = _ <$> (Except.ok ⟨s.id, s.scan loads ∅ #[] s.requests.toList⟩ : Except String Plan)
-    simp only [s, snapshot, encode, scan, Std.HashSet.not_mem_empty, ↓reduceIte, pick,
-      Array.find?_toList, Array.find?_map, Function.comp_def, fits]
+    change _ = _ <$> (Except.ok ⟨s.id, (s.requests.foldl (place s) (loads, #[])).2⟩ : Except String Plan)
+    simp only [s, snapshot, encode, ← Array.foldl_toList, List.foldl_cons, List.foldl_nil,
+      place, pick, Array.find?_map, Function.comp_def, fits]
     cases o.eligible.find? (fun i => o.resources[i].held < o.resources[i].limit) <;> rfl
 
 /-- The pool can substitute its local decision for consulting the built-in planner.

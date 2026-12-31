@@ -317,8 +317,9 @@ private def selectLiveComparison (config : Config) (live : Option LiveComparison
 /-- Observe registrations on startup and after periodic wakes. A run's
 binding and a realization intent's evidence carry the trusted immutable
 placement enrollment. This scope uses distinct request-ID ranges for the
-two registration authorities. Authorization rechecks binding membership before
-submitting a pending or newly selected proposal. Explicit withdrawals use the
+two registration authorities. Only a fresh selection from a full sweep
+carries its own enrollment. Pages require a point check even for a fresh
+selection; retries always check membership. Explicit withdrawals use the
 retirement-aware adapter to fence exact retained preparations.
 
 A live comparison replaces the manual forecast. It runs only for checked
@@ -435,12 +436,15 @@ public def run (config : Config) (once : Bool)
     let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
     let work := (first.toList.zipWithAll (·.toList ++ ·.toList) second.toList).flatten.toArray
     let calls := LiveAdmission.firstCalls work
-    let frame := (⟨toString iteration, work⟩, fun call => pure (calls.get.contains call))
+    let frame := (⟨toString iteration, work⟩, fun call => pure (LiveAdmission.offeredFirst calls call))
     observed.set (some frame); return frame
   let inventory := Prod.fst <$> capture
   -- A pending call need not be on this page, or wait for a page capture.
   let enrolled := if paged.isSome then byKey else fun call => do (← capture).2 call
-  let authorize := authorizeSubmission binding ((withdrawals.map Prod.fst).getD {}) enrolled config.realizationEligibility
+  let check := fun lookup =>
+    authorizeSubmission binding ((withdrawals.map Prod.fst).getD {}) lookup config.realizationEligibility
+  let authorize := check enrolled
+  let selected := if paged.isSome then authorize else check (fun _ => pure true)
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop
     observed.set none; sweepPlanner.set none; page.set none; pageAdvanced.set false; reportedEnd.set none
@@ -455,7 +459,7 @@ public def run (config : Config) (once : Bool)
       ensure ((← Hydra.Sql.SQLite.query sqlite config.ledger s!"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '{lineage.domain}_retirements');") == "0")
         "this ledger requires retirement-aware admission; configure withdrawals for its capacity mode"
       LiveAdmission.runUsing journal authority capacity inventory planner authorize waitNext
-        (fun events => observe ⟨#[], events⟩) observePlanning advice eligible routes
+        (fun events => observe ⟨#[], events⟩) observePlanning advice eligible routes (authorizeSelected := selected)
     | some (index, install) =>
       let retirement ← install lineage binding journal
       RetiringAdmission.run journal retirement capacity inventory planner
@@ -464,7 +468,7 @@ public def run (config : Config) (once : Bool)
             binding.verify
             return .withdraw
           return if ← enrolled call then .retry else .wait)
-        authorize waitNext observe observePlanning advice eligible routes
+        authorize waitNext observe observePlanning advice eligible routes (authorizeSelected := selected)
   ensure (!(once && (← failed.get))) "the admission pass had unavailable observations"
   return exit
 

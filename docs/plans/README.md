@@ -19,7 +19,7 @@ Follow the observation across its producers, adapters, consumers and laws. Compa
 change, not the size of a wrapper. The [library reuse survey](../manual/library-reuse-evidence.md) and
 [Lean 4.38 migration notes](../manual/lean-438-migration.md) distinguish checked correspondences from candidates.
 
-- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L110): an index must preserve
+- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L122): an index must preserve
   first occurrence or the complete ordered subsequence, as appropriate. Batch success accounts for a
   positional registered prefix and callbacks. Do not substitute the sequential proof: a later intent
   can already be durable when an earlier conflict stops callbacks. Read-only accounting can discard its
@@ -60,12 +60,20 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Old work retains exactly its old alternatives; compare the complete current roster separately. See the
   [controlled schedules and limitations](postgres-progress.md).
 
-- [Delivery positions and names](../manual/HydraDocs/Semantics.lean#L134): compatibility is a property of
+- [Delivery positions and names](../manual/HydraDocs/Semantics.lean#L138): compatibility is a property of
   events. Checkpointed receivers use persistent ordinal and name indexes; the streaming controller’s
   lookup-only report table has different ownership. A repeated name can close a gap without a new offer.
-- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L110): reuse one
-  checked decision per comparison and a lazy whole-call index per immutable inventory. Recheck permissions, paged
-  membership and post-election observations. Sparse captures can cost more than one scan.
+- [Local admission](../manual/HydraDocs/Implementation/Controllers.lean#L64): reuse the accepted binding,
+  not an independent interpretation of the event. Keep segmented names and sibling outputs distinct in
+  task, priority, attempt and subscriber maps. Serialized durable keys and historical assessments remain
+  separate compatibility boundaries.
+- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L114): a successful
+  live batch returns exact first calls from its own capture. Reuse that fact for fresh decisions on a full
+  inventory. Recover pending calls against the complete binding; pages need an independent point read even
+  for fresh work. The grant must still check its own authority. A missing receipt is not retirement.
+- [Registry exchanges](../manual/HydraDocs/Implementation/Controllers.lean#L108): the method fixes the answer
+  type. Keep actual callback and receive occurrences, provider ceilings and scope. Protected Lookup transfer
+  is not a page theorem; the retained page needs a protected high-water observation and a serving extension.
 - [Named delivery](../manual/HydraDocs/Implementation/Stores.lean#L182) and [reply grammar](../manual/HydraDocs/Implementation/Controllers.lean):
   reuse a validation only for its original order. Issuance does not imply a receiver reply.
   Preserve positional wire constraints and the difference between absent and zero.

@@ -6,7 +6,7 @@ public import HydraFoundation.Distinct
 import all HydraPlacement.Placement
 import HydraCompletionApi.Capacity
 import HydraCompletionApi.Reservation
-import Std.Data.HashSet.Lemmas
+import Std.Data.HashMap.Lemmas
 
 /-! Reservation semantics and correspondence for snapshot planning and validation. -/
 
@@ -59,48 +59,28 @@ public def validate (snapshot : Snapshot) (result : Plan) : Except String Unit :
       (items snapshot) (choices result)).isNone then
     throw "plan must select exact offered alternatives at most once per request and fit the resource limits"
 
+-- Relate each complete reservation choice to the request and alternative that supplied it.
+private theorem offered_iff {s : Snapshot} {c : String × Proposal} :
+    (∃ item ∈ items s, item.work = c.1 ∧ c.2 ∈ item.alternatives) ↔
+      ∃ r ∈ s.requests.toList, ∃ a ∈ r.alternatives.toList,
+        (r.id, proposal ⟨r.id, r.kind, a⟩) = c := by
+  constructor
+  · rintro ⟨item, member, key, supplied⟩
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp member
+    obtain ⟨a, ha, picked⟩ := List.mem_map.mp supplied
+    exact ⟨r, hr, a, ha, Prod.ext key picked⟩
+  · rintro ⟨r, hr, a, ha, rfl⟩
+    exact ⟨workItem r, List.mem_map.mpr ⟨r, hr, rfl⟩, rfl, List.mem_map.mpr ⟨a, ha, rfl⟩⟩
+
 private theorem choices_interpret (snapshot : Snapshot)
     (valid : Placement.Valid (limit snapshot) (charge snapshot) offered offered
       (items snapshot) initial (simulate snapshot)) :
     choices (interpret snapshot) = (simulate snapshot).choices := by
-  unfold choices interpret
-  simp only [Array.toList_map, List.map_map]
-  calc
-    _ = (simulate snapshot).choices.map _root_.id := by
-      apply List.map_congr_left
-      intro choice member
-      obtain ⟨item, supplied, name, included⟩ := valid.offered choice member
-      obtain ⟨request, _, rfl⟩ := List.mem_map.mp supplied
-      obtain ⟨alternative, _, exactOffer⟩ := List.mem_map.mp included
-      rcases choice with ⟨key, chosen⟩
-      change request.id = key at name
-      subst key
-      change _ = chosen at exactOffer
-      subst chosen
-      rfl
-    _ = _ := List.map_id _
-
-/-- Every successful plan passes the same exact, cumulative placement check
-available to other plan producers. -/
-public theorem plan_valid (snapshot : Snapshot) (result : Plan)
-    (planned : plan snapshot = .ok result) :
-    validate snapshot result = .ok () := by
-  cases schema : check snapshot with
-  | error message => simp [plan, schema] at planned
-  | ok response =>
-    cases response
-    have same : interpret snapshot = result := by simpa [plan, schema] using planned
-    subst result
-    have valid : Placement.Valid (limit snapshot) (charge snapshot) offered offered
-        (items snapshot) initial (simulate snapshot) :=
-      Placement.plan_valid (limit snapshot) (charge snapshot) offered offered initial (items snapshot)
-    have accepted := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered
-      initial (simulate snapshot).simulated (items snapshot) (simulate snapshot).choices).mpr valid
-    have replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
-        (items snapshot) (choices (interpret snapshot)) = some (simulate snapshot).simulated := by
-      rwa [choices_interpret snapshot valid]
-    have correlation : (interpret snapshot).snapshotId = snapshot.id := rfl
-    simp [validate, schema, correlation, replay]
+  simp only [choices, interpret, Array.toList_map, List.map_map]
+  refine (List.map_congr_left (g := _root_.id) ?_).trans (List.map_id _)
+  intro choice member
+  obtain ⟨_, _, _, _, rfl⟩ := offered_iff.mp (valid.offered choice member)
+  rfl
 
 /-- The finite representation is well formed, the reply names the observation,
 and the selected offers have a valid replay in the reservation model. -/
@@ -113,22 +93,26 @@ public def Valid (snapshot : Snapshot) (result : Plan) : Prop :=
 the snapshot's placement contract. -/
 public theorem validate_iff (snapshot : Snapshot) (result : Plan) :
     validate snapshot result = .ok () ↔ Valid snapshot result := by
-  cases schema : check snapshot with
-  | error _ => simp [validate, Valid, schema, Bind.bind, Except.bind]
-  | ok u =>
-    cases u
+  simp only [validate, Valid, ← Placement.validate_iff, ← Option.isSome_iff_exists]
+  cases check snapshot with
+  | error _ => simp [Bind.bind, Except.bind]
+  | ok _ =>
     by_cases identity : result.snapshotId = snapshot.id
-    · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
-          (items snapshot) (choices result) with
-      | none =>
-        constructor
-        · intro h; simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at h
-        · rintro ⟨_, _, final, valid⟩
-          have := (Placement.validate_iff ..).mpr valid
-          rw [replay] at this; cases this
-      | some final =>
-        simp [validate, Valid, schema, identity, replay, ← Placement.validate_iff]
-    · simp [validate, Valid, schema, identity, Bind.bind, Except.bind, throw]
+    · cases Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+        (items snapshot) (choices result) <;> simp [identity, Bind.bind, Except.bind, throw, Pure.pure, Except.pure]
+    · simp [identity, Bind.bind, Except.bind, throw]
+
+/-- Every successful plan passes the same exact, cumulative placement check
+available to other plan producers. -/
+public theorem plan_valid (snapshot : Snapshot) (result : Plan)
+    (planned : plan snapshot = .ok result) :
+    validate snapshot result = .ok () := by
+  rw [plan, bind_pure_comp, Except.map_eq_ok] at planned
+  obtain ⟨⟨⟩, schema, rfl⟩ := planned
+  have valid := Placement.plan_valid (limit snapshot) (charge snapshot) offered offered initial (items snapshot)
+  refine (validate_iff snapshot _).mpr ⟨schema, rfl, (simulate snapshot).simulated, ?_⟩
+  rw [choices_interpret snapshot valid]
+  exact valid
 
 /-- A valid placement for a subset of the original requests can be lifted to
 the original snapshot. Each retained request includes all its original offers,
@@ -142,17 +126,10 @@ public theorem validate_of_restriction (snapshot : Snapshot) (requests : Array R
     validate snapshot { result with snapshotId := snapshot.id } = .ok () := by
   obtain ⟨schema, _, _⟩ := (validate_iff snapshot _).mp original
   obtain ⟨_, _, final, valid⟩ := (validate_iff { snapshot with id, requests } result).mp accepted
-  have lifted : Placement.Valid (limit snapshot) (charge snapshot) offered offered
-      (items snapshot) initial ⟨choices result, final⟩ := by
-    refine ⟨valid.feasible, valid.unique, ?_⟩
-    intro choice selected
-    obtain ⟨item, listed, key, supplied⟩ := valid.offered choice selected
-    obtain ⟨request, member, rfl⟩ := List.mem_map.mp listed
-    exact ⟨workItem request, List.mem_map.mpr ⟨request, included member, rfl⟩, key, supplied⟩
-  have replay := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered initial
-    final (items snapshot) (choices result)).mpr lifted
-  have sameChoices : choices { result with snapshotId := snapshot.id } = choices result := rfl
-  simp [validate, schema, sameChoices, replay]
+  refine (validate_iff _ _).mpr ⟨schema, rfl, final, valid.feasible, valid.unique, ?_⟩
+  intro choice selected
+  obtain ⟨r, hr, a, ha, rfl⟩ := offered_iff.mp (valid.offered choice selected)
+  exact offered_iff.mpr ⟨r, included hr, a, ha, rfl⟩
 
 /-- Validation preserves snapshot correlation and identifies at most one
 exact offered alternative, with its original kind, for each selected work. -/
@@ -167,13 +144,10 @@ public theorem validate_selections (snapshot : Snapshot) (result : Plan)
   refine ⟨identity, ?_, ?_⟩
   · simpa [choices, List.map_map, Function.comp_def] using valid.unique
   · intro selection member
-    have picked : (selection.requestId, proposal selection) ∈ choices result :=
-      List.mem_map.mpr ⟨selection, member, rfl⟩
-    obtain ⟨item, listed, _, supplied⟩ := valid.offered _ picked
-    obtain ⟨request, present, rfl⟩ := List.mem_map.mp listed
-    obtain ⟨alternative, altPresent, same⟩ := List.mem_map.mp supplied
+    obtain ⟨request, present, alternative, altPresent, same⟩ := offered_iff.mp
+      (valid.offered _ (List.mem_map.mpr ⟨selection, member, rfl⟩))
     have exactSelection : (⟨request.id, request.kind, alternative⟩ : Selection) = selection :=
-      congrArg Reservation.Proposal.claim same
+      congrArg (fun c => c.2.claim) same
     subst selection
     exact ⟨request, present, rfl, rfl, altPresent⟩
 
@@ -191,41 +165,68 @@ private theorem feasible_load (snapshot : Snapshot) (dimension : Fin snapshot.re
   | cons selection rest ih =>
     cases replayed with
     | cons permitted continued =>
-      have disjoint : Disjoint start.held (proposal selection).allocations.toFinset := by
-        unfold Reservation.State.admissible at permitted
-        exact permitted.2.1
-      rw [ih continued, Capacity.load_union (charge snapshot ()) disjoint]
+      rw [ih continued, Capacity.load_union (charge snapshot ()) permitted.2.1]
       simp [Capacity.load, proposal, Nat.add_assoc]
 
-private theorem limits_of_resource_check (resources : List Resource) (message : Resource → String)
-    (checked : (forIn resources () (fun resource _ => do
-      if resource.limit < resource.held then throw (message resource)
-      return .yield ()) : Except String Unit) = .ok ()) :
-    ∀ resource ∈ resources, resource.held ≤ resource.limit := by
-  induction resources with
-  | nil => simp
-  | cons head tail ih =>
-    by_cases over : head.limit < head.held
-    · simp [List.forIn_cons, over, Bind.bind, Except.bind, throw] at checked
-    · intro resource member
-      rcases List.mem_cons.mp member with rfl | contained
-      · exact Nat.le_of_not_gt over
-      · apply ih _ resource contained
-        simpa [List.forIn_cons, over, Bind.bind, Except.bind, Pure.pure, Except.pure] using checked
+-- Extend a checked prefix by one fresh row. The same induction proves
+-- uniqueness for planning and exact lookup for validation.
+private theorem requireNames_spec {α : Type} {kind : String} {rows : Array α} {key : α → String}
+    {m : Std.HashMap String α} (ok : requireNames kind rows key _root_.id = .ok m) :
+    (rows.toList.map key).Nodup ∧ ∀ k x, m[k]? = some x ↔ x ∈ rows.toList ∧ key x = k := by
+  simp only [requireNames, ← Array.foldlM_toList, Std.HashMap.containsThenInsertIfNew_fst,
+    Std.HashMap.containsThenInsertIfNew_snd, Std.HashMap.contains_iff_mem, id_eq] at ok
+  generalize rows.toList = xs at *
+  induction xs using List.reverseRecOn generalizing m with
+  | nil => cases ok; simp
+  | append_singleton xs x ih =>
+    simp only [List.foldlM_append, List.foldlM_cons, List.foldlM_nil, bind_pure] at ok
+    simp only [Bind.bind, Except.bind] at ok
+    split at ok; · cases ok
+    obtain ⟨nd, get⟩ := ih ‹_›
+    split at ok; · cases ok
+    split at ok; · cases ok
+    rename_i fresh
+    have absent : key x ∉ xs.map key := by
+      simpa only [Std.HashMap.mem_iff_isSome_getElem?, Option.isSome_iff_exists, get, List.mem_map] using fresh
+    cases ok
+    rw [List.map_append, List.map_singleton, ← List.concat_eq_append, List.nodup_concat]
+    refine ⟨⟨absent, nd⟩, fun k y => ?_⟩
+    simp only [Std.HashMap.getElem?_insertIfNew, beq_iff_eq, List.mem_append, List.mem_singleton]
+    rw [List.mem_map] at absent
+    split
+    · rw [Option.some.injEq]; grind only
+    · rw [get]; grind only
+
+private theorem checkedIndex {s : Snapshot} {requests : Std.HashMap String Request}
+    (ok : s.checkIndex = .ok requests) : (s.requests.toList.map Request.id).Nodup ∧
+    (∀ k r, requests[k]? = some r ↔ r ∈ s.requests.toList ∧ r.id = k) ∧
+    ∀ i : Fin s.resources.size, s.resources[i.val].held ≤ s.resources[i.val].limit := by
+  simp only [checkIndex, Bind.bind, Except.bind] at ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  rename_i table checked
+  obtain ⟨unique, get⟩ := requireNames_spec checked
+  split at ok; · cases ok
+  split at ok; · cases ok
+  cases ok
+  refine ⟨unique, get, fun i => ?_⟩
+  have le : s.resources.find? (fun r => r.limit < r.held) = none := by
+    rwa [Option.eq_none_iff_forall_not_mem]
+  simpa using Array.find?_eq_none.mp le _ (Array.getElem_mem i.isLt)
+
+/-- The schema rejects repeated work identities before planning or replay. -/
+public theorem checked_requests (s : Snapshot) (checked : check s = .ok ()) :
+    (s.requests.toList.map Request.id).Nodup := by
+  obtain ⟨_, ok, _⟩ := Except.map_eq_ok.mp checked
+  exact (checkedIndex ok).1
 
 /-- Even resources unused by every offer have their outstanding load checked. -/
 public theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot = .ok ()) :
     ∀ dimension : Fin snapshot.resources.size, (snapshot.resources[dimension.val]).held ≤
       (snapshot.resources[dimension.val]).limit := by
-  unfold check at checked
-  split at checked; · cases checked
-  simp only [Bind.bind, Except.bind] at checked
-  split at checked; · cases checked
-  split at checked; · cases checked
-  rw [← Array.forIn_toList] at checked
-  split at checked; · cases checked
-  intro dimension
-  exact limits_of_resource_check snapshot.resources.toList _ ‹_› _ (Array.getElem_mem_toList dimension.isLt)
+  obtain ⟨_, ok, _⟩ := Except.map_eq_ok.mp checked
+  exact (checkedIndex ok).2.2
 
 /-- The validator bounds the held load plus the selected charges on every
 declared dimension. Natural-number sums retain every selected charge. A
@@ -248,21 +249,13 @@ public theorem validate_capacity (snapshot : Snapshot) (result : Plan)
   rw [finalContext, feasible_load snapshot dimension result.selected.toList valid.feasible] at within
   simpa [Capacity.load, initial, limit, charge] using within
 
-private theorem offers_iff (s : Snapshot) (x : Selection) :
-    (offers s).contains x = true ↔ ∃ r ∈ s.requests.toList,
-      r.id = x.requestId ∧ r.kind = x.kind ∧ x.alternative ∈ r.alternatives.toList := by
-  rw [Std.HashSet.contains_iff_mem, offers, Std.HashSet.mem_ofList, List.contains_iff_mem]
-  constructor
-  · intro m
-    obtain ⟨r, hr, h⟩ := List.mem_flatMap.mp m
-    obtain ⟨a, ha, rfl⟩ := List.mem_map.mp h
-    exact ⟨r, hr, rfl, rfl, ha⟩
-  · rintro ⟨r, hr, eq₁, eq₂, ha⟩
-    exact List.mem_flatMap.mpr ⟨r, hr, List.mem_map.mpr ⟨_, ha, by simp [eq₁, eq₂]⟩⟩
+private theorem proposal_disjoint {x : Selection} {held : Finset Allocation} (fresh : some x ∉ held) :
+    Disjoint held (proposal x).allocations.toFinset := by
+  simp [proposal, Finset.disjoint_singleton_right, fresh]
 
 private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
     (held : Finset Allocation)
-    (uniq : (xs.map Selection.requestId).Nodup)
+    (uniq : xs.Nodup)
     (fresh : ∀ x ∈ xs, some x ∉ held)
     (bound : ∀ i, Capacity.load (charge s ()) held i +
         (xs.map fun x => charge s () (some x) i).sum ≤ limit s () i) :
@@ -272,9 +265,9 @@ private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
   induction xs generalizing held with
   | nil => exact ⟨_, .nil _⟩
   | cons x xs ih =>
-    simp only [List.map_cons, List.nodup_cons] at uniq
-    have apart : Disjoint held (proposal x).allocations.toFinset := by
-      simp [proposal, Finset.disjoint_singleton_right, fresh x (by simp)]
+    rw [List.nodup_cons] at uniq
+    rw [List.forall_mem_cons] at fresh
+    have apart := proposal_disjoint fresh.1
     have remaining : ∀ i, Capacity.load (charge s ()) (held ∪ (proposal x).allocations.toFinset) i +
         (xs.map fun y => charge s () (some y) i).sum ≤ limit s () i := by
       intro i
@@ -282,59 +275,53 @@ private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
       simpa [Capacity.load, proposal, Nat.add_assoc] using bound i
     have safe : ∀ y ∈ xs, some y ∉ held ∪ (proposal x).allocations.toFinset := by
       intro y hy
-      have diff : y ≠ x := by
-        rintro rfl
-        exact uniq.1 (List.mem_map.mpr ⟨_, hy, rfl⟩)
-      simp [proposal, diff, fresh y (List.mem_cons_of_mem _ hy)]
+      have diff : y ≠ x := fun h => uniq.1 (h ▸ hy)
+      simpa [proposal, diff] using fresh.2 y hy
     obtain ⟨final, trace⟩ := ih _ uniq.2 safe remaining
     refine ⟨final, .cons ?_ trace⟩
     exact ⟨by simp [proposal], apart, trivial, trivial, fun i => Nat.le_trans (Nat.le_add_right _ _) (remaining i)⟩
 
-private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
-    (identity : p.snapshotId = s.id) : fits s p = true ↔ validate s p = .ok () := by
-  have offeredList : ∀ xs : List Selection, (xs.isEmpty || xs.all (offers s).contains) = true ↔
-      ∀ x ∈ xs, ∃ r ∈ s.requests.toList, r.id = x.requestId ∧ r.kind = x.kind ∧
-        x.alternative ∈ r.alternatives.toList := by
-    intro xs
-    cases xs <;> simp [offers_iff, List.all_eq_true, -Std.HashSet.contains_iff_mem]
-  simp only [fits, Bool.and_eq_true, List.allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
+/-- Checking totals in the reply array computes exactly the original sums. -/
+public theorem bounded_iff (s : Snapshot) (xs : Array Selection) : s.bounded xs = true ↔
+    ∀ i : Fin s.resources.size, s.resources[i.val].held +
+      (xs.toList.map fun x => charge s () (some x) i).sum ≤ s.resources[i.val].limit := by
+  simp only [bounded, decide_eq_true_eq, List.sum_eq_foldl_nat, List.foldl_map, Array.foldl_toList]
+
+private theorem fitsChecked_eq (s : Snapshot) (p : Plan) {requests : Std.HashMap String Request}
+    (schema : s.checkIndex = .ok requests) : fitsChecked s p schema =
+      (Placement.validate (limit s) (charge s) offered offered initial (items s) (choices p)).isSome := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [fitsChecked, Bool.and_eq_true, Array.allDistinctBy_eq_true_iff_nodup,
+    Array.all_eq_true_iff_forall_mem, Option.any_eq_true, (checkedIndex schema).2.1, beq_iff_eq,
+    Array.contains_iff_mem, Array.mem_def, and_assoc, bounded_iff,
+    Option.isSome_iff_exists, Placement.validate_iff]
   constructor
-  · rintro ⟨⟨nodup, offeredAll⟩, capacity⟩
-    obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none} nodup
-      (by simp) (fun i => by simpa [Capacity.load, charge, limit] using capacity i (List.mem_finRange i))
-    refine (validate_iff s p).mpr ⟨schema, identity, final, trace, ?_, ?_⟩
+  · rintro ⟨nodup, offeredAll, capacity⟩
+    obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none}
+      (nodup.of_map Selection.requestId) (by simp)
+      (fun i => by simpa [Capacity.load, charge, limit] using capacity i)
+    refine ⟨final, trace, ?_, ?_⟩
     · simpa [choices, List.map_map, Function.comp_def] using nodup
-    · intro choice picked
-      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp picked
+    · rw [choices, List.forall_mem_map]
+      intro x hx
       obtain ⟨r, hr, hid, hk, ha⟩ := offeredAll x hx
-      exact ⟨workItem r, List.mem_map.mpr ⟨r, hr, rfl⟩, hid,
-        List.mem_map.mpr ⟨_, ha, by simp [hid, hk]⟩⟩
-  · intro ok
-    obtain ⟨_, n, o⟩ := validate_selections s p ok
-    exact ⟨⟨n, o⟩, fun i _ => validate_capacity s p ok i⟩
+      exact offered_iff.mpr ⟨r, hr, _, ha, by simp [hid, hk]⟩
+  · intro replay
+    have ok := (validate_iff s { p with snapshotId := s.id }).mpr
+      ⟨by rw [check, schema]; rfl, rfl, replay⟩
+    obtain ⟨_, n, o⟩ := validate_selections s _ ok
+    exact ⟨n, o, validate_capacity s { p with snapshotId := s.id } ok⟩
 
 /-- Compiled calls can replace reservation replay by the indexed check.
 The two functions agree on every result, including errors. -/
 @[csimp] public theorem validate_eq_fast : @validate = @validateFast := by
   funext s p
-  cases schema : check s with
-  | error e => simp [validate, validateFast, schema, Bind.bind, Except.bind]
-  | ok u =>
-    cases u
-    by_cases identity : p.snapshotId = s.id
-    · have cond := fits_iff s p schema identity
-      cases replay : Placement.validate (limit s) (charge s) offered offered initial
-          (items s) (choices p) with
-      | none =>
-        have bad : fits s p = false := Bool.eq_false_iff.mpr (by
-          intro fit
-          have ok := cond.mp fit
-          simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at ok)
-        simp [validate, validateFast, bad, schema, identity, replay]
-      | some final =>
-        have good := cond.mpr (by simp [validate, schema, identity, replay])
-        simp [validate, validateFast, good, schema, identity, replay]
-    · simp [validate, validateFast, schema, identity, Bind.bind, Except.bind, throw]; rfl
+  unfold validateFast
+  split
+  · rename_i schema; rw [validate, check, schema]; rfl
+  · rename_i schema
+    simp only [validate, check, schema, fitsChecked_eq s p schema, ← Option.not_isSome]
+    cases Placement.validate (limit s) (charge s) offered offered initial (items s) (choices p) <;> rfl
 
 private abbrev Held := Finset Allocation
 
@@ -347,10 +334,8 @@ private def extend (held : Held) (x : Selection) : Held :=
 private theorem add_exact {s : Snapshot} {loads : Loads s} {held : Held} {x : Selection}
     (totals : Totals s loads held) (fresh : some x ∉ held) :
     Totals s (addLoad s loads x) (extend held x) := by
-  have apart : Disjoint held (proposal x).allocations.toFinset := by
-    simp [proposal, Finset.disjoint_singleton_right, fresh]
   intro i
-  rw [extend, Capacity.load_union (charge s ()) apart]
+  rw [extend, Capacity.load_union (charge s ()) (proposal_disjoint fresh)]
   simp [addLoad, totals i, Capacity.load, proposal]
 
 private theorem canPlace_iff {s : Snapshot} {loads : Loads s} {held : Held} {x : Selection}
@@ -359,15 +344,13 @@ private theorem canPlace_iff {s : Snapshot} {loads : Loads s} {held : Held} {x :
       (Reservation.State.reserve (limit s) (charge s) offered offered
         ⟨held, ()⟩ (proposal x)).1 = true := by
   rw [Reservation.State.reserve_succeeds_iff]
-  have apart : Disjoint held (proposal x).allocations.toFinset := by
-    simp [proposal, Finset.disjoint_singleton_right, fresh]
-  simp only [Reservation.State.admissible, apart, offered, true_and, canPlace, decide_eq_true_eq]
-  have singleton : (proposal x).allocations.Nodup := by simp [proposal]
-  simp only [singleton, true_and]
+  simp only [Reservation.State.admissible, proposal_disjoint fresh, offered, true_and, canPlace,
+    decide_eq_true_eq, show (proposal x).allocations.Nodup from List.nodup_singleton _]
   apply forall_congr'
   intro i
-  rw [← show (addLoad s loads x)[i.val] =
-    Capacity.load (charge s ()) (held ∪ (proposal x).allocations.toFinset) i from add_exact totals fresh i]
+  have total := add_exact totals fresh i
+  unfold extend at total
+  rw [← total]
   simp [addLoad]
 
 private theorem pick_exact {s : Snapshot} {loads : Loads s} {held : Held}
@@ -378,75 +361,61 @@ private theorem pick_exact {s : Snapshot} {loads : Loads s} {held : Held}
       (pick s loads r).map fun a =>
         let x : Selection := ⟨r.id, r.kind, a⟩
         (proposal x, ⟨extend held x, ()⟩) := by
-  simp only [Placement.firstAlternative, workItem, pick]
-  induction r.alternatives.toList with
-  | nil => rfl
-  | cons a rest ih =>
-    simp only [List.map_cons, List.findSome?_cons, List.find?_cons]
-    by_cases fits : canPlace s loads ⟨r.id, r.kind, a⟩ = true
-    · have permitted := (canPlace_iff totals (fresh a)).mp fits
-      simp only [fits, permitted, ite_true, Option.map_some]
-      rw [Reservation.State.reserve_state_of_success _ _ _ _ _ _ permitted]
-      rfl
-    · have denied := mt (canPlace_iff totals (fresh a)).mpr fits
-      simpa [fits, denied] using ih
+  rw [Placement.firstAlternative, workItem, pick, List.findSome?_map, ← Array.find?_toList,
+    List.find?_eq_findSome?_guard, List.map_findSome?]
+  congr 1
+  funext a
+  simp only [Function.comp_apply, Option.guard, canPlace_iff totals (fresh a)]
+  split
+  · rename_i accepted
+    rw [Reservation.State.reserve_state_of_success _ _ _ _ _ _ accepted]; rfl
+  · rfl
 
--- Totals mirror the simulated reservation state. The index tracks selected
--- work, so an unselected request also has no allocation in the held set.
+-- No remaining request has been selected or allocated by the simulation.
+-- A successful choice preserves this because the request IDs are unique.
 private theorem scan_exact (s : Snapshot) (rs : List Request)
-    (loads : Loads s) (seen : Std.HashSet String) (out : Array Selection)
-    (held : Held) (selected : Finset String)
-    (totals : Totals s loads held)
-    (names : ∀ key, key ∈ seen ↔ key ∈ selected)
-    (covered : ∀ x, some x ∈ held → x.requestId ∈ selected) :
-    (scan s loads seen out rs).toList =
+    (loads : Loads s) (out : Array Selection) (held : Held) (selected : Finset String)
+    (totals : Totals s loads held) (unique : (rs.map Request.id).Nodup)
+    (fresh : ∀ r ∈ rs, r.id ∉ selected ∧ ∀ a, some (Selection.mk r.id r.kind a) ∉ held) :
+    (rs.foldl (place s) (loads, out)).2.toList =
       out.toList ++ (Placement.planFrom (limit s) (charge s) offered offered
         ⟨held, ()⟩ selected (rs.map workItem)).choices.map (·.2.claim) := by
-  induction rs generalizing loads seen out held selected with
-  | nil => simp [scan, Placement.planFrom]
+  induction rs generalizing loads out held selected with
+  | nil => simp [Placement.planFrom]
   | cons r rs ih =>
-    rw [scan, List.map_cons, Placement.planFrom]
-    have key : (workItem r).work = r.id := rfl
-    simp only [key, names]
-    split
-    · exact ih _ _ _ _ _ totals names covered
-    · rename_i missed
-      have fresh : ∀ a, some (Selection.mk r.id r.kind a) ∉ held :=
-        fun _ member => missed (covered _ member)
-      rw [pick_exact totals r fresh]
-      cases h : pick s loads r with
-      | none => exact ih _ _ _ _ _ totals names covered
-      | some a =>
-        let x := Selection.mk r.id r.kind a
-        have more : ∀ k, k ∈ seen.insert r.id ↔ k ∈ insert r.id selected := by
-          intro k
-          rw [Std.HashSet.mem_insert, beq_iff_eq, names, Finset.mem_insert, eq_comm]
-        have still : ∀ y, some y ∈ extend held x → y.requestId ∈ insert r.id selected := by
-          intro y member
-          simp only [extend, proposal, List.toFinset_cons, List.toFinset_nil,
-            Finset.mem_union, Finset.mem_insert, Finset.notMem_empty, or_false, Option.some.injEq] at member
-          rcases member with old | rfl
-          · exact Finset.mem_insert_of_mem (covered y old)
-          · exact Finset.mem_insert_self _ _
-        have rest := ih _ _ (out.push x) _ _ (add_exact totals (fresh a)) more still
-        simpa [x, proposal] using rest
+    rw [List.map_cons, List.nodup_cons] at unique
+    rw [List.forall_mem_cons] at fresh
+    rw [List.foldl_cons, place, List.map_cons, Placement.planFrom, show (workItem r).work = r.id from rfl,
+      ite_eq_right fresh.1.1, pick_exact totals r fresh.1.2]
+    cases pick s loads r with
+    | none => exact ih _ _ _ _ totals unique.2 fresh.2
+    | some a =>
+      let x := Selection.mk r.id r.kind a
+      have rest := ih _ (out.push x) _ (insert r.id selected)
+        (add_exact totals (fresh.1.2 a)) unique.2 (by
+          intro y hy
+          have other : y.id ≠ r.id := fun e => unique.1 (List.mem_map.mpr ⟨_, hy, e⟩)
+          simpa [extend, proposal, other] using fresh.2 y hy)
+      simpa [x, proposal] using rest
 
-private theorem scan_interpret (s : Snapshot) :
-    scan s (Vector.ofFn fun i => s.resources[i.val].held) ∅ #[] s.requests.toList =
+private theorem scan_interpret (s : Snapshot) (schema : check s = .ok ()) :
+    (s.requests.foldl (place s) (Vector.ofFn fun i => s.resources[i.val].held, #[])).2 =
       (interpret s).selected := by
   apply Array.toList_inj.mp
   have totals : Totals s (Vector.ofFn fun i => s.resources[i.val].held) initial.held := by
     intro i
     simp [initial, Capacity.load, charge]
-  have exactScan := scan_exact s s.requests.toList _ ∅ #[] initial.held ∅ totals
-    (by simp) (by simp [initial])
+  have exactScan := scan_exact s s.requests.toList _ #[] initial.held ∅ totals
+    (checked_requests s schema) (by simp [initial])
   simpa [interpret, simulate, Placement.plan, items, initial] using exactScan
 
 /-- Compiled snapshot planning preserves the full reference result, including
 schema errors, skipped requests and the first fitting choice at every tie. -/
 @[csimp] public theorem plan_eq_fast : @plan = @planFast := by
   funext s
-  simp only [plan, planFast, scan_interpret]
-  rfl
+  unfold plan planFast
+  cases schema : check s with
+  | error _ => rfl
+  | ok u => cases u; simp only [scan_interpret s schema]; rfl
 
 end Hydra.Scheduler.Snapshot

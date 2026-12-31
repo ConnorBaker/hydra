@@ -16,4 +16,16 @@ open Hydra.Completion.ResourceReservation (Binding)
   let expected ← decode binding.work
   return (binding.work, expected)
 
+/-- What the named request selected. Keep the original charged descriptor,
+not a caller-provided path or a second copy of its inner work. -/
+public structure Selection where
+  descriptor : String
+  expected : Expected
+  decoded : ∃ work, interpret descriptor = .ok (work, expected)
+
+public def select (descriptor : String) : Except String Selection :=
+  match h : interpret descriptor with
+  | .error reason => .error reason
+  | .ok (work, expected) => .ok ⟨descriptor, expected, work, h⟩
+
 end Hydra.Agent.LaunchDescriptor.NamedCapacity

@@ -15,27 +15,12 @@ public section
 
 namespace Hydra.Controller.JobsetRunRegistry.Grpc
 
-open Hydra.Transport.Proto (CanonicalCodec fieldBytes)
+open Hydra.Transport.Proto (fieldBytes)
 open Proto.Wire (Field WireType)
 
 abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 
 abbrev Entry := ByteArray × Run ByteArray ByteArray
-
-/-- A blocked operation returns before constructing the backend action. -/
-def guardScope (allows : ByteArray → Bool) (scope : ByteArray) (act : Unit → IO α) : IO α :=
-  if allows scope then act () else throw (IO.userError "jobset scope belongs to another trigger registry")
-
-/-- Apply the same policy to every registration and observation. A foreign
-scope is never an empty history, even for a previously unseen token. -/
-def restrictScopes (allows : ByteArray → Bool) (registry : ByteRegistry) : ByteRegistry :=
-  { registry with
-    ensure := fun scope key submission candidate =>
-      guardScope allows scope fun _ => registry.ensure scope key submission candidate
-    lookup := fun scope key => guardScope allows scope fun _ => registry.lookup scope key
-    latest := fun scope => guardScope allows scope fun _ => registry.latest scope
-    inventory := fun scope => guardScope allows scope fun _ => registry.inventory scope
-    page := fun scope after limit => guardScope allows scope fun _ => registry.page scope after limit }
 
 /-- Row ceiling for Page in the v1 wire protocol. Oversized replies fail whole. -/
 @[expose] def maxPageSize : Nat := 256
@@ -73,25 +58,23 @@ def Method.name : Method → String
   | .page => "Page"
   | .inventory => "Inventory"
 
-/-- Decoded request payload for a `JobsetRunRegistry` call. -/
-inductive Command where
-  /-- Register `trigger` with `request` and `candidate`. -/
-  | register (trigger request candidate : ByteArray)
-  /-- Lookup a single `trigger`. -/
-  | lookup (trigger : ByteArray)
-  /-- Read the latest registration in the scope. -/
-  | latest
-  /-- Read at most `limit` registrations strictly after `after`. -/
-  | page (after : UInt64) (limit : Nat)
-  /-- Read all registrations in the scope. -/
-  | inventory
+/-- A decoded command belongs to exactly one route. In particular, Latest
+and Inventory have the same wire payload but different answers. -/
+inductive Command : Method → Type where
+  | register (trigger request candidate : ByteArray) : Command .register
+  | lookup (trigger : ByteArray) : Command .lookup
+  | latest : Command .latest
+  | page (after : UInt64) (limit : Nat) : Command .page
+  | inventory : Command .inventory
 
-def Command.method : Command → Method
-  | .register .. => .register
-  | .lookup _ => .lookup
-  | .latest => .latest
-  | .page .. => .page
-  | .inventory => .inventory
+/-- The value at the registry port, before reply encoding or after validation. -/
+abbrev Reply : Method → Type
+  | .register => Registration ByteArray ByteArray
+  | .lookup => Option (Run ByteArray ByteArray)
+  | .latest => Option Entry
+  | .page | .inventory => Array Entry
+
+variable {m : Method}
 
 /-- Wire result tag for a `JobsetRunRegistry` reply. -/
 inductive Result where
@@ -171,7 +154,7 @@ private def decodeShape (bytes : ByteArray) (shape : Shape) (repeated : Option N
 private def encodeScope (authority scope : ByteArray) : ByteArray :=
   fieldBytes 1 authority ++ fieldBytes 2 scope
 
-def encodeCommand (authority scope : ByteArray) (command : Command) : ByteArray :=
+def encodeCommand (authority scope : ByteArray) (command : Command m) : ByteArray :=
   let bytes := encodeScope authority scope
   match command with
   | .register trigger request candidate =>
@@ -182,7 +165,7 @@ def encodeCommand (authority scope : ByteArray) (command : Command) : ByteArray 
     let bytes := Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes 6 after
     Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes 7 (min limit maxPageSize).toUInt64
 
-def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArray × ByteArray × Command) := do
+def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArray × ByteArray × Command method) := do
   let shape := match method with
     | .register => scopeShape ++ #[(3, .lengthDelimited), (4, .lengthDelimited), (5, .lengthDelimited)]
     | .lookup => scopeShape.push (3, .lengthDelimited)
@@ -190,14 +173,14 @@ def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArr
     | .page => scopeShape ++ #[(6, .varint), (7, .varint)]
   let fields ← decodeShape bytes shape
   let fieldBytesOrEmpty n := (Proto.Wire.fieldBytes? fields n).getD ByteArray.empty
-  let command ← match method with
-    | .register => pure (.register (fieldBytesOrEmpty 3) (fieldBytesOrEmpty 4) (fieldBytesOrEmpty 5))
-    | .lookup => pure (.lookup (fieldBytesOrEmpty 3))
-    | .latest => pure .latest
-    | .inventory => pure .inventory
-    | .page => pure (.page
+  let command : Command method := match method with
+    | .register => .register (fieldBytesOrEmpty 3) (fieldBytesOrEmpty 4) (fieldBytesOrEmpty 5)
+    | .lookup => .lookup (fieldBytesOrEmpty 3)
+    | .latest => .latest
+    | .inventory => .inventory
+    | .page => .page
         ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 6).getD 0)
-        (min ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 7).getD 0).toNat maxPageSize))
+        (min ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 7).getD 0).toNat maxPageSize)
   return (fieldBytesOrEmpty 1, fieldBytesOrEmpty 2, command)
 
 private def encodeEntry (entry : Entry) : ByteArray :=
@@ -230,32 +213,72 @@ def decodeReply (authority scope : ByteArray) (bytes : ByteArray) : Except Strin
   let entries ← (fields.filter (·.number == 4)).mapM (decodeEntry ∘ Field.payload)
   return (result, entries)
 
-def execute (registry : ByteRegistry) (scope : ByteArray) : Command → IO (Result × Array Entry)
-  | .register trigger request candidate => do
-    match ← registry.ensure scope trigger request candidate with
-    | .accepted run => return (.accepted, #[(trigger, run)])
-    | .replayed run => return (.replayed, #[(trigger, run)])
-    | .conflict => return (.conflict, #[])
-    | .exhausted => return (.exhausted, #[])
-  | .lookup trigger => return (.observed, (← registry.lookup scope trigger).toArray.map (trigger, ·))
-  | .latest => return (.observed, (← registry.latest scope).toArray)
-  | .inventory => return (.observed, ← registry.inventory scope)
-  | .page after limit => do
-    if registry.pageCeiling.any (fun cap => cap.val < limit) then
-      throw (IO.userError "trigger registry cannot serve the requested page width")
-    return (.observed, ← registry.page scope after limit)
+/-- Invoke exactly the selected port. Do not cap or reinterpret its arguments. -/
+@[inline, expose] def port (registry : ByteRegistry) (scope : ByteArray) : Command m → IO (Reply m)
+  | .register trigger request candidate => registry.ensure scope trigger request candidate
+  | .lookup trigger => registry.lookup scope trigger
+  | .latest => registry.latest scope
+  | .page after limit => registry.page scope after limit
+  | .inventory => registry.inventory scope
+
+/-- The five projections of a v1 client, including its advertised Page ceiling.
+Inline before lifting closures so that forwarding through `port` does not
+allocate another command or dispatch on it on each retry. -/
+@[macro_inline, expose] def clientPorts
+    (invoke : ∀ {method}, ByteArray → Command method → IO (Reply method)) : ByteRegistry where
+  ensure scope trigger submission candidate := invoke scope (.register trigger submission candidate)
+  lookup scope trigger := invoke scope (.lookup trigger)
+  latest scope := invoke scope .latest
+  inventory scope := invoke scope .inventory
+  pageCeiling := some ⟨maxPageSize, by decide⟩
+  page scope after limit := invoke scope (.page after limit)
+
+/-- A blocked operation returns before constructing the backend action. -/
+@[inline] def guardScope (allows : ByteArray → Bool) (scope : ByteArray) (act : Unit → IO α) : IO α :=
+  if allows scope then act () else throw (IO.userError "jobset scope belongs to another trigger registry")
+
+/-- Guard the five RPCs before invoking storage. Leave the provider's own
+ceiling and optional (non-RPC) multi-scope operation untouched. -/
+def restrictScopes (allows : ByteArray → Bool) (registry : ByteRegistry) : ByteRegistry :=
+  { clientPorts (fun scope command =>
+      guardScope allows scope fun _ => port registry scope command) with
+    pageCeiling := registry.pageCeiling
+    inventoryScopes? := registry.inventoryScopes? }
+
+/-- A provider can refuse a decoded width before doing any IO. -/
+def tooWide (registry : ByteRegistry) : Command m → Bool
+  | .page _ limit => registry.pageCeiling.any (fun cap => cap.val < limit)
+  | _ => false
+
+def execute (registry : ByteRegistry) (scope : ByteArray) (command : Command m) : IO (Reply m) :=
+  if tooWide registry command then throw (IO.userError "trigger registry cannot serve the requested page width")
+  else port registry scope command
+
+/-- Per-command reply shape. Only Register and Lookup need the caller's trigger. -/
+def pack : Command m → Reply m → Result × Array Entry
+  | .register trigger .., .accepted run => (.accepted, #[(trigger, run)])
+  | .register trigger .., .replayed run => (.replayed, #[(trigger, run)])
+  | .register .., .conflict => (.conflict, #[])
+  | .register .., .exhausted => (.exhausted, #[])
+  | .lookup trigger, answer => (.observed, (answer.map (trigger, ·)).toArray)
+  | .latest, answer => (.observed, answer.toArray)
+  | .inventory, rows | .page .., rows => (.observed, rows)
+
+def encodeAnswer (authority scope : ByteArray) (command : Command m) (answer : Reply m) : Except String ByteArray :=
+  let (result, entries) := pack command answer
+  encodeReply authority scope result entries
 
 /-- Typed `UnaryHandlerSpec` for a `JobsetRunRegistry` method. Incremental
 `maxReplyBytes` checking runs in `encodeReply` inside `action`. -/
 def handleSpec (authority : ByteArray) (registry : ByteRegistry) (method : Method) :
-    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × ByteArray × Command) ByteArray where
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × ByteArray × Command method) ByteArray where
   decode := method.decode
   action := fun (requested, scope, command) => do
     unless !authority.isEmpty && requested == authority do
       return .error { code := .failedPrecondition, message := "different trigger registry authority" }
     Hydra.Transport.Grpc.checkedAction (execute registry scope command)
-        "trigger registry operation could not be confirmed" fun (result, entries) =>
-      (encodeReply authority scope result entries).mapError .resourceExhausted
+        "trigger registry operation could not be confirmed" fun answer =>
+      (encodeAnswer authority scope command answer).mapError .resourceExhausted
   encode := id
   maxRequestBytes := some maxRequestBytes
 
@@ -278,127 +301,92 @@ def register (server : _root_.Grpc.Server) (authority : ByteArray) (registry : B
 def registerHandler (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.UnaryHandler :=
   handle authority registry .register
 
-/-- Encode one port observation with the scoped trigger that elicited it.
-A size refusal can occur after a successful registration. -/
-def encodeRegistration (authority scope trigger : ByteArray) :
-    Registration ByteArray ByteArray → Except String ByteArray
-  | .accepted run => encodeReply authority scope .accepted #[(trigger, run)]
-  | .replayed run => encodeReply authority scope .replayed #[(trigger, run)]
-  | .conflict => encodeReply authority scope .conflict #[]
-  | .exhausted => encodeReply authority scope .exhausted #[]
-
-/-- Failure to observe the port is distinct from each definitive receipt. -/
-def registrationResponse (authority scope trigger : ByteArray)
-    (answer : Except IO.Error (Registration ByteArray ByteArray)) : ByteArray × _root_.Grpc.Status :=
-  match answer with
-  | .error _ => (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed")
-  | .ok receipt =>
-    match encodeRegistration authority scope trigger receipt with
-    | .ok encoded => (encoded, .ok)
-    | .error message => (ByteArray.empty, .resourceExhausted message)
-
 /-- Apply the encoded receive budget before peer half-close and dispatch unary handlers. -/
 def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig) : IO Unit :=
   Hydra.Transport.Grpc.serveUnaryH2c config.host config.port maxRequestBytes server
 
 def receive (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
-    (scope : ByteArray) (command : Command) :
+    (scope : ByteArray) (command : Command m) :
     IO ByteArray := do
   let request := encodeCommand authority scope command
   unless !authority.isEmpty && request.size ≤ maxRequestBytes do
     throw (IO.userError "empty trigger registry authority or oversized request")
   let ep ← endpoint
   Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
-    ⟨service, command.method.name, "trigger registry", maxReplyBytes, maxReceivedWireBytes⟩
+    ⟨service, m.name, "trigger registry", maxReplyBytes, maxReceivedWireBytes⟩
     ep (← ep.deadline) request resolve
 
+-- Stop on the first duplicate without materializing an inventory as a list.
+@[inline] private def remember (key : Entry → α) [BEq α] [Hashable α]
+    (seen : Std.HashSet α) (row : Entry) : Option (Std.HashSet α) :=
+  let (present, next) := seen.containsThenInsert (key row)
+  if present then none else some next
+
+@[inline] private def unique (key : Entry → α) [BEq α] [Hashable α] (rows : Array Entry) : Bool :=
+  (rows.foldlM (remember key) ∅).isSome
+
+/-- Both identities must be unique even in an unordered inventory. -/
+def distinct (rows : Array Entry) : Bool :=
+  unique Prod.fst rows && unique (·.2.attempt.invocation) rows
+
+private def ordered (after : UInt64) (rows : Array Entry) : Bool :=
+  (rows.foldlM (fun cursor row =>
+    let next := row.2.attempt.invocation
+    if cursor < next then some next else none) after).isSome
+
+@[inline] private def observed : Result × Array Entry → Except String (Array Entry)
+  | (.observed, rows) => .ok rows
+  | _ => .error "trigger registry read returned a write receipt"
+
+@[inline] private def point (rows : Array Entry) (invalid : String) : Except String (Option Entry) :=
+  if rows.size ≤ 1 then .ok rows[0]? else .error invalid
+
+@[inline] private def single (wire : Result × Array Entry) : Except String (Option Entry) := do
+  point (← observed wire) "trigger registry point read returned several receipts"
+
+/-- Interpret one decoded envelope. A replay need not bind the new candidate.
+Page order already excludes duplicate invocations; inventory has no such order. -/
+def accept : Command m → Result × Array Entry → Except String (Reply m)
+  | .register trigger submission candidate, wire => do
+    let exactRun := fun (entry : Entry) => entry.1 == trigger && entry.2.request == submission
+    let invalid := "invalid trigger registry registration reply"
+    match wire.1, ← point wire.2 invalid with
+    | .accepted, some entry =>
+      unless exactRun entry do throw "trigger registry reply changed the exact submission"
+      unless entry.2.binding == candidate do throw "fresh trigger registry reply changed the candidate binding"
+      return .accepted entry.2
+    | .replayed, some entry =>
+      unless exactRun entry do throw "trigger registry reply changed the exact submission"
+      return .replayed entry.2
+    | .conflict, none => return .conflict
+    | .exhausted, none => return .exhausted
+    | _, _ => throw invalid
+  | .lookup trigger, wire => do
+    let some (received, run) ← single wire | return none
+    unless received == trigger do throw "trigger registry reply changed the trigger"
+    return some run
+  | .latest, wire => single wire
+  | .inventory, wire => do
+    let rows ← observed wire
+    unless distinct rows do throw "trigger registry repeated a trigger or invocation"
+    return rows
+  | .page after limit, wire => do
+    let rows ← observed wire
+    unless rows.size ≤ min limit maxPageSize do throw "trigger registry returned more than the requested page"
+    unless ordered after rows do throw "trigger registry page is not ordered after the exclusive cursor"
+    unless unique Prod.fst rows do throw "trigger registry repeated a trigger or invocation"
+    return rows
+
 def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
-    (scope : ByteArray) (command : Command) :
-    IO (Result × Array Entry) := do
-  let response ← receive authority endpoint resolve scope command
-  IO.ofExcept (decodeReply authority scope response)
+    (scope : ByteArray) (command : Command m) : IO (Reply m) := do
+  let body ← receive authority endpoint resolve scope command
+  IO.ofExcept (decodeReply authority scope body >>= accept command)
 
-def validRegistration (trigger submission : ByteArray) (entry : Entry) : IO Unit := do
-  unless entry.1 == trigger && entry.2.request == submission do
-    throw (IO.userError "trigger registry reply changed the exact submission")
-
-def observed (call : IO (Result × Array Entry)) : IO (Array Entry) := do
-  let (.observed, entries) ← call | throw (IO.userError "trigger registry read returned a write receipt")
-  return entries
-
--- The same scope can have many rows. Avoid a quadratic comparison of
--- trigger bytes on an inventory larger than the normal recovery page.
-
-def uniqueBy {α β : Type} [BEq β] [Hashable β] (key : α → β)
-    (seen : Std.HashSet β) : List α → Bool
-  | [] => true
-  | row :: rows => !seen.contains (key row) && uniqueBy key (seen.insert (key row)) rows
-
-/-- Check the two identities in one scope, allowing arbitrary inventory order. -/
-def distinct (rows : Array (ByteArray × Run ByteArray ByteArray)) : Bool :=
-  uniqueBy Prod.fst ∅ rows.toList && uniqueBy (fun r => r.2.attempt.invocation) ∅ rows.toList
-
-def checkBatch (rows : Array Entry) : IO (Array Entry) := do
-  unless distinct rows do throw (IO.userError "trigger registry repeated a trigger or invocation")
-  return rows
-
-def single (call : IO (Result × Array Entry)) : IO (Option Entry) := do
-  match ← observed call with
-  | #[] => return none
-  | #[entry] => return some entry
-  | _ => throw (IO.userError "trigger registry point read returned several receipts")
-
-/-- Use the same backend-neutral registry interface over native gRPC. The
-resolver chooses a physical listener of one trusted logical authority for
-each call. Preserve that history across endpoint changes. An exception
-supplies no registration result. Repeat the exact trigger to recover it. -/
+/-- Resolve a listener of one trusted logical authority for each call.
+Preserve that history across endpoint changes. An exception supplies no
+registration result. Repeat the exact trigger to recover it. -/
 def client (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) : ByteRegistry :=
-  let request := call authority endpoint resolve
-  {
-    ensure := fun scope trigger submission candidate => do
-      match ← request scope (.register trigger submission candidate) with
-      | (.accepted, #[entry]) =>
-        validRegistration trigger submission entry
-        unless entry.2.binding == candidate do
-          throw (IO.userError "fresh trigger registry reply changed the candidate binding")
-        return .accepted entry.2
-      | (.replayed, #[entry]) =>
-        validRegistration trigger submission entry
-        return .replayed entry.2
-      | (.conflict, #[]) => return .conflict
-      | (.exhausted, #[]) => return .exhausted
-      | _ => throw (IO.userError "invalid trigger registry registration reply")
-    lookup := fun scope trigger => do
-      let entry ← single (request scope (.lookup trigger))
-      entry.mapM fun (received, run) => do
-        unless received == trigger do throw (IO.userError "trigger registry reply changed the trigger")
-        return run
-    latest := fun scope => single (request scope .latest)
-    inventory := fun scope => observed (request scope .inventory) >>= checkBatch
-    pageCeiling := some ⟨maxPageSize, by decide⟩
-    page := fun scope after limit => do
-      let entries ← observed (request scope (.page after limit))
-      unless entries.size ≤ min limit maxPageSize do
-        throw (IO.userError "trigger registry returned more than the requested page")
-      let mut cursor := after
-      for (_, run) in entries do
-        unless cursor < run.attempt.invocation do
-          throw (IO.userError "trigger registry page is not ordered after the exclusive cursor")
-        cursor := run.attempt.invocation
-      checkBatch entries
-  }
-
-def entriesFor (trigger : ByteArray) :
-    Registration ByteArray ByteArray → Result × Array Entry
-  | .accepted run => (.accepted, #[(trigger, run)])
-  | .replayed run => (.replayed, #[(trigger, run)])
-  | .conflict => (.conflict, #[])
-  | .exhausted => (.exhausted, #[])
-
-/-- Codec agreement for this one receipt. Refusals carry no row. -/
-def DecodesRegistration (authority scope trigger body : ByteArray)
-    (answer : Registration ByteArray ByteArray) : Prop :=
-  decodeReply authority scope body = .ok (entriesFor trigger answer)
+  clientPorts (call authority endpoint resolve)
 
 end Hydra.Controller.JobsetRunRegistry.Grpc

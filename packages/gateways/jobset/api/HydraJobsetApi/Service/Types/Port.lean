@@ -144,27 +144,10 @@ namespace Hydra.Web.Jobsets
 
 open Hydra.Jobset
 
-/-- Optional stateful or backend-specific overrides layered on top of `defaultParityQuery`. -/
-public structure ParityReadOverlay where
-  storeDir : String := "/nix/store"
-  projects : Std.ExtTreeMap String ProjectInfo compare := {}
-  projectOwner : String := ""
-  evaluationsPaused : IO Bool := pure false
-  includeBuildPendingReasons : Bool := true
-  aggregateConstituents? :
-    Option (String → String → List String → Detail → IO (Array (Selection × Option Status))) := none
-  attemptBindings : InputKey → IO (Array LogAttempt) := fun _ => pure #[]
-  dependencies? : Option (RunDetail → Selection → Build → IO DependencyGraph) := none
-  globalQueue? : Option (Operations → IO GlobalQueueStatus) := none
-  narInfo : String → IO (QueryResult NarInfoObservation) := fun _ => pure .unsupported
-  adminStatus : IO (QueryResult AdminStatus) := pure .unsupported
-  runPendingReasons? : Option (String → String → String → Nat → RunDetail → IO (Array PendingReason)) := none
-  subscribers : InputKey → IO BuildSubscribers := fun key => pure (BuildSubscribers.mkCanonical key #[])
-
 /-- Resolve the historical run before projecting the requested segmented selection. -/
-public def lookupBuild (src : Reads) (key : InputKey) : IO (Option (RunDetail × Build)) := do
+public def lookupBuild (src : Reads) (key : InputKey) : IO (Option Build) := do
   let some d ← src.checkedRun key.project key.name key.epoch key.id | return none
-  return (findBuildBySelection d.run.builds key.selection).map (d, ·)
+  return findBuildBySelection d.run.builds key.selection
 
 /-- Direct build dependency edges reconstructed from a build's declared inputs. -/
 public def defaultDirectEdges (b : Build) : Array DependencyEdge :=
@@ -173,14 +156,6 @@ public def defaultDirectEdges (b : Build) : Array DependencyEdge :=
   | some di =>
     (di.sources.map fun s => ⟨b.derivationPath, s, .directBuild, #[]⟩) ++
     (di.derivations.map fun dep => ⟨b.derivationPath, dep.path, .directBuild, dep.outputs⟩)
-
-private def buildRepro (d : RunDetail) (sel : Selection) (b : Build) : BuildReproduction :=
-  {
-    project := d.project, name := d.name, epoch := d.epoch, runId := d.run.id
-    selection := sel, derivationPath := b.derivationPath
-    command := s!"nix-store --realise {b.derivationPath}"
-    inputs := b.declaredInputs.elim #[] declaredInputPaths, substituters := #[]
-  }
 
 /-- Match each configured output against its first exact build, retaining duplicates. -/
 public def evaluatedSelections (selections : Array Selection) (builds : Array Build) : Array EvaluatedJobRow :=
@@ -196,20 +171,41 @@ public def workersOfMachines (machines : Array Machine) : Array WorkerHealth :=
 /-- Collect pending and running builds across jobset operation summaries into
 1-indexed queue entries, optionally decorating each row with priority and pending reason. -/
 public def activeJobsetQueueEntries (ops : Operations)
-    (decorate : Summary → String → Nat → BuildSummary → Int × Option PendingReason :=
-      fun _ _ _ _ => (0, none)) : Array GlobalQueueEntry :=
+    (decorate : InputKey → BuildSummary → Int × Option PendingReason := fun _ _ => (0, none)) : Array GlobalQueueEntry :=
   Id.run do
     let mut entries : Array GlobalQueueEntry := #[]
     for row in ops.jobsets do
-      if let (some ep, some rid, some act) := (row.epoch, row.runId, row.activity) then
-        for b in act.builds do
-          if b.status == .pending || b.status == .running then
-            let (priority, pendingReason) := decorate row ep rid b
-            entries := entries.push {
-              position := entries.size + 1, project := row.project, name := row.name
-              epoch := ep, runId := rid, selection := b.selection, status := b.status
-              priority, worker := b.worker, pendingReason }
+      let some (.observed rid ep act) := row.latest | continue
+      for b in act.builds do
+        unless b.status.isOpen do continue
+        let key : InputKey := ⟨row.project, row.name, ep, rid, b.selection⟩
+        let (priority, pendingReason) := decorate key b
+        entries := entries.push {
+          key := key.parity, position := entries.size + 1, status := b.status
+          priority, worker := b.worker, pendingReason }
     return entries
+
+/-- Backend-specific observations. Aggregate, dependency and queue handlers receive
+only the inputs selected by the common read path and default to its ordinary views. -/
+public structure ParityReadOverlay where
+  storeDir : String := "/nix/store"
+  projects : Std.ExtTreeMap String ProjectInfo compare := {}
+  projectOwner : String := ""
+  evaluationsPaused : IO Bool := pure false
+  includeBuildPendingReasons : Bool := true
+  runPendingReasons? : Option (RunDetail → IO (Array PendingReason)) := none
+  aggregateConstituents : List String → Array Build → IO (Array (Selection × Option Status)) :=
+    fun job builds => pure <| builds.filterMap fun b =>
+      if b.selection.name == job then some (b.selection, some b.status) else none
+  attemptBindings : InputKey → IO (Array LogAttempt) := fun _ => pure #[]
+  dependencies : InputKey → Build → IO DependencyGraph := fun key b => pure {
+    key := key.parity, derivationPath := b.derivationPath, outputPath := b.outputPath
+    direct := defaultDirectEdges b, runtimeReferences := b.outputPath.toArray }
+  globalQueue : Operations → IO GlobalQueueStatus := fun ops => pure {
+    paused := false, entries := activeJobsetQueueEntries ops, workers := workersOfMachines ops.machines }
+  narInfo : String → IO (QueryResult NarInfoObservation) := fun _ => pure .unsupported
+  adminStatus : IO (QueryResult AdminStatus) := pure .unsupported
+  subscribers : InputKey → IO BuildSubscribers := fun key => pure (BuildSubscribers.mkCanonical key #[])
 
 /-- Keep stored occurrences and append only the first new occurrence of each live jobset. -/
 private def mergeJobsets (info : ProjectInfo) (live : Array String) : ProjectInfo :=
@@ -226,7 +222,7 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
       projects := projects.insert name (mergeJobsets info (rows.map Summary.name))
     return .found projects.valuesArray
   | .project name => do
-    let live := ((← src.list).filter (·.project == name)).map Summary.name
+    let live := (← src.list).filterMap fun row => if row.project == name then some row.name else none
     if let some info := overlay.projects[name]? then return .found (mergeJobsets info live)
     if live.isEmpty then return .notFound
     return .found { name, displayName := name, owner := overlay.projectOwner, jobsets := live }
@@ -241,7 +237,7 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
     let mut reasons : Array PendingReason := #[]
     if paused && (d.run.evaluation.status == .pending || d.run.status == .pending) then
       reasons := reasons.push .evaluationsPaused
-    if d.run.evaluation.status == .pending || d.run.evaluation.status == .running then
+    if d.run.evaluation.status.isOpen then
       reasons := reasons.push .awaitingEvaluator
     if overlay.includeBuildPendingReasons then
       for b in d.run.builds do
@@ -252,7 +248,7 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
             reasons := reasons.push (.awaitingWorker w)
         | _ => pure ()
     if let some extra := overlay.runPendingReasons? then
-      reasons := reasons ++ (← extra p n e id d)
+      reasons := reasons ++ (← extra d)
     let pubs := d.run.builds.filterMap fun b => b.publication.map (b.selection, ·)
     return .found {
       project := d.project, name := d.name, epoch := d.epoch, id := d.run.id
@@ -267,11 +263,7 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
     return .found (evaluatedSelections d.selections (d.latest.elim #[] Run.builds))
   | .aggregateConstituents p n job => do
     let some d ← src.read p n | return .notFound
-    let cs ← match overlay.aggregateConstituents? with
-      | some custom => custom p n job d
-      | none =>
-        pure <| (d.latest.map (·.builds) |>.getD #[]).filterMap fun b =>
-          if b.selection.name == job then some (b.selection, some b.status) else none
+    let cs ← overlay.aggregateConstituents job (d.latest.elim #[] Run.builds)
     return .found { project := p, name := n, aggregate := job, constituents := cs }
   | .jobAnalytics p n job => do
     let some h ← src.history p n | return .notFound
@@ -287,10 +279,9 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
               pts := pts.push { epoch := ep, runId := run.id, status := b.status, elapsedMs := elapsed }
     return .found { project := p, name := n, job, points := pts }
   | .stepProgress key => do
-    let some (_, b) ← lookupBuild src key | return .notFound
+    let some b ← lookupBuild src key | return .notFound
     return .found {
-      project := key.project, name := key.name, epoch := key.epoch, id := key.id, selection := key.selection
-      live := b.status == .running, activities := b.activities.getD #[]
+      key, live := b.status == .running, activities := b.activities.getD #[]
       attemptBindings := ← overlay.attemptBindings key }
   | .compareSteps base target => do
     let some bd ← src.checkedRun base.project base.name base.epoch base.id | return .notFound
@@ -298,31 +289,20 @@ public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) 
     let some bb := findBuildBySelection bd.run.builds base.selection | return .notFound
     let some tb := findBuildBySelection td.run.builds target.selection | return .notFound
     return .found (compareBuildSteps (bb.activities.getD #[]) (tb.activities.getD #[]))
-  | .globalQueue => do
-    let ops ← src.operations
-    if let some custom := overlay.globalQueue? then
-      return .found (← custom ops)
-    return .found {
-      paused := false
-      entries := activeJobsetQueueEntries ops
-      workers := workersOfMachines ops.machines }
+  | .globalQueue => return .found (← overlay.globalQueue (← src.operations))
   | .dependencies key => do
-    let some (d, b) ← lookupBuild src key | return .notFound
-    match overlay.dependencies? with
-    | some custom => return .found (← custom d key.selection b)
-    | none =>
-      return .found {
-        project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
-        derivationPath := b.derivationPath, outputPath := b.outputPath
-        direct := defaultDirectEdges b, runtimeReferences := b.outputPath.toArray }
+    let some b ← lookupBuild src key | return .notFound
+    return .found (← overlay.dependencies key b)
   | .reproduction key => do
-    let some (d, b) ← lookupBuild src key | return .notFound
-    return .found (buildRepro d key.selection b)
+    let some b ← lookupBuild src key | return .notFound
+    return .found {
+      key := key.parity, derivationPath := b.derivationPath
+      command := s!"nix-store --realise {b.derivationPath}"
+      inputs := b.declaredInputs.elim #[] declaredInputPaths }
   | .products key => do
-    let some (_, b) ← lookupBuild src key | return .notFound
+    let some b ← lookupBuild src key | return .notFound
     return .found <| b.outputPath.toArray.map fun path => {
-      project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
-      productType := "nix-build", subtype := key.selection.output
+      key := key.parity, productType := "nix-build", subtype := key.selection.output
       nameLabel := String.intercalate "." key.selection.name, storePath := path }
   | .channels p js => do
     let summaries ← src.list

@@ -87,14 +87,8 @@ def Route.open (route : Route) (history : History) : IO Grpc.ByteRegistry := do
   let endpoints ← route.listeners.mapM Listener.endpoint
   let clients := endpoints.map fun endpoint => Grpc.client history.authority (pure endpoint)
   let preferred ← IO.mkRef 0
-  let call := fun {α : Type} (invoke : Grpc.ByteRegistry → IO α) => across clients preferred invoke
-  let registry : Grpc.ByteRegistry := {
-    ensure := fun scope trigger request binding => call fun client => client.ensure scope trigger request binding
-    lookup := fun scope trigger => call fun client => client.lookup scope trigger
-    latest := fun scope => call fun client => client.latest scope
-    inventory := fun scope => call fun client => client.inventory scope
-    pageCeiling := some ⟨Grpc.maxPageSize, by decide⟩
-    page := fun scope after limit => call fun client => client.page scope after limit }
+  let registry := Grpc.clientPorts fun scope command =>
+    across clients preferred fun client => Grpc.port client scope command
   discard (registry.lookup ByteArray.empty ByteArray.empty)
   return registry
 

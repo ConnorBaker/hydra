@@ -20,34 +20,28 @@ the local planner selects it intact, not just the first eligible request. -/
 public theorem plan_all_singletons (s : Snapshot) (xs : List Selection)
     (valid : s.check = .ok ())
     (offered : s.requests.toList = xs.map fun x => ⟨x.requestId, x.kind, #[x.alternative]⟩)
-    (distinct : (xs.map Selection.requestId).Nodup) (capacity : s.bounded xs = true) :
+    (capacity : s.bounded xs.toArray = true) :
     s.plan = .ok ⟨s.id, xs.toArray⟩ := by
-  have scanAll (ys : List Selection) (loads : Loads s) (seen : Std.HashSet String)
-      (out : Array Selection) (fresh : ∀ x ∈ ys, x.requestId ∉ seen)
-      (unique : (ys.map Selection.requestId).Nodup)
+  have scanAll (ys : List Selection) (loads : Loads s) (out : Array Selection)
       (fits : ∀ i : Fin s.resources.size, loads[i.val] +
         (ys.map fun x => s.charge () (some x) i).sum ≤ s.limit () i) :
-      s.scan loads seen out (ys.map fun x => ⟨x.requestId, x.kind, #[x.alternative]⟩) =
-        out ++ ys.toArray := by
-    induction ys generalizing loads seen out with
-    | nil => simp [scan]
+      ((ys.map fun x => (⟨x.requestId, x.kind, #[x.alternative]⟩ : Request)).foldl
+        (place s) (loads, out)).2 = out ++ ys.toArray := by
+    induction ys generalizing loads out with
+    | nil => simp
     | cons x ys ih =>
       simp only [List.map_cons, List.sum_cons] at fits
       have ok : s.canPlace loads x = true := by
         refine decide_eq_true fun i => ?_
         specialize fits i; omega
-      simp only [List.map_cons, List.nodup_cons] at unique
-      rw [List.map_cons, scan, ite_eq_right (fresh x (by simp))]
-      simp only [pick, List.find?_cons, ok]
-      rw [ih _ _ _ _ unique.2]
+      simp only [List.map_cons, List.foldl_cons, place, pick, Array.find?_singleton, ok, ite_true]
+      rw [ih]
       · simp
       · intro i; simpa [addLoad, Nat.add_assoc] using fits i
-      · intro y hy; simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or]
-        exact ⟨fun h => unique.1 (List.mem_map.mpr ⟨_, hy, h.symm⟩), fresh y (by simp [hy])⟩
-  rw [plan_eq_fast, planFast, valid, offered]
-  simp only [bounded, List.all_eq_true, List.mem_finRange, forall_const, decide_eq_true_eq] at capacity
-  simp [scanAll xs (Vector.ofFn fun i => s.resources[i.val].held) ∅ #[]
-    (by simp) distinct (by simpa [limit] using capacity)]
+  simp only [plan_eq_fast, planFast, valid, ← Array.foldl_toList, offered]
+  rw [bounded_iff, List.toList_toArray] at capacity
+  simp [scanAll xs (Vector.ofFn fun i => s.resources[i.val].held) #[]
+    (by simpa [limit] using capacity)]
 
 end Hydra.Scheduler.Snapshot
 
@@ -61,18 +55,16 @@ public theorem candidates_all_singletons {offers : Offers UInt64 UInt64 String}
     {compare : Option (OfferedRefinement UInt64 UInt64 String)} {s : World} {calls}
     (xs : List Snapshot.Selection)
     (offered : offers.snapshot.requests.toList = xs.map fun x => ⟨x.requestId, x.kind, #[x.alternative]⟩)
-    (distinct : (xs.map Snapshot.Selection.requestId).Nodup) (capacity : offers.snapshot.bounded xs = true)
+    (capacity : offers.snapshot.bounded xs.toArray = true)
     (ok : (candidates offers (fun frame => pure frame.plan) none compare s).val = .ok calls) :
     calls.toList.map (fun c => requestId c.key) = xs.map Snapshot.Selection.requestId := by
-  obtain ⟨p, q, u, planned, valid, _, bound, same, _⟩ := candidates_bound ok
+  obtain ⟨_, _, _, planned, _, _, bound, same, _⟩ := candidates_bound ok
   have first := (EIO.pure_ok planned).1
   have checked : offers.snapshot.check = .ok () := by
-    rw [Snapshot.plan_eq_fast] at first
-    unfold Snapshot.planFast at first
     cases h : offers.snapshot.check with
-    | ok u => cases u; rfl
-    | error e => rw [h] at first; contradiction
-  rw [Snapshot.plan_all_singletons _ _ checked offered distinct capacity] at first
+    | ok _ => rfl
+    | error _ => simp [Snapshot.plan_eq_fast, Snapshot.planFast, h] at first
+  rw [Snapshot.plan_all_singletons _ _ checked offered capacity] at first
   cases first
   simpa using congrArg Array.toList (bound.keys.trans same)
 

@@ -14,6 +14,8 @@ public import HydraAuthority.GrantProposal
 public import HydraCompletionApi.Reserved
 public import HydraAdmission.LiveAdmission
 public import HydraAdmissionLaws.LiveAdmission
+public import HydraPlacementLaws.Planning.Binding
+import all HydraAdmission.LiveAdmission
 public import HydraFoundationProof.WP
 public import Lean.Data.Json
 import all HydraQueue.DurableQueue.Cursor
@@ -23,6 +25,123 @@ import all HydraQueue.DurableQueue.RegistrationPage
 import all HydraQueue.DurableQueue.RegistrationAdmission
 import all HydraQueue.DurableQueue.EnrollmentPlacements
 import all HydraQueue.DurableQueue.RealizationEnrollment
+
+/-! ### Membership of an exact live selection -/
+
+namespace Hydra.Controller.LiveAdmission
+
+open Hydra.WP Std.WP
+open scoped Hydra.WP
+open Hydra.Completion (ReservedStore)
+open Hydra.GrantProposal (Call)
+open Hydra.Controller.GrantProposalJournal (Journal)
+variable {Op User Job Decision Read : Type}
+set_option experimental.vcgen true
+
+-- Attachments survive both the pure route filter and the optional effectful
+-- eligibility filter. The same predicate is preserved by each map and push.
+private theorem capture {journal : Journal Op User Job}
+    {authority : ReservedStore Op User Job Decision Read}
+    {inventory : Inventory Op User Job} {capacity available eligible ready offers s t}
+    (P : Call Op User Job → Prop)
+    (present : ∀ row ∈ inventory.work, ∀ p ∈ row.placements, P (p.firstCall row.key))
+    (ok : observeOffersUsing journal authority capacity inventory available eligible ready s = .ok offers t) :
+    ∃ resources requests, Planning.Offers.capture inventory.id resources requests = .ok offers ∧
+      ∀ row ∈ requests, ∀ offer ∈ row.alternatives, P offer.call := by
+  let accepted (rows : Array (Planning.OfferedRequest Op User Job)) :=
+    ∀ r ∈ rows, ∀ o ∈ r.alternatives, P o.call
+  apply Triple.of_ok ok
+  unfold observeOffersUsing
+  vcgen invariants
+    · fun _ _ rows _ => accepted rows
+    · fun _ _ xs _ => ∀ p ∈ xs, P p.call
+    · fun _ _ xs _ => ∀ p ∈ xs, P p.call
+    · fun _ _ xs _ => ∀ p ∈ xs, P p.call
+    · fun _ _ xs _ => ∀ p ∈ xs, P p.call
+  case vc2 => subst_vars; exact ⟨_, _, by assumption, ‹accepted _›⟩
+  all_goals try solve | exfalso; exact Array.not_mem_empty _ (by assumption)
+  case vc1 => intro _ mem; exact (Array.not_mem_empty _ mem).elim
+  case vc4 | vc7 | vc10 | vc13 =>
+    intro row mem p hp
+    rcases Array.mem_push.mp mem with old | rfl
+    · exact (by assumption : accepted _) row old p hp
+    · exact ‹∀ a ∈ _, P a.call› _ hp
+  all_goals
+    rename_i offer mem
+    rcases Array.mem_push.mp mem with old | rfl
+    · exact ‹∀ p ∈ _, P p.call› _ old
+    · exact present _ (Subtype.property _) _ (Subtype.property _)
+
+/-- A selected call, including a replacement chosen by a planning comparison,
+is the exact first call of some original placement, not just an equal key.
+This is not a statement about recovered preparations or current permission. -/
+public theorem Inventory.batch_enrolled {frame : Inventory Op User Job}
+    {journal : Journal Op User Job} {authority : ReservedStore Op User Job Decision Read}
+    {capacity planner watch refine eligible routes batch available s calls t}
+    (ran : frame.batch journal authority capacity planner watch refine eligible routes batch available s = .ok calls t)
+    {call : Call Op User Job} (mem : call ∈ calls) :
+    ∃ row ∈ frame.work, ∃ p ∈ row.placements, p.firstCall row.key = call := by
+  apply Triple.of_ok ran
+  unfold Inventory.batch
+  vcgen
+  · subst_vars; exact (Array.not_mem_empty _ mem).elim
+  · rename_i after observed _ _ picked _ _ _ _
+    subst_vars
+    obtain ⟨_, _, captured, inherited⟩ := capture (inventory := { frame with id := id })
+      (fun c => ∃ row ∈ frame.work, ∃ p ∈ row.placements, p.firstCall row.key = c)
+      (fun row h p hp => ⟨row, h, p, hp, rfl⟩) observed
+    obtain ⟨row, h, offer, ho, rfl⟩ := Planning.candidates_mem captured
+      (congrArg ST.Out.val picked) mem
+    exact inherited row h offer ho
+
+/-- The native adapter captures only registered realizations, even when
+its selection callback omits every placement for some work. -/
+public theorem realizations_kind {Attempt Name Selection Evidence : Type}
+    {registry : RealizationHandoff.Registry Attempt Name Selection Evidence} {placements}
+    {rows : Array (Work Op User Job)} {s t}
+    (ran : realizations registry placements s = .ok rows t) : ∀ r ∈ rows, r.kind = .realization := by
+  apply Triple.of_ok ran
+  unfold realizations
+  vcgen invariants · fun _ _ xs _ => ∀ x ∈ xs, x.kind = .realization
+  all_goals first | exact (Array.not_mem_empty _ (by assumption)).elim | grind only [Array.mem_push]
+
+/-- Masking retired offers can only remove registered placements. No
+assumption on which operations the retirement policy has selected. -/
+public theorem Inventory.mask_enrolled {frame : Inventory Op User Job}
+    {call : Call Op User Job} (keep : Hydra.Completion.Key → Op → Bool)
+    (picked : ∃ row ∈ frame.work.map (fun w =>
+        { w with placements := w.placements.filter (fun p => keep w.key p.operation) }),
+      ∃ p ∈ row.placements, p.firstCall row.key = call) :
+    ∃ row ∈ frame.work, ∃ p ∈ row.placements, p.firstCall row.key = call := by
+  obtain ⟨row, member, p, hp, same⟩ := picked
+  obtain ⟨w, hw, rfl⟩ := Array.mem_map.mp member
+  exact ⟨w, hw, p, (Array.mem_filter.mp hp).1, same⟩
+
+/-- Recovery may skip construction on a noninitial request. No sweep,
+route, ledger or eligibility read is eliminated by this identity. -/
+public theorem offeredFirst_eq [DecidableEq Op] [DecidableEq User] [DecidableEq Job]
+    [Hashable Op] [Hashable User] [Hashable Job] (work : Array (Work Op User Job))
+    (accept : Hydra.Scheduler.Snapshot.Kind → Bool) (call : Call Op User Job) :
+    offeredFirst (firstCalls work accept) call = (firstCalls work accept).get.contains call := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [offeredFirst, Bool.and_eq_true, and_iff_right_iff_imp, firstCalls_eq,
+    Array.any_eq_true', decide_eq_true_eq]
+  rintro ⟨row, _, _, p, _, rfl⟩
+  rfl
+
+/-- The old full-capture lookup is necessarily positive on these calls.
+The source may contain several alternatives or rows for a single key. -/
+public theorem firstCalls_of_enrolled [DecidableEq Op] [DecidableEq User] [DecidableEq Job]
+    [Hashable Op] [Hashable User] [Hashable Job] {work : Array (Work Op User Job)}
+    {call : Call Op User Job}
+    (enrolled : ∃ row ∈ work, ∃ p ∈ row.placements, p.firstCall row.key = call)
+    (accept : Hydra.Scheduler.Snapshot.Kind → Bool) (allowed : ∀ r ∈ work, accept r.kind) :
+    (firstCalls work accept).get.contains call = true := by
+  obtain ⟨row, h, p, hp, rfl⟩ := enrolled
+  simp only [firstCalls_eq, Array.any_eq_true', Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨row, h, allowed row h, p, hp, rfl⟩
+
+end Hydra.Controller.LiveAdmission
 
 namespace Hydra.Controller.DurableQueue
 

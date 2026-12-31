@@ -87,12 +87,15 @@ public def parseAuthorizedResolveResult : String → IO Authorized.ResolveResult
 public def assignmentLiteral (assignment : Option Authorized.Assignment) : String :=
   assignment.elim "NULL" fun value => s!"'{value}'"
 
-/-- Encode exact UTF-8 bytes, including embedded NUL, as a bounded SQL CLI argument. -/
-public def encodeDispatchDescriptor (descriptor : String) : IO String := do
-  let bytes := descriptor.toUTF8
-  if bytes.size > 16384 then
+/-- Check the 16384-byte limit on the original UTF-8, before any provider-specific tag. -/
+@[inline] public def dispatchBytes (descriptor : String) : IO ByteArray := do
+  if descriptor.utf8ByteSize > 16384 then
     throw (IO.userError "SQL dispatch descriptor exceeds 16384 UTF-8 bytes")
-  return encodeBlob bytes
+  return descriptor.toUTF8
+
+/-- Encode the bounded bytes, including embedded NUL, as lowercase hexadecimal. -/
+public def encodeDispatchDescriptor (descriptor : String) : IO String :=
+  encodeBlob <$> dispatchBytes descriptor
 
 /-- Decode the answer to a durable grant or receipt replay. -/
 public def parseGrantResult : String → IO GrantRecovery.Result
@@ -109,37 +112,30 @@ public def parseGrantReceiptLookup (answer : String) : IO (Option GrantRecovery.
   if answer == "unrecorded" then return none
   return some (← parseGrantResult answer)
 
-/-- Decode the keys emitted by one current-dispatch snapshot query. -/
-public def parseDispatchKeys (answer : String) : IO (Array Key) := do
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let [request, generation] := row.splitOn ":"
-      | throw (IO.userError "unexpected recoverable dispatch key from SQL adapter")
-    let some request := parseUInt64 request
-      | throw (IO.userError "invalid request identifier in SQL dispatch snapshot")
-    let some generation := parseUInt64 generation
-      | throw (IO.userError "invalid generation in SQL dispatch snapshot")
-    return { request, generation }
+@[inline] private def parseDispatchKey (row : String) : IO Key := do
+  let [request, generation] := row.splitOn ":"
+    | throw (IO.userError "unexpected recoverable dispatch key from SQL adapter")
+  let some request := parseUInt64 request
+    | throw (IO.userError "invalid request identifier in SQL dispatch snapshot")
+  let some generation := parseUInt64 generation
+    | throw (IO.userError "invalid generation in SQL dispatch snapshot")
+  return { request, generation }
 
-private def decodeDispatch (answer : String) : Option (GrantRecovery.Dispatch UInt64 UInt64 String) :=
-  match answer.splitOn ":" with
-  | [operation, claimant, assignment, descriptor] => do
-    let operation ← parseUInt64 operation
-    let claimant ← parseUInt64 claimant
-    let assignment ← assignment.toNat?
-    let descriptor ← decodeBlob descriptor
-    let descriptor ← String.fromUTF8? descriptor
-    return { operation, claimant, assignment, descriptor }
-  | _ => none
+/-- Decode every key of a nonempty snapshot, rejecting blank rows. -/
+public def parseDispatchKeys (answer : String) : IO (Array Key) :=
+  if answer.isEmpty then pure #[] else (answer.splitOn "\n").toArray.mapM parseDispatchKey
 
 /-- Decode a SQL snapshot of the pending dispatch. -/
 public def parseDispatch (answer : String) :
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
-  if answer == "none" then
-    return none
-  match decodeDispatch answer with
-  | some dispatch => return some dispatch
-  | none => throw (IO.userError "unexpected recoverable dispatch from SQL adapter")
+  if answer == "none" then return none
+  let invalid := IO.userError "unexpected recoverable dispatch from SQL adapter"
+  let [operation, claimant, assignment, descriptor] := answer.splitOn ":" | throw invalid
+  let some operation := parseUInt64 operation | throw invalid
+  let some claimant := parseUInt64 claimant | throw invalid
+  let some assignment := assignment.toNat? | throw invalid
+  let some descriptor := Hydra.Hex.decodeUtf8 descriptor | throw invalid
+  return some { operation, claimant, assignment, descriptor }
 
 /-- Decode a reserved grant or quota-refusal reply. -/
 public def parseReservedGrant (answer : String) : IO ReservedGrant.Result := do
@@ -167,29 +163,21 @@ public def parseHeldSlots (invalidMsg reply : String) :
     return (⟨← Hydra.Sql.decodeUInt64 request, ← Hydra.Sql.decodeUInt64 generation⟩,
       ← Hydra.Sql.parseNatIO invalidMsg assignment)
 
-/-- Encode a bounded byte array as lowercase hexadecimal or raise `message`. -/
-public def encodeBoundedBlob (limit : Nat) (message : String) (bytes : ByteArray) : IO String := do
-  if bytes.size > limit then throw (IO.userError message)
-  return encodeBlob bytes
-
 /-- Parse a two-token boolean SQL reply or raise `message`. -/
 public abbrev parseBoolIO := Hydra.Sql.parseBoolIO
 
-/-- Encode a nonempty UTF-8 worker identity or evidence string (1–4096 bytes) as lowercase hex. -/
-public def encodeLaunchPartHex (value : String) : IO String := do
-  let bytes := value.toUTF8
-  unless !bytes.isEmpty && bytes.size ≤ 4096 do
+/-- Launch identities and evidence are nonempty and bounded by UTF-8 byte count. -/
+@[inline] public def launchPartBytes (value : String) : IO ByteArray := do
+  unless !value.isEmpty && value.utf8ByteSize ≤ 4096 do
     throw (IO.userError "worker execution identity and evidence must contain 1 through 4096 UTF-8 bytes")
-  return encodeBlob bytes
+  return value.toUTF8
 
-/-- Decode a lowercase hex-encoded UTF-8 worker identity or evidence string. -/
-public def decodeLaunchPart? (encoded : String) : Option String :=
-  (decodeBlob encoded).bind String.fromUTF8?
+/-- Lowercase hexadecimal for the SQLite launch journal. -/
+public def encodeLaunchPartHex (value : String) : IO String :=
+  encodeBlob <$> launchPartBytes value
 
-/-- Decode a lowercase hex-encoded UTF-8 worker identity or evidence string, raising `err` on failure. -/
-public def decodeLaunchPartIO (err : IO.Error) (encoded : String) : IO String := do
-  let some value := decodeLaunchPart? encoded | throw err
-  return value
+private def decodeLaunchPartIO (err : IO.Error) (encoded : String) : IO String :=
+  (Hydra.Hex.decodeUtf8 encoded).getDM (throw err)
 
 /-- Decode a launch permission observation from SQLite or PostgreSQL. -/
 public def parsePermission (err : IO.Error) : String → IO Hydra.Agent.Recovery.Permission
@@ -229,7 +217,9 @@ public def parseManagedBindings (err : IO.Error) (answer : String) :
     IO (Array (Hydra.Agent.Recovery.ManagedBinding UInt64 UInt64 String)) :=
   Hydra.Sql.parseLines answer fun row => do
     let [key, dispatch, occurrence] := row.splitOn "|" | throw err
-    let #[key] ← parseDispatchKeys key | throw err
+    -- An absent key is a malformed binding, not an empty dispatch snapshot.
+    if key.isEmpty then throw err
+    let key ← parseDispatchKey key
     let some dispatch ← parseDispatch dispatch | throw err
     return ⟨⟨key, dispatch⟩, ← decodeLaunchPartIO err occurrence⟩
 
@@ -251,20 +241,6 @@ public def turnoverComparison (oldKey nextKey : Key) (oldOp nextOp : UInt64)
     (assignment : Authorized.Assignment) : Bool :=
   oldKey == nextKey && oldOp != nextOp && oldClaimant == nextClaimant &&
     nextExpected == some assignment
-
-/-- Execute a basic observation query and decode its reply (JSON-free). -/
-public def readObservationUsing (run : String → IO String) (query : String) : IO Observation :=
-  run query >>= parseObservation
-
-/-- Execute an authorized resolution statement and decode its reply (JSON-free). -/
-public def resolveAuthorizedUsing (run : String → IO String) (query : String) :
-    IO Authorized.ResolveResult :=
-  run query >>= parseAuthorizedResolveResult
-
-/-- Execute an evidenced observation query and decode its reply (JSON-free). -/
-public def readEvidencedUsing (invalidMsg invalidRefMsg : String)
-    (run : String → IO String) (query : String) : IO (Observation (Evidenced.Decision ByteArray)) :=
-  run query >>= parseEvidencedObservation invalidMsg invalidRefMsg
 
 /-- Build a basic `Store` from an engine's reserve hook and raw SQL runners (JSON-free). -/
 @[expose] public def mkBasicStore (reserve : Key → IO Unit)

@@ -140,7 +140,7 @@ private def withGatedJob (directory : System.FilePath) (executable : String) (ev
   let arguments := #["--argstr", "releaseGate", gate.toString] ++ evalArgs.toArray
   let source : InputObservation String (String × Array String) String :=
     ⟨gate.toString, (executable, arguments), executable⟩
-  let selection : Hydra.Scheduler.Selection := ⟨["ci", "job"], "out"⟩
+  let selection : Hydra.Jobset.Selection := ⟨["ci", "job"], "out"⟩
   let dispatch := fun (admission : Hydra.Scheduler.Admission String (String × Array String) String) => do
     unless admission.source.id == source.id && admission.source.effectiveInputs == source.effectiveInputs &&
         admission.source.provenance == source.provenance do

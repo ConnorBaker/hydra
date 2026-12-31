@@ -20,7 +20,7 @@ Neither mode can adopt a status-only grant. -/
 namespace Hydra.Completion.Postgres.Evidence
 
 open Hydra.Agent.RecoveryPostgres
-open Hydra.Sql.Postgres (Transaction)
+open Hydra.Sql.Postgres (PgHex Transaction)
 
 private def scope : RecoverableNamespace := .reservedEvidence
 private def table := scope.sqlName
@@ -44,17 +44,17 @@ private def resolve (table : String) (execute : Transaction) (key : Key) (claima
       if bytes.size > 16384 then throw (IO.userError "PostgreSQL success reference exceeds 16384 bytes")
       pure (Hydra.Sql.Postgres.sqlBytes bytes)
     | .failed | .cancelled => pure "NULL"
-  Sql.resolveAuthorizedUsing (execute · false) s!"
+  execute s!"
     SELECT {table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
-      '{assignment}', '{Sql.outcomeName decision.status}', {reference})"
+      '{assignment}', '{Sql.outcomeName decision.status}', {reference})" false >>= Sql.parseAuthorizedResolveResult
 
 public def read (table : String) (execute : Transaction) (key : Key) : IO (Observation (Evidenced.Decision ByteArray)) :=
-  Sql.readEvidencedUsing "invalid evidenced PostgreSQL observation" "invalid PostgreSQL success reference"
-    (execute · true) s!"
+  execute s!"
     SELECT COALESCE((
       SELECT CASE WHEN state = 'succeeded' THEN state || ':' || encode(success_reference, 'hex')
         ELSE state END FROM {table}.recoverable_requests WHERE {keyPredicate key}
-    ), 'unknown')"
+    ), 'unknown')" true >>=
+    Sql.parseEvidencedObservation "invalid evidenced PostgreSQL observation" "invalid PostgreSQL success reference"
 
 /-- Current assignment, slot and exact terminal reference on this authority. -/
 public def Pool.store (pool : Pool) : ReservedStore (Decision := Evidenced.Decision ByteArray) :=
@@ -68,11 +68,11 @@ public def Pool.store (pool : Pool) : ReservedStore (Decision := Evidenced.Decis
 
 private inductive Settlement where | standalone | managed
 
-private def Settlement.encode (mode : Settlement) (name : String) : IO Hydra.Sql.Postgres.PgHex := do
-  let _ ← Sql.encodeDispatchDescriptor name
-  return match mode with
-    | .standalone => Hydra.Sql.Postgres.PgHex.ofUtf8 name
-    | .managed => Hydra.Sql.Postgres.PgHex.ofBytes (ByteArray.mk #[0xff] ++ name.toUTF8)
+private def Settlement.encode (mode : Settlement) (name : String) : IO PgHex := do
+  let bytes ← Sql.dispatchBytes name
+  return PgHex.ofBytes (match mode with
+    | .standalone => bytes
+    | .managed => ByteArray.mk #[0xff] ++ bytes)
 
 private def Settlement.check : Settlement → String
   | .standalone => ""
@@ -83,16 +83,10 @@ private def Settlement.check : Settlement → String
       WHERE tgrelid = '{table}.slot_grants'::regclass AND tgname = 'require_launch_settlement'
         AND tgfoid = to_regprocedure('{table}.require_launch_settlement()') AND tgenabled IN ('O', 'A'))"
 
-private def Settlement.binding (mode : Settlement) (encoded : Hydra.Sql.Postgres.PgHex) (slots : UInt64)
+private def Settlement.binding (mode : Settlement) (encoded : PgHex) (slots : UInt64)
     (route provider : String) : String :=
   s!"singleton AND name = {encoded.sqlBytea} AND slots = {slots}
     AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
-
-private def modeBinding (mode : Settlement) (authority : LaunchAuthority) (name : String)
-    (slots : UInt64) : IO (Hydra.Sql.Postgres.PgHex × String) := do
-  let encoded ← mode.encode name
-  let (route, provider) ← modeLiterals authority.mode
-  return (encoded, mode.binding encoded slots route provider)
 
 private def pinned (authority : LaunchAuthority) (binding identity : String) : Transaction :=
   fun sql _ => do
@@ -107,11 +101,12 @@ private def pinned (authority : LaunchAuthority) (binding identity : String) : T
 
 private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     (name : String) (slots : UInt64) : IO Pool := do
-  let (encoded, binding) ← modeBinding mode authority name slots
+  let encoded ← mode.encode name
+  let (route, provider) ← modeLiterals authority.mode
+  let binding := mode.binding encoded slots route provider
   let launches := match mode with
     | .standalone => ""
     | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
-  let (route, provider) ← modeLiterals authority.mode
   let provision := Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.schema" s!"  IF to_regnamespace('{table}') IS NOT NULL AND (
     to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
     to_regclass('{table}.slot_pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL
@@ -172,7 +167,7 @@ public def ManagedPool.pool (managed : ManagedPool) : Pool := managedRepresentat
 /-- Managed launch journal verifying whole-occurrence quiescence before release. -/
 public def ManagedPool.journal (managed : ManagedPool) : Hydra.Agent.Recovery.Journal UInt64 UInt64 String :=
   let adapter := managed.pool.adapter
-  launchJournal .evidenced adapter.execute (some adapter.lineage)
+  launchJournal ⟨.evidenced, adapter.execute⟩ (some adapter.lineage)
 
 /-- Observe a pending, held, unretired claim before entering local execution. -/
 public def ManagedPool.readLaunchable (managed : ManagedPool) (h : Agent.Control.DispatchHandle) :
@@ -199,8 +194,9 @@ public structure Detached where
 private def managedTransaction (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (identity : String) : IO Transaction := do
   requireHexIdentity "invalid PostgreSQL evidenced ledger binding" identity
-  let (_, binding) ← modeBinding .managed authority name slots
-  return pinned authority binding identity
+  let encoded ← Settlement.managed.encode name
+  let (route, provider) ← modeLiterals authority.mode
+  return pinned authority (Settlement.managed.binding encoded slots route provider) identity
 
 /-- Recover only the specified managed history without installing or discovering another lineage. -/
 public def reopenManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64)
@@ -222,12 +218,9 @@ public def detached (authority : LaunchAuthority) (name : String) (slots : UInt6
 
 open Hydra.Completion.Postgres.Publication (Target Link)
 
-private def policyBytes (destination : String) : String :=
-  Hydra.Sql.Postgres.sqlUtf8Bytes destination
-
 private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
-          WHERE singleton AND binding = {policyBytes destination}) THEN
+          WHERE singleton AND binding = {Hydra.Sql.Postgres.sqlUtf8Bytes destination}) THEN
         RAISE EXCEPTION 'PostgreSQL native publication destination policy changed';
       END IF;
     END $policy$;"
@@ -236,11 +229,12 @@ private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
 public def PublicationAuthority.openPublication (authority : PublicationAuthority) (destination : String) :
     IO LedgerLineage := do
   let pool := authority.pool
+  let binding := Hydra.Sql.Postgres.sqlUtf8Bytes destination
   discard <| pool.adapter.execute (Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.publications" s!"
-  UPDATE {table}.publication_policy SET binding = {policyBytes destination}
+  UPDATE {table}.publication_policy SET binding = {binding}
     WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM {table}.publications);
   IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
-      WHERE singleton AND binding = {policyBytes destination}) THEN
+      WHERE singleton AND binding = {binding}) THEN
     RAISE EXCEPTION 'PostgreSQL native publication destination policy changed';
   END IF;") false
   return pool.adapter.lineage
@@ -250,13 +244,13 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
   unless target.lineage.domain == lineage.domain && target.lineage.identity == lineage.identity do
     throw (IO.userError "native publication belongs to another completion ledger")
   let d := target.handle
-  let _ ← Sql.encodeDispatchDescriptor d.descriptor
+  let descriptor ← ResourceReservedPostgres.encodeDispatchDescriptorPg d.descriptor
   return s!"SELECT r.request_id, r.generation, r.success_reference
     FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
     WHERE (r.request_id, r.generation) = ({d.request}, {d.generation})
       AND r.state = 'succeeded' AND r.success_reference = {Hydra.Sql.Postgres.sqlBytes target.result}
       AND g.operation = {d.operation} AND g.claimant = {d.claimant}
-      AND g.assignment::text = '{d.assignment}' AND g.descriptor = {Hydra.Sql.Postgres.sqlUtf8Bytes d.descriptor}"
+      AND g.assignment::text = '{d.assignment}' AND g.descriptor = {descriptor.sqlBytea}"
 
 /-- Check the original winner, terminal bytes and pinned destination before reading a link. -/
 public def PublicationAuthority.readPublication (authority : PublicationAuthority) (target : Target) :

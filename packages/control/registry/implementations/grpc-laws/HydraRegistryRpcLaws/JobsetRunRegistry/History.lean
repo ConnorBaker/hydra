@@ -101,7 +101,7 @@ public def Origin (cut : List Event) (scope trigger : ByteArray) (run : Run Byte
         (i.registry.ensure scope trigger run.request run.binding).toBaseIO i.start = ⟨answer, finish⟩ ∧
         (answer = .ok (.accepted run) ∨ ∃ error, answer = .error error) ∧
         Grpc.registerHandler authority i.registry i.bytes i.start =
-          .ok (Grpc.registrationResponse authority scope trigger answer) finish
+          .ok (Grpc.response authority scope (.register trigger run.request run.binding) answer) finish
 
 /-- Each row in an applied prefix identifies a fresh occurrence in that
 prefix. Its handler ran the exact backend attempt, which either accepted
@@ -118,10 +118,7 @@ public theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run 
   refine ⟨prior, e, tail, split, h.schedule.occurrences.1 selected, cmd, fresh, ?_⟩
   rw [cmd] at request compare fresh
   let i := (h.site e.start).handler
-  obtain ⟨answer, finish, port, response⟩ := ensure_outcome (i := i) request
-  refine ⟨request, answer, finish,
-    by cases answer with | error _ => exact EIO.toBaseIO_eq_error.mpr port | ok _ => exact EIO.toBaseIO_eq_ok.mpr port,
-    by cases answer with | error cause => exact .inr ⟨cause, rfl⟩ | ok reply => exact .inl (congrArg Except.ok ((compare reply _ port).symm.trans fresh)), response⟩
+  exact ⟨request, selected_outcome (i := i) request fun reply finish act => (compare reply finish act).symm.trans fresh⟩
 
 /-- A delivered acceptance or replay identifies the retained run and its
 original accepting occurrence. Only a fresh acceptance fixes this call's candidate. -/
@@ -157,13 +154,13 @@ private theorem source {row : Entry} (found : row ∈ cut.view.rows scope) :
 
 /-- The empty and positive cases refer to this exact trigger and cut. -/
 public theorem lookup
-    (exchange : Lookup.Exchange authority scope trigger port endpoint resolve u v s t)
+    (exchange : Grpc.Exchange authority scope (.lookup trigger) port endpoint resolve u v s t)
     (applied : ∀ answer, port.lookup scope trigger u = .ok answer v →
       answer = (recover a (cut.events.map (·.call))).history (scope, trigger)) :
     let query := (Grpc.client authority endpoint resolve).lookup scope trigger s
     query = .ok (observe cut.view (.lookup scope trigger)) t ∧
       ∀ run, query = .ok (some run) t → h.Origin cut.events scope trigger run := by
-  obtain ⟨result, called, visible⟩ := exchange.client
+  obtain ⟨result, called, visible⟩ := exchange.client fun _ _ => trivial
   have exactRead : result = observe cut.view (.lookup scope trigger) :=
     (applied result called).trans (point ..).symm
   refine ⟨by rw [← exactRead]; exact visible, fun run hit => ?_⟩
@@ -172,13 +169,14 @@ public theorem lookup
 
 /-- Latest selects the last fresh registration in this scope alone. -/
 public theorem latest
-    (exchange : Latest.Exchange authority scope port endpoint resolve u v s t)
+    (exchange : Grpc.Exchange authority scope .latest port endpoint resolve u v s t)
     (applied : ∀ answer, port.latest scope u = .ok answer v →
       answer = (cut.view.rows scope).getLast?) :
     let query := (Grpc.client authority endpoint resolve).latest scope s
     query = .ok (cut.view.rows scope).getLast? t ∧
       ∀ row, query = .ok (some row) t → h.Origin cut.events scope row.1 row.2 := by
-  obtain ⟨result, called, visible⟩ := exchange.client
+  obtain ⟨result, called, visible⟩ := exchange.client fun _ _ => trivial
+  change (Grpc.client authority endpoint resolve).latest scope s = .ok result t at visible
   have exactRead := visible.trans (congrArg (fun x => EST.Out.ok x t) (applied result called))
   exact ⟨exactRead, fun row hit => cut.source
     (List.mem_of_getLast? (EST.Out.ok.inj (exactRead.symm.trans hit)).1)⟩
@@ -186,12 +184,12 @@ public theorem latest
 /-- Every presented row identifies its accepting occurrence regardless
 of inventory order. This includes the original binding of a raced replay. -/
 public theorem inventory
-    (exchange : Inventory.Exchange authority scope port endpoint resolve u v s t)
+    (exchange : Grpc.Exchange authority scope .inventory port endpoint resolve u v s t)
     (complete : Inventory.Complete port scope u v cut.view) :
     ∃ found, (Grpc.client authority endpoint resolve).inventory scope s = .ok found t ∧
       found.toList.Perm (cut.view.rows scope) ∧
       ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
-  obtain ⟨found, _, visible, perm⟩ := exchange.client complete
+  obtain ⟨found, _, visible, perm⟩ := Inventory.Exchange.client exchange complete
   exact ⟨found, visible, perm, fun row member =>
     cut.source (perm.subset (by simpa using member))⟩
 
@@ -220,7 +218,7 @@ public theorem retained (later : h.Cut) {before after : Hydra.AuthorityPromotion
     (served : after.CanServe epoch later.events)
     {reader : ByteRegistry} {route : IO Grpc.Endpoint} {resolver : AddressResolver}
     {w x y z : World} {top : Entry}
-    (first : Latest.Exchange authority scope reader route resolver w x y z)
+    (first : Grpc.Exchange authority scope .latest reader route resolver w x y z)
     (last : ∀ answer, reader.latest scope w = .ok answer x →
       answer = (cut.view.rows scope).getLast?)
     (heard : (Grpc.client authority route resolver).latest scope y = .ok (some top) z)
@@ -247,7 +245,7 @@ public theorem transfer {prior tail : List Event} {e : Event}
     (covered : prior ++ [e] <+: before.protectedLog)
     (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
     (served : after.CanServe epoch cut.events)
-    (exchange : Lookup.Exchange authority e.call.call.address.1 e.call.call.address.2
+    (exchange : Grpc.Exchange authority e.call.call.address.1 (.lookup e.call.call.address.2)
       port endpoint resolve u v s t)
     (applied : ∀ result, port.lookup e.call.call.address.1 e.call.call.address.2 u = .ok result v →
       result = (recover a (cut.events.map (·.call))).history e.call.call.address) :
@@ -259,7 +257,8 @@ public theorem transfer {prior tail : List Event} {e : Event}
         e.call.call.submission e.call.candidate).toBaseIO i.start = ⟨actual, finish⟩ ∧
       (actual = .ok answer ∨ ∃ err, actual = .error err) ∧
       Grpc.registerHandler authority i.registry i.bytes i.start =
-        .ok (Grpc.registrationResponse authority e.call.call.address.1 e.call.call.address.2 actual) finish) ∧
+        .ok (Grpc.response authority e.call.call.address.1
+          (.register e.call.call.address.2 e.call.call.submission e.call.candidate) actual) finish) ∧
     ∃ found, (Grpc.client authority endpoint resolve).lookup e.call.call.address.1 e.call.call.address.2 s =
       .ok found t ∧ AtReply e.call answer found ∧
       ∀ run, found = some run → h.Origin cut.events e.call.call.address.1 e.call.call.address.2 run := by
@@ -268,11 +267,8 @@ public theorem transfer {prior tail : List Event} {e : Event}
   have compare := h.compared prior e tail place
   refine ⟨fun r heard => let ⟨paired, visible⟩ := h.received e (h.schedule.occurrences.1 selected) r heard
       (EST.Out.ok.inj ((paired.client compare).symm.trans visible)).1, ?_, ?_⟩
-  · obtain ⟨actual, finish, backend, handler⟩ := ensure_outcome (i := i) (h.admitted e selected)
-    exact ⟨actual, finish,
-      by cases actual with | error _ => exact EIO.toBaseIO_eq_error.mpr backend | ok _ => exact EIO.toBaseIO_eq_ok.mpr backend,
-      by cases actual with | error err => exact .inr ⟨err, rfl⟩ | ok result => exact .inl (congrArg Except.ok (compare _ _ backend).symm), handler⟩
-  · obtain ⟨found, read, visible⟩ := exchange.client
+  · exact selected_outcome (i := i) (h.admitted e selected) fun reply finish act => (compare reply finish act).symm
+  · obtain ⟨found, read, visible⟩ := exchange.client fun _ _ => trivial
     exact ⟨found, visible, by rw [applied _ read]; exact after_register (by simpa using (covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)).map (fun e : Event => e.call)),
       fun run hit => (cut.lookup exchange applied).2 run (hit ▸ visible)⟩
 
@@ -292,87 +288,46 @@ end History
 
 namespace Scoped
 
-variable {plan : ScopeOwners} {backend : ByteRegistry} {authority scope trigger bytes body : ByteArray}
-  {u v : World}
+variable {plan : ScopeOwners} {backend : ByteRegistry} {authority scope bytes body : ByteArray}
+  {m : Grpc.Method} {q : Grpc.Command m} {u v : World}
 
-/-- On a local scope the installed guard preserves the entire action,
-including any failure after the provider was invoked. -/
-public theorem delegated (allowed : plan.allows scope) (backend : ByteRegistry) :
-    let port := Grpc.restrictScopes plan.allows backend
-    port.ensure scope = backend.ensure scope ∧ port.lookup scope = backend.lookup scope ∧
-      port.latest scope = backend.latest scope ∧ port.inventory scope = backend.inventory scope ∧
-      port.page scope = backend.page scope ∧ port.pageCeiling = backend.pageCeiling := by
-  simp [Grpc.restrictScopes, Grpc.guardScope, allowed]
+/-- The guard changes neither the provider ceiling nor its optional, non-RPC
+multi-scope operation. The latter is not a route on the listener. -/
+public theorem metadata (backend : ByteRegistry) (plan : ScopeOwners) :
+    let guarded := Grpc.restrictScopes plan.allows backend
+    guarded.pageCeiling = backend.pageCeiling ∧ guarded.inventoryScopes? = backend.inventoryScopes? :=
+  ⟨rfl, rfl⟩
+
+private theorem guarded (q : Grpc.Command m) :
+    Grpc.port (Grpc.restrictScopes plan.allows backend) scope q =
+      Grpc.guardScope plan.allows scope (fun _ => Grpc.port backend scope q) := by
+  cases q <;> rfl
+
+/-- A local scope preserves the entire action, including uncertain outcomes. -/
+public theorem delegated (allowed : plan.allows scope) (backend : ByteRegistry) (q : Grpc.Command m) :
+    Grpc.port (Grpc.restrictScopes plan.allows backend) scope q = Grpc.port backend scope q := by
+  rw [guarded, Grpc.guardScope, ite_eq_left allowed]
 
 /-- A foreign operation stops at the guard with the incoming IO state. -/
-public def Refused (u : World) (act : IO α) : Prop :=
-  act u = .error (IO.userError "jobset scope belongs to another trigger registry") u
+public theorem refused (denied : plan.allows scope = false) (backend : ByteRegistry) (q : Grpc.Command m) (u : World) :
+    Grpc.port (Grpc.restrictScopes plan.allows backend) scope q u =
+      .error (IO.userError "jobset scope belongs to another trigger registry") u := by
+  rw [guarded, Grpc.guardScope, ite_eq_right ((Bool.not_eq_true _).mpr denied), EIO.throw_eq]
 
-public theorem refused (denied : plan.allows scope = false) (backend : ByteRegistry)
-    (key submission candidate : ByteArray) (after : UInt64) (limit : Nat) (u : World) :
-    let port := Grpc.restrictScopes plan.allows backend
-    Refused u (port.ensure scope key submission candidate) ∧ Refused u (port.lookup scope key) ∧
-      Refused u (port.latest scope) ∧ Refused u (port.inventory scope) ∧
-      Refused u (port.page scope after limit) := by
-  simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false]
-  exact ⟨EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _⟩
-
-private theorem guarded (act : IO α) {answer : α}
-    (returned : Grpc.guardScope plan.allows scope (fun _ => act) u = .ok answer v) :
-    plan.allows scope ∧ act u = .ok answer v := by
-  unfold Grpc.guardScope at returned
-  split at returned
-  · exact ⟨by assumption, returned⟩
-  · exact False.elim (EIO.throw_ok_absurd returned)
-
-/-- A successful native Register handler must have delegated exactly this
-call. An unanswered history entry alone would not supply such evidence. -/
-public theorem register {submission candidate : ByteArray}
-    (valid : Grpc.Admitted authority bytes scope trigger submission candidate)
-    (sent : Grpc.registerHandler authority (Grpc.restrictScopes plan.allows backend) bytes u =
+/-- A successful native callback must have delegated exactly this command.
+The ceiling test precedes delegation; the reply encodes this port outcome. -/
+public theorem invoked
+    (valid : Grpc.AdmittedCommand authority bytes scope q)
+    (sent : Grpc.methodCallback authority (Grpc.restrictScopes plan.allows backend) m #[bytes] u =
       .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ answer, backend.ensure scope trigger submission candidate u = .ok answer v ∧
-      Grpc.encodeRegistration authority scope trigger answer = .ok body := by
-  let port := Grpc.restrictScopes plan.allows backend
-  obtain ⟨answer, _, portCall, reply⟩ := ensure_outcome (i := ⟨port, bytes, u⟩) valid
-  change Grpc.registerHandler authority port bytes u = _ at sent; rw [reply] at sent
-  cases answer with
-  | error e => cases sent
-  | ok result =>
-    simp only [Grpc.registrationResponse] at sent; split at sent <;> cases sent
-    obtain ⟨allowed, call⟩ := guarded (plan := plan) (scope := scope) (backend.ensure scope trigger submission candidate) portCall
-    exact ⟨allowed, result, call, by assumption⟩
-
-private theorem guarded_read {act : IO α} {P : Prop}
-    (invoked : P → ∃ result, Grpc.guardScope plan.allows scope (fun _ => act) u = .ok result v)
-    (h : P) : plan.allows scope ∧ ∃ result, act u = .ok result v := by
-  obtain ⟨result, returned⟩ := invoked h
-  have step := guarded (plan := plan) (scope := scope) act returned
-  exact ⟨step.1, result, step.2⟩
-
-public theorem lookup (valid : Lookup.Admitted authority scope trigger)
-    (sent : Lookup.callback authority (Grpc.restrictScopes plan.allows backend)
-      #[Lookup.request authority scope trigger] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.lookup scope trigger u = .ok result v :=
-  guarded_read (fun h => let ⟨r, hr, _⟩ := Lookup.invoked valid h; ⟨r, hr⟩) sent
-
-public theorem latest (valid : Latest.Admitted authority scope)
-    (sent : Latest.callback authority (Grpc.restrictScopes plan.allows backend)
-      #[Latest.request authority scope] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.latest scope u = .ok result v :=
-  guarded_read (fun h => let ⟨r, hr, _⟩ := Latest.invoked valid h; ⟨r, hr⟩) sent
-
-public theorem inventory (valid : Inventory.Admitted authority scope)
-    (sent : Inventory.callback authority (Grpc.restrictScopes plan.allows backend)
-      #[Inventory.request authority scope] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.inventory scope u = .ok result v :=
-  guarded_read (fun h => let ⟨r, hr, _⟩ := Inventory.invoked valid h; ⟨r, hr⟩) sent
-
-public theorem page {after : UInt64} {limit : Nat} (valid : Page.Admitted authority scope after limit)
-    (sent : Page.callback authority (Grpc.restrictScopes plan.allows backend)
-      #[Page.request authority scope after limit] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.page scope after (min limit Grpc.maxPageSize) u = .ok result v :=
-  guarded_read (fun h => let ⟨r, hr, _⟩ := Page.invoked valid h; ⟨r, hr⟩) sent
+    plan.allows scope ∧ Grpc.tooWide backend q = false ∧
+      ∃ answer, Grpc.port backend scope q u = .ok answer v ∧
+        Grpc.encodeAnswer authority scope q answer = .ok body := by
+  obtain ⟨fits, answer, action, encoded⟩ := (Grpc.callback_ok_iff valid).mp sent
+  rw [guarded, Grpc.guardScope] at action
+  split at action
+  · exact ⟨by assumption, by cases q <;> exact fits, answer, action, encoded⟩
+  · exact (EIO.throw_ok_absurd action).elim
 
 end Scoped
 

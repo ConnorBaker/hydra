@@ -144,7 +144,7 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
             -- Durable cancel marker blocks cross-process `registerSubscriber`
             -- until re-read + cancellation completes.
             try
-              if let some (_, buildNow) ← lookupBuild service.toReads key then
+              if let some buildNow ← lookupBuild service.toReads key then
                 if buildNow.status == .pending then
                   match ← service.parityControl (.buildControl key .cancel) with
                   | .invalid reason => return .invalid reason

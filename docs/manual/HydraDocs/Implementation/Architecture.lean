@@ -113,7 +113,7 @@ In the {ref "scheduled-host-competition"}[three-host check], the controller runs
 
 The gateway registers triggers and reads results. The test runs three scheduler commands. For the first jobset, `reconcile` uses the inline planner shown above. For the second, it asks a HiGHS service on the controller for placements over gRPC. It submits each selection to the ledger. `execute-evaluations` and `execute-realizations` drive the remote services over gRPC. Each worker calls its authority on the controller to claim work and report completion.
 
-The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {bpref "native-trigger-registry-refinement"}[worker result] disappears even though B holds the same path.
+The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {ref "scheduled-host-competition"}[worker result] disappears even though B holds the same path.
 
 # Replicated gateways and databases
 %%%

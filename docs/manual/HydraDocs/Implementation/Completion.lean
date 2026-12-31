@@ -61,8 +61,8 @@ Under `packages/storage/completion/`, `api/` defines the contract, `core/` coord
 SQL completion
 :::
 
-:::definition "sql-completion-adapters" (parent := "sql-backend") (uses := "completion-store-interface, atomic-reservation-and-grant") (lean := "Hydra.Completion.Postgres.openStoreWith, Hydra.Completion.SQLite.openStore, Hydra.Completion.Postgres.openRecoverableWith")
-SQLite and PostgreSQL both classify resolution under serialization (PostgreSQL row locks; SQLite write transactions) across basic, guarded, recoverable, unit-reserved, and caller-proposal modes:
+:::definition "sql-completion-adapters" (parent := "sql-backend") (uses := "completion-store-interface, atomic-reservation-and-grant") (lean := "Hydra.Completion.Postgres.openStoreWith, Hydra.Completion.SQLite.openStore, Hydra.Completion.Postgres.openRecoverableWith, Hydra.Completion.Sql.dispatchBytes, Hydra.Completion.ResourceReservedPostgres.encodeDispatchDescriptorPg")
+SQLite and PostgreSQL both classify resolution under serialization (PostgreSQL row locks; SQLite write transactions) across basic, guarded, recoverable, unit-reserved, and caller-proposal modes. The descriptor limit applies to its original UTF-8 bytes, before provider tags or hex encoding. A checked encoding does not confer current authority:
 
 * *Guarded and recoverable stores.* PostgreSQL `openGuardedWith` locks one assignment and completion row. A fresh commit requires exactly one returned row with the requested key, assignment and decision, then transaction confirmation. `openRecoverableWith` serializes grants and resolutions per generation (SQLite enforces 16 KiB UTF-8 descriptors and rollback-journal synchronization, rolling back on suppressed updates or readback mismatches).
 * *Dispatch discovery.* `openDispatchDiscoveryWith` lists distinct pending generation keys with recorded grants across a ledger or request; callers reread dispatch after discovery because replacement can intervene.

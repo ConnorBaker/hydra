@@ -29,7 +29,7 @@ private def collectCatalogRuns (service : Service) (maxPages : Nat := 64) :
 
 private def active? (work : Work) : Option (Status × Option PendingReason) := do
   let status ← work.status
-  guard (status == .pending || status == .running)
+  guard status.isOpen
   let reason := match work.grant with
     | some g => some (PendingReason.heldGrant g.claimant g.assignment)
     | none => if status == .pending then some .awaitingEvaluator else none
@@ -42,30 +42,30 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
   let overlay : ParityReadOverlay := {
     storeDir
     includeBuildPendingReasons := false
-    runPendingReasons? := some fun p n e id _ => do
+    runPendingReasons? := some fun d => do
       let mut reasons : Array PendingReason := #[]
       for run in ← collectCatalogRuns service do
-        if run.project == p && run.name == n && run.handle.epoch == some e && run.handle.id == id then
+        if run.project == d.project && run.name == d.name &&
+            run.handle.epoch == some d.epoch && run.handle.id == d.run.id then
           for b in run.builds do
             if let some (_, some reason) := active? b.work then reasons := reasons.push reason
       return reasons
-    globalQueue? := some fun ops => do
+    globalQueue := fun ops => do
       let mut entries := activeJobsetQueueEntries ops
       let runs ← collectCatalogRuns service
-      let mut seen : Std.HashSet InputKey := if runs.isEmpty then {} else
-        entries.foldl (init := .emptyWithCapacity entries.size) fun keys e =>
-          keys.insert ⟨e.project, e.name, e.epoch, e.runId, e.selection⟩
+      let mut seen : Std.HashSet ParityBuildKey := if runs.isEmpty then {} else
+        entries.foldl (init := .emptyWithCapacity entries.size) fun keys e => keys.insert e.key
       for run in runs do
         let some ep := run.handle.epoch | continue
         for b in run.builds do
           let some (status, pendingReason) := active? b.work | continue
-          let (duplicate, next) := seen.containsThenInsert ⟨run.project, run.name, ep, run.handle.id, b.selection⟩
+          let key : ParityBuildKey := ⟨run.project, run.name, ep, run.handle.id, b.selection⟩
+          let (duplicate, next) := seen.containsThenInsert key
           seen := next
           unless duplicate do
             entries := entries.push {
               position := b.work.proposal.elim (entries.size + 1) (·.position)
-              project := run.project, name := run.name, epoch := ep, runId := run.handle.id
-              selection := b.selection, status, priority := 0, pendingReason }
+              key, status, priority := 0, pendingReason }
       let workers : Array WorkerHealth := match ops.realizationRoutes with
         | some routes =>
           let checks := (ops.realizationChecks.getD #[]).lookupByKey RouteObservation.claimant routes.size

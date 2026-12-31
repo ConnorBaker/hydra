@@ -187,7 +187,7 @@ The funded caller needs a separately billed successor, not a swap. Require its t
 :::
 
 :::theorem "roster-coverage-boundary" (parent := "recovery-coverage") (uses := "scheduler-progress, group-evaluation-budget") (lean := "Hydra.Controller.DurableQueue.PagePosition.even_roster_misses, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.unfiltered, Hydra.Scheduler.Snapshot.plan_all_singletons, Hydra.Controller.DurableQueue.HeldRound.scheduled")
-Two advancing cursors can forever miss half an even roster if their filters are coupled. The ordinary grouped branch uses the whole local plan. Distinct singleton offers with aggregate room have coverage under the stated planning premises. Scheduling each held task is not executing it.
+Two advancing cursors can forever miss half an even roster if their filters are coupled. The ordinary grouped branch uses the whole local plan. When each request offers one alternative and the aggregate fits, the checked local plan selects them all in order. Distinct request IDs follow from schema validation. Scheduling each held task is not executing it.
 :::
 
 :::theorem "saturation-control" (parent := "recovery-coverage") (uses := "roster-coverage-boundary") (lean := "Hydra.Controller.GroupEvaluationBudget.ninth_after_release, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.no_old_launch, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.late_effect, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.submitted_within")

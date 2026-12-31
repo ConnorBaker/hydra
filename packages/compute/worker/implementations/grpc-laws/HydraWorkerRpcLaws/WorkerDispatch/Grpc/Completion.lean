@@ -69,9 +69,9 @@ public structure Listener where
   /-- Activation used by the optional probes. -/
   probeScope : String
   /-- Single store path lookup. -/
-  scalar : String → IO (Option Nat)
+  scalar : Array LaunchDescriptor.NamedCapacity.Selection → IO (Option Nat)
   /-- Group store path lookup. -/
-  batch : Array String → IO (Option Nat)
+  batch : Array LaunchDescriptor.NamedCapacity.Selection → IO (Option Nat)
   /-- Managed warm workers can require publication before proposing success. -/
   publication : Option (Agent.Grpc.Completion.PublicationGate .named) := none
 

@@ -13,6 +13,7 @@ import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Footprint
 import all HydraNixExecution.LaunchScope.Preparation
 import all HydraNixExecution.LaunchScope
+import all HydraWorker.LaunchDescriptor.NamedCapacity
 import Std.Data.TreeMap.Lemmas
 
 /-! The worker measures and stages under the same provisioning. These
@@ -41,21 +42,43 @@ the captured offer's work and estimates exactly its derivation. -/
     worker.launch.target worker.launch.storeDir x.selection.expected.derivationPath s =
       .ok (some bytes) t
 
+/-- The selection checked by the scalar footprint decoder for this proposal. -/
+public def Target.probe (x : Target offers policy) : LaunchDescriptor.NamedCapacity.Selection :=
+  ⟨x.grant.val.request.descriptor, x.selection.expected, _, x.selection.decoded⟩
+
+public theorem Target.selected_probe :
+    LaunchDescriptor.NamedCapacity.select x.grant.val.request.descriptor = .ok x.probe := by
+  unfold LaunchDescriptor.NamedCapacity.select
+  split <;> rename_i h <;> cases h.symm.trans x.selection.decoded; rfl
+
 /-- Recover the exact operator route from the callback registered with
-the footprint service. The selection and worker resolve the same work. -/
+both methods. The raw work resolves to the very same launch. -/
 private theorem Target.measured
-    (ok : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t) :
+    (ok : footprint nix scopes #[x.probe] s = .ok (some bytes) t) :
     ∃ worker, x.Measured nix scopes worker bytes s t := by
-  unfold footprint footprintSelection at ok; rw [x.selection.decoded] at ok
-  cases dynamic : scopeFor scopes x.selection.work <;> simp [Except.toOption, dynamic] at ok
+  obtain ⟨_, _, bound⟩ := Except.bind_ok x.selection.decoded
+  obtain ⟨_, decoded, eq⟩ := Except.bind_ok bound
+  have work : LaunchDescriptor.decode x.selection.work = .ok x.selection.expected := by
+    obtain ⟨h, g⟩ := Prod.mk.inj (Except.ok.inj eq); rw [← h, ← g]; exact decoded
+  cases hit : scopes[x.probe.expected.profile]? <;>
+    simp only [footprint, Array.getElem?_singleton, ↓reduceIte, Array.map_singleton, hit] at ok
   · cases (EIO.pure_ok ok).1
-  · rename_i worker
-    by_cases good : worker.supportsFootprint = true <;> simp [good, guard] at ok
-    · cases found : resolve worker.launch x.selection.work <;> simp [found] at ok
-      · cases (EIO.pure_ok ok).1
-      · rename_i res; obtain ⟨expected, launch⟩ := res
-        obtain rfl := same_selection x.selection.decoded found; exact ⟨worker, dynamic, good, ⟨launch, found⟩, ok⟩
-    · cases (EIO.pure_ok ok).1
+  rename_i worker
+  split at ok
+  · rename_i valid
+    simp only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem, Array.mem_singleton, forall_eq] at valid
+    obtain ⟨supported, exactJob⟩ := valid
+    cases found : resolveExact worker.launch x.probe.expected <;> rw [found] at exactJob
+    · cases exactJob
+    · rename_i launch
+      refine ⟨worker, ?_, supported, ⟨launch, ?_⟩, ok⟩
+      · unfold scopeFor; split
+        · rw [Std.HashMap.getElem?_of_isEmpty ‹_›] at hit; cases hit
+        · rw [work]; exact hit
+      · unfold resolve; rw [work]
+        change resolveExact worker.launch x.selection.expected = _ at found
+        simp only [Bind.bind, Except.bind, found]; rfl
+  · cases (EIO.pure_ok ok).1
 
 variable {scope : Scope} {cache : Store.Nix.Client}
 
@@ -220,22 +243,15 @@ private theorem Target.Measured.inventory
     DerivationFootprint.estimateGroup_trace measured.direct.2.2.2.2
   exact ⟨source, localRows, start, a, c, finish, began, queried, counted, ended, timely⟩
 
-/-- A managed Start using the retained-input preflight stages the quoted
-derivation and offers the verified receiver receipt to the registry under
-this very dispatch before claiming it. Comparing registration cuts still
-requires matching metadata and independently ordered physical observations. -/
-public theorem Target.retained_inventory
-    {start finish : World} {Decision : Type} {owner : InputRetention}
-    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
-    {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
-    (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
-    (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
-    (assigned : h = x.grant.val.handle assignment)
-    (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
-    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
-    let pair := endpoints scope cache h
-    scope.origin.store = scope.target.store ∧
-    ∃ quoted plan, ∃ launch : Launch scope x.selection.expected,
+/-- A single witness for the quoted inventory, staging, retention, claim
+and handoff. Both registration balances concern this same observation. -/
+@[expose] public def Target.Retained (x : Target offers policy) (nix : System.FilePath)
+    (scopes : Profiles) (scope : Scope) (cache : Store.Nix.Client) (bytes : Nat) (s t : World)
+    {Decision : Type} (initial : ExecutionAuthority.Worker UInt64 UInt64 String Realization.Bundle Decision)
+    (owner : InputRetention) (claims : Recovery.ManagedJournal UInt64 UInt64 String)
+    (h : Control.DispatchHandle) (start finish : World) : Prop :=
+  let pair := endpoints scope cache h
+  ∃ quoted plan, ∃ launch : Launch scope x.selection.expected,
     ∃ a b j k c d e f u v receipt registry authority pin prepared,
       x.Inventory nix scope cache bytes s t quoted plan ∧
       initial.Probed h start a b ∧
@@ -254,10 +270,33 @@ public theorem Target.retained_inventory
       launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
       claims.claim h (owner.boundary.identity h) u = .ok .acquired v ∧
       (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
+      (∀ fresh, DerivationFootprint.missing pin.observation.table quoted.toList = some fresh →
+        fresh = registered quoted pin.observation.table quoted ∧
+        fresh + registered quoted plan pin.observation.table =
+          bytes + registered quoted pin.observation.table plan) ∧
       (sameMetadata quoted receipt.advertised = true →
        sameMetadata receipt.destination.table pin.original = true →
        ∀ cuts added lost, movements pin.observation.table plan cuts = some (added, lost) →
-         added = bytes + lost) := by
+         added = bytes + lost)
+
+variable {start finish : World} {Decision : Type} {owner : InputRetention}
+    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {journal : Recovery.Journal UInt64 UInt64 String} {claims : Recovery.ManagedJournal UInt64 UInt64 String}
+    {h : Control.DispatchHandle} {assignment : Nat}
+
+/-- A managed Start using the retained-input preflight stages the quoted
+derivation and offers the verified receiver receipt to the registry under
+this very dispatch before claiming it. Comparing registration cuts still
+requires matching metadata and independently ordered physical observations. -/
+public theorem Target.retained_inventory
+    (quote : footprint nix scopes #[x.probe] s = .ok (some bytes) t)
+    (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
+    (assigned : h = x.grant.val.handle assignment)
+    (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
+    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
+    scope.origin.store = scope.target.store ∧
+    x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t ∧
+    x.Retained nix scopes scope cache bytes s t initial owner claims h start finish := by
   obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
   cases Option.some.inj (measured.1.symm.trans dynamic); obtain ⟨quoted, plan, inventory⟩ := measured.inventory
   obtain ⟨_, launch, a, b, c, d, e, f, u, v, receipt, registry, authority, pin, prepared,
@@ -265,86 +304,34 @@ public theorem Target.retained_inventory
     Hydra.Protocol.NamedAuthority.retained_start route (Target.selected_work assigned) dynamic started
   obtain rfl := same_selection x.selection.decoded found
   obtain ⟨_, _, j, k, source, copy, target⟩ := DerivationReplica.stage_checks staged
-  refine ⟨measured.direct.2.2.2.1, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
+  have ⟨_, _, _, _, _, _, planned, _⟩ := inventory
+  refine ⟨measured.direct.2.2.2.1, measured, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
     registry, authority, pin, prepared, inventory, probe, staged, source, copy, target, opened,
     ensured, Store.NamedReceipt.Handoff.ensure_capture ensured, ready, pending, claimed, handoff,
-    fun stable bound cuts added lost trace => ?_⟩
-  obtain ⟨_, _, _, _, _, _, planned, _⟩ := inventory
+    fun _ fresh => registration_balance planned fresh, fun stable bound cuts added lost trace => ?_⟩
   have verified := receipt.agrees; have retained := pin.exactMetadata
   unfold sameMetadata at stable verified bound retained
   rw [of_decide_eq_true stable, of_decide_eq_true verified, of_decide_eq_true bound, of_decide_eq_true retained] at planned
   exact movements_balance planned trace
-
-end Hydra.Controller.Planning.WorkerLocality
-
-namespace Hydra.Controller.Planning.WorkerLocality
-
-open Hydra.Agent Hydra.Agent.LaunchScope Hydra.Agent.LaunchScope.Preparation
-open Hydra.Store
-open Hydra.Store.PublicationEvidence (Table sameMetadata)
-open Hydra.WP
-local notation "Profiles" => Std.HashMap String ProvisionedScope
 
 /-- Compose locality measurement, direct-store alignment, retained-input
 staging, registry capture, inventory movement balance, and closure
 registration balance instantiated on the retained observation table and
 planned inventory across a fresh managed `Start`. -/
 public theorem correspondence
-    {offers : Capture} {policy : DurableQueue.RealizationEligibility.Policy}
-    {x : Target offers policy} {nix : System.FilePath} {scopes : Profiles}
-    {scope : LaunchScope.Scope} {cache : Store.Nix.Client} {bytes : Nat}
-    {s t start finish : World} {Decision : Type} {owner : InputRetention}
-    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
-    {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
-    (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
+    (quote : footprint nix scopes #[x.probe] s = .ok (some bytes) t)
     (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
     (assigned : h = x.grant.val.handle assignment)
     (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
     (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
-    let pair := endpoints scope cache h
     (x.selection.scope.origin.store = scope.origin.store ∧
       x.selection.scope.target.store = scope.target.store ∧
       x.selection.scope.storeDir = scope.storeDir ∧
       scope.origin.store = scope.target.store ∧
       Store.DerivationFootprint.estimate nix cache scope.target scope.storeDir
         x.selection.expected.derivationPath s = .ok (some bytes) t) ∧
-    (∃ quoted plan, ∃ launch : Launch scope x.selection.expected,
-     ∃ a b j k c d e f u v receipt registry authority pin prepared,
-       x.Inventory nix scope cache bytes s t quoted plan ∧
-       initial.Probed h start a b ∧
-       DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt c ∧
-       DerivationReplica.Observed nix pair.1 x.selection.expected.derivationPath receipt.advertised
-         #["store", "verify", "--no-contents", "--stdin"] b j ∧
-       cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k ∧
-       DerivationReplica.Observed nix pair.2 x.selection.expected.derivationPath receipt.destination.table
-         #["store", "verify", "--stdin"] k c ∧
-       owner.registry nix scope c = .ok (registry, authority) d ∧
-       registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h)) d =
-         .ok pin e ∧
-       (∃ p q, PublicationEvidence.capture registry.nix registry.client
-         ⟨registry.destination, receipt.destination.scope.observation, registry.storeDir⟩
-         pin.observation.roots (some pin.original) p = .ok pin.observation q) ∧
-       launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
-       claims.claim h (owner.boundary.identity h) u = .ok .acquired v ∧
-       (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
-       (∀ fresh, DerivationFootprint.missing pin.observation.table quoted.toList = some fresh →
-         fresh = registered quoted pin.observation.table quoted ∧
-         fresh + registered quoted plan pin.observation.table =
-           bytes + registered quoted pin.observation.table plan) ∧
-       (sameMetadata quoted receipt.advertised = true →
-        sameMetadata receipt.destination.table pin.original = true →
-        ∀ cuts added lost, movements pin.observation.table plan cuts = some (added, lost) →
-          added = bytes + lost)) := by
-  obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
-  cases Option.some.inj (measured.1.symm.trans dynamic)
-  obtain ⟨_, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
-    registry, authority, pin, prepared, inventory, probe, staged, source, copy, target,
-    opened, ensured, captured, ready, pending, claimed, handoff, moveBal⟩ :=
-    Target.retained_inventory quote dynamic assigned route started
-  refine ⟨measured.direct, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
-    registry, authority, pin, prepared, inventory, probe, staged, source, copy, target,
-    opened, ensured, captured, ready, pending, claimed, handoff, fun fresh hfresh => ?_, moveBal⟩
-  obtain ⟨_, _, _, _, _, _, planned, _⟩ := inventory
-  exact registration_balance planned hfresh
+    x.Retained nix scopes scope cache bytes s t initial owner claims h start finish := by
+  obtain ⟨_, measured, retained⟩ := x.retained_inventory quote dynamic assigned route started
+  exact ⟨measured.direct, retained⟩
 
 end Hydra.Controller.Planning.WorkerLocality

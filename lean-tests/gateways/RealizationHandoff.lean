@@ -51,7 +51,7 @@ private def discover {Descriptor : Type} (store : RecoverableStore Nat Nat Descr
 
 private def evaluationKey : Key := ⟨1, 0⟩
 private def realizationKey : Key := ⟨2, 0⟩
-private def selected : Hydra.Scheduler.Selection := ⟨["packages", "hello"], "out"⟩
+private def selected : Hydra.Jobset.Selection := ⟨["packages", "hello"], "out"⟩
 private def source : InputObservation Nat String String := ⟨17, "revision-a", "invocation-17"⟩
 private def report : Iets.Job := ⟨"derivation:test-17", #[("out", none)]⟩
 

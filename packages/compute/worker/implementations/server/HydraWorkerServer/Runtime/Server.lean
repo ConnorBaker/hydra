@@ -176,7 +176,7 @@ def withFootprint (server : _root_.Grpc.Server) (identity : String) (claimant : 
         "footprintScope requires one target and local routes or a single daemon store with derivationCache")
     destination := some s.target.store
   let server := Agent.Grpc.Footprint.register server claimant identity (footprint nix scopes)
-  return Agent.Grpc.Footprint.Group.register server claimant identity (footprintGroup nix scopes)
+  return Agent.Grpc.Footprint.Group.register server claimant identity (footprint nix scopes)
 
 def withActivities (server : _root_.Grpc.Server) (cache : Option Agent.ActivityCache.Cache)
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)

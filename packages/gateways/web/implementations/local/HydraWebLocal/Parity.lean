@@ -52,16 +52,25 @@ public def EvaluatedJobs.ofArray (jobs : Array (List String × Array String)) : 
 public def EvaluatedJobs.toArray (jobs : EvaluatedJobs) : Array (List String × Array String) :=
   (cast rosterRep.snd jobs).val.rows.valuesArray
 
+/-- Local indexes compare the run and its selection first. Keep every scope
+field, including the epoch, and compare attribute paths as segments. -/
+@[expose] public def compareBuild :=
+  compareLex (compareOn InputKey.id) <| compareLex (compareOn (·.selection.output)) <|
+  compareLex (compareOn (·.selection.name)) <| compareLex (compareOn InputKey.project) <|
+  compareLex (compareOn InputKey.name) (compareOn InputKey.epoch)
+
+public instance : Std.TransCmp compareBuild := inferInstanceAs (Std.TransCmp (compareLex _ _))
+
 /-- Administrative state stored with the local directory. -/
 public structure ParityStore where
   accounts : Std.ExtTreeMap String AdminAccount compare := {}
   evaluationsPaused : Bool := false
   clearedQueueCount : Nat := 0
-  priorities : Std.ExtTreeMap String Int compare := {}
+  priorities : Std.ExtTreeMap InputKey Int compareBuild := {}
   derivationEdges : Std.ExtTreeMap String DerivationEdges compare := {}
-  attemptBindings : Std.ExtTreeMap String (Array LogAttempt) compare := {}
-  subscribers : Std.ExtTreeMap String (Array SubscriberEntry) compare := {}
-  cancellingSubscribers : Std.HashSet String := {}
+  attemptBindings : Std.ExtTreeMap InputKey (Array LogAttempt) compareBuild := {}
+  subscribers : Std.ExtTreeMap InputKey (Array SubscriberEntry) compareBuild := {}
+  cancellingSubscribers : Std.HashSet InputKey := {}
   storeDir : String := "/nix/store"
 
 /-- Replace the first report for a name, appending only when absent. -/
@@ -92,11 +101,11 @@ public def ParityStore.recordEdges (store : ParityStore) (drvPath : String)
 
 /-- Record an attempt binding identity for a realized build step. -/
 public def ParityStore.recordAttempt (store : ParityStore)
-    (input : InputKey) (id : LogAttempt) : ParityStore :=
-  let key := input.subscriberBuildKey
-  let cur := store.attemptBindings.getD key #[]
-  let next := if cur.contains id then cur else cur.push id
-  { store with attemptBindings := store.attemptBindings.insert key next }
+    (key : InputKey) (id : LogAttempt) : ParityStore :=
+  { store with
+    attemptBindings := store.attemptBindings.alter key fun old =>
+      let attempts := old.getD #[]
+      some (if attempts.contains id then attempts else attempts.push id) }
 
 /-- Extract the 32-character Nix base-32 store hash prefix from `/nix/store/<hash>-...`. -/
 public def storePathHash? (storeDir path : String) : Option String := do
@@ -136,13 +145,12 @@ private def computeReverseLinks (st : ParityStore) (drvPath : String)
   st.derivationEdges.foldl (init := #[]) fun rev src edges =>
     if src != drvPath && (edges.direct.any hits || edges.dynamic.any hits) then rev.push src else rev
 
-private def buildDeps (st : ParityStore) (d : RunDetail) (sel : Selection) (b : Build) : DependencyGraph :=
+private def buildDeps (st : ParityStore) (key : InputKey) (b : Build) : DependencyGraph :=
   let (direct, dynamic) := directAndDynamicFor st b
   let transitive := computeTransitive st b.derivationPath (direct ++ dynamic)
   let reverseLinks := computeReverseLinks st b.derivationPath b.outputPath
   {
-    project := d.project, name := d.name, epoch := d.epoch, runId := d.run.id
-    selection := sel, derivationPath := b.derivationPath, outputPath := b.outputPath
+    key := key.parity, derivationPath := b.derivationPath, outputPath := b.outputPath
     direct, transitive, dynamic, runtimeReferences := b.outputPath.toArray, reverseLinks
   }
 
@@ -150,12 +158,11 @@ private def buildDeps (st : ParityStore) (d : RunDetail) (sel : Selection) (b : 
 checking its historical build. No provider call runs under the state lock. -/
 public def ParityStore.overlay (st : ParityStore) (src : Reads)
     (narInfoReader : Option (String → IO (Option NarInfoObservation)))
-    (subscribers : String → IO (Array SubscriberEntry)) : ParityReadOverlay :=
+    (subscribers : InputKey → IO (Array SubscriberEntry)) : ParityReadOverlay :=
   {
     storeDir := st.storeDir
     evaluationsPaused := pure st.evaluationsPaused
-    aggregateConstituents? := some fun _ _ job detail => do
-      let builds := detail.latest.elim #[] Run.builds
+    aggregateConstituents := fun job builds => do
       let depTargets : Std.HashSet String := builds.foldl (init := {}) fun acc b =>
         if b.selection.name != job then acc else
           let (direct, dynamic) := directAndDynamicFor st b
@@ -163,11 +170,11 @@ public def ParityStore.overlay (st : ParityStore) (src : Reads)
       return builds.filterMap fun b => do
         guard (b.selection.name == job || depTargets.contains b.derivationPath)
         return (b.selection, some b.status)
-    attemptBindings := fun key => pure (st.attemptBindings.getD key.subscriberBuildKey #[])
-    dependencies? := some fun detail sel b => pure (buildDeps st detail sel b)
-    globalQueue? := some fun ops => do
-      let entries := activeJobsetQueueEntries ops fun row ep rid b =>
-        let prio := st.priorities.getD (InputKey.mk row.project row.name ep rid b.selection |>.subscriberBuildKey) 0
+    attemptBindings := fun key => pure (st.attemptBindings.getD key #[])
+    dependencies := fun key b => pure (buildDeps st key b)
+    globalQueue := fun ops => do
+      let entries := activeJobsetQueueEntries ops fun key b =>
+        let prio := st.priorities.getD key 0
         let reason :=
           if st.evaluationsPaused then some .evaluationsPaused
           else if b.status == .pending then some .awaitingEvaluator
@@ -197,7 +204,7 @@ public def ParityStore.overlay (st : ParityStore) (src : Reads)
         evaluationsPaused := st.evaluationsPaused, accounts
         clearedQueueCount := st.clearedQueueCount }
     subscribers := fun key => do
-      return BuildSubscribers.mkCanonical key (← subscribers key.subscriberBuildKey)
+      return BuildSubscribers.mkCanonical key (← subscribers key)
   }
 
 end Hydra.Web.Jobsets

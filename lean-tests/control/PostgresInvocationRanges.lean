@@ -143,7 +143,7 @@ example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : 
     (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
     (provider : ∀ answer w, execute (read pin scope trigger) true u = .ok answer w →
       Point pin (cut.events.map (·.call)) scope trigger answer)
-    (exchange : Lookup.Exchange pin.binding scope trigger port endpoint resolve u v x y) :
+    (exchange : Grpc.Exchange pin.binding scope (.lookup trigger) port endpoint resolve u v x y) :
     (Grpc.client pin.binding endpoint resolve).lookup scope trigger x =
       .ok (Hydra.Protocol.JobsetRegistryRead.observe cut.view (.lookup scope trigger)) y :=
   (cut.lookup exchange (applied opened provider)).1
@@ -165,9 +165,9 @@ example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : 
     found = Hydra.Protocol.JobsetRegistryRead.observe cut.view (.page scope after (min limit Grpc.maxPageSize)) ∧
       ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
   have result := cut.page exchange visible (by
-    rw [(Scoped.delegated localScope port).2.2.2.2.1]
     intro rows ok
-    have same := page_applied opened provider rows ok
+    have localPage := Scoped.delegated localScope port (.page after (min limit Grpc.maxPageSize))
+    have same := page_applied opened provider rows ((congrFun localPage u).symm.trans ok)
     have cap : min (min limit Grpc.maxPageSize) JobsetRunRegistrySql.maxPageSize =
         min limit Grpc.maxPageSize := Nat.min_eq_left (Nat.min_le_right _ _)
     rw [cap] at same
@@ -187,9 +187,9 @@ private def registerBody (authority : ByteArray) (cmd : Command) :=
 private def checkLookup (registry : ByteRegistry) (authority : ByteArray) (cmd : Command)
     (expected : Option Receipt) : IO Unit := do
   let (jobset, key) := cmd.call.address
-  let (body, status) ← GrpcObservation.Lookup.callback authority registry
-    #[GrpcObservation.Lookup.request authority jobset key]
-  let encoded ← IO.ofExcept (GrpcObservation.Lookup.response authority jobset key expected)
+  let (body, status) ← Grpc.methodCallback authority registry .lookup
+    #[encodeCommand authority jobset (.lookup key)]
+  let encoded ← IO.ofExcept (encodeReply authority jobset .observed (expected.toArray.map (key, ·)))
   require (status.code == .ok && body == encoded) "listener lookup disagreed with the applied prefix"
 
 private def compareHistory (registry : ByteRegistry) (authority : ByteArray) (allocation : Allocation)
@@ -255,7 +255,13 @@ private def compareHistory (registry : ByteRegistry) (authority : ByteArray) (al
     let (_, rejected) ← call (registerBody (authority.push 0) cmd)
     require (rejected.code == .failedPrecondition) "wrong listener identity was admitted"
     let (body, status) ← call (registerBody authority cmd)
-    let encoded ← IO.ofExcept (Grpc.encodeRegistration authority cmd.call.address.1 cmd.call.address.2 expected)
+    -- Keep the wire oracle independent of the callback's method interpretation.
+    let encode := encodeReply authority cmd.call.address.1
+    let encoded ← IO.ofExcept (match expected with
+      | .accepted run => encode .accepted #[(cmd.call.address.2, run)]
+      | .replayed run => encode .replayed #[(cmd.call.address.2, run)]
+      | .conflict => encode .conflict #[]
+      | .exhausted => encode .exhausted #[])
     require (status.code == .ok && body == encoded) "listener reply diverged from reserved history"
     checkLookup registry authority cmd (after.history cmd.call.address)
     match expected, ← register registry cmd with
@@ -285,9 +291,9 @@ private def checkAssignedPage (execute : Hydra.Sql.Postgres.Transaction) (pin : 
     calls.modify (·.push (sql, ro))
     execute (if ← failRead.get then sql ++ "SELECT 1/0;" else sql) ro) pin
   calls.set #[]
-  let page := GrpcObservation.Page.callback pin.binding (Grpc.restrictScopes (· == scope) registry)
+  let page := Grpc.methodCallback pin.binding (Grpc.restrictScopes (· == scope) registry) .page
   let read := fun job after limit =>
-    page #[GrpcObservation.Page.request pin.binding job after limit]
+    page #[encodeCommand pin.binding job (.page after limit)]
   let cursor := pin.allocation.first.toUInt64
   let query := PostgresJobsetRunRegistry.Transfer.pageQuery pin scope
   let encode := fun rows => IO.ofExcept (encodeReply pin.binding scope Grpc.Result.observed rows)
@@ -347,8 +353,8 @@ private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit
   let localDb ← SQLiteJobsetRunRegistry.recoverAssigned sqlite db assigned
   -- A failed backend read must not be encoded as a missing trigger.
   let broken := { pg with lookup := fun _ _ => throw (IO.userError "interrupted lookup") }
-  let (body, status) ← GrpcObservation.Lookup.callback assigned.binding broken
-    #[GrpcObservation.Lookup.request assigned.binding scope trigger]
+  let (body, status) ← Grpc.methodCallback assigned.binding broken .lookup
+    #[encodeCommand assigned.binding scope (.lookup trigger)]
   require (body.isEmpty && status.code == .unavailable) "an interrupted lookup returned absence"
   let p := database ++ ".pg-cursor"
   let s := database ++ ".sqlite-cursor"

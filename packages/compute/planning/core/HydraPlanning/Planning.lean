@@ -53,9 +53,9 @@ public def Offers.capture (id : String) (resources : Array Snapshot.Resource)
   for work in requests do
     for offer in work.alternatives do
       let key := (requestId work.key, offer.placement.id)
-      if bindings.contains key then
-        throw s!"duplicate offered grant for {key.1}/{key.2}"
-      bindings := bindings.insert key ⟨offer.call, congrArg requestId offer.sameRequest⟩
+      let (seen, next) := bindings.containsThenInsert key ⟨offer.call, congrArg requestId offer.sameRequest⟩
+      if seen then throw s!"duplicate offered grant for {key.1}/{key.2}"
+      bindings := next
   let proposed := requests.map fun work =>
     ⟨requestId work.key, work.kind, work.alternatives.map (·.placement)⟩
   return ⟨⟨id, resources, proposed⟩, bindings⟩

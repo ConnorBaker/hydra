@@ -209,14 +209,14 @@ open Hydra.Completion (Key)
 
 /-- The two possible initial tables in the worker executable. -/
 public def base (enabled : Bool) (claimant : UInt64) (scope : String)
-    (scalar : String → IO (Option Nat)) (batch : Array String → IO (Option Nat)) : Server :=
+    (scalar batch : Array LaunchDescriptor.NamedCapacity.Selection → IO (Option Nat)) : Server :=
   let health := _root_.Grpc.Health.register _root_.Grpc.Server.empty
   if enabled then
     Footprint.Group.register (Footprint.register health claimant scope scalar) claimant scope batch
   else health
 
 variable (enabled : Bool) (claimant : UInt64) (scope : String)
-  (scalar : String → IO (Option Nat)) (batch : Array String → IO (Option Nat))
+  (scalar batch : Array LaunchDescriptor.NamedCapacity.Selection → IO (Option Nat))
 
 /-- Lookup at each enabled probe returns its own guarded callback. -/
 public def Probes (server : Server) : Prop :=

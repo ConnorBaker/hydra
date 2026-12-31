@@ -126,7 +126,9 @@ only through the supplied authorization. A missing pending inventory prevents
 fresh submissions because unresolved generations are unobserved. Fresh
 planning may replace a definitively deferred call with another offered
 placement. An attempted or uncertain submission prevents a new call for
-the same generation for the rest of the pass.
+the same generation for the rest of the pass. An optional `authorizeSelected`
+policy applies only to candidates returned by this pass. It defaults to the
+full pending policy; neither source confers authorization on its own.
 
 The scopes and the number of planning calls must be finite. Each pending
 call is recovered once and can be resubmitted at most once per pass. The
@@ -135,7 +137,8 @@ def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq 
     (journal : Journal OperationId Claimant Descriptor)
     (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (planning : IO (PlanningPass OperationId Claimant Descriptor))
-    (authorize : Authorize OperationId Claimant Descriptor) :
+    (authorize : Authorize OperationId Claimant Descriptor)
+    (authorizeSelected : Authorize OperationId Claimant Descriptor := authorize) :
     BaseIO (Array (Observation OperationId Claimant Descriptor)) := do
   if ← IO.checkCanceled then return #[.interrupted]
   let pending ← match ← journal.pending.toBaseIO with
@@ -164,7 +167,7 @@ def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq 
         if let some (.policy seen denied) := prior then
           if seen != batch then exclusions := exclusions.insert call.key (.policy batch denied)
         continue
-      let result ← submit journal authority authorize call
+      let result ← submit journal authority authorizeSelected call
       observations := observations.push result
       if let .deferred _ .policy := result then
         exclusions := exclusions.alter call.key fun
@@ -214,11 +217,12 @@ def runPass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descri
     (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (planning : IO (PlanningPass OperationId Claimant Descriptor))
     (authorize : Authorize OperationId Claimant Descriptor)
-    (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit) :
+    (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit)
+    (authorizeSelected : Authorize OperationId Claimant Descriptor := authorize) :
     IO Exit := do
   repeat
     if ← IO.checkCanceled then return .cancelled
-    observe (← reconcilePass journal authority planning authorize)
+    observe (← reconcilePass journal authority planning authorize authorizeSelected)
     if ← IO.checkCanceled then return .cancelled
     match ← waitNext with
     | .stop => return .stopped

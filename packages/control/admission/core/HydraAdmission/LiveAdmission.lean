@@ -102,6 +102,12 @@ theorem firstCalls_eq (work : Array (Work OperationId Claimant Descriptor))
     Array.any_filter, BEq.comm (a := call)] at h
   exact h.symm
 
+/-- A takeover is never a first offer. Test this only *after* acquiring
+an inventory: an unavailable source is not a negative enrollment answer. -/
+@[inline] def offeredFirst (calls : Thunk (Std.HashSet (Call OperationId Claimant Descriptor)))
+    (call : Call OperationId Claimant Descriptor) : Bool :=
+  call.request.expected.isNone && calls.get.contains call
+
 end
 
 /-- A routing decision for each original grant call in one admission
@@ -127,8 +133,8 @@ def Routes.guard (routes : IO (Routes OperationId Claimant Descriptor))
 Distinct alternatives for one call share its route decision. -/
 def Work.routed (work : Work OperationId Claimant Descriptor)
     (available ready : Call OperationId Claimant Descriptor → Bool) :=
-  work.placements.filter fun offer =>
-    let request := offer.firstCall work.key
+  work.placements.attach.filter fun offer =>
+    let request := offer.val.firstCall work.key
     available request && ready request
 
 /-- A planning capacity observation and the corresponding charges for an
@@ -160,7 +166,8 @@ def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
   let view ← capacity
   let pending : Std.HashSet Key := (← journal.pending).foldl (fun m call => m.insert call.key) ∅
   let mut requests : Array (Planning.OfferedRequest OperationId Claimant Descriptor) := #[]
-  for work in inventory.work do
+  for row in inventory.work.attach do
+    let work := row.val
     if pending.contains work.key then continue
     let placements := work.routed available ready
     if placements.isEmpty then continue
@@ -169,14 +176,40 @@ def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
     | .unknown | .pending none => pure ()
     let placements ← match eligible with
       | none => pure placements
-      | some check => placements.filterM (fun offer => check (offer.firstCall work.key))
+      | some check => placements.filterM (fun offer => check (offer.val.firstCall work.key))
     if placements.isEmpty then continue
     let alternatives ← placements.mapM fun offer => do
+      let offer := offer.val
       let charges ← IO.ofExcept (view.charge offer.descriptor)
       return (⟨⟨offer.id, offer.worker, charges⟩, offer.firstCall work.key, rfl⟩ :
         Planning.OfferedAlternative work.key OperationId Claimant Descriptor)
     requests := requests.push { key := work.key, kind := work.kind, alternatives }
   IO.ofExcept (Planning.Offers.capture inventory.id view.resources requests)
+
+/-- Exact first calls from one inventory. Replanning refreshes capacity,
+routing and eligibility but cannot add a placement to the source rows. -/
+def Inventory.batch (frame : Inventory OperationId Claimant Descriptor)
+    (journal : Journal OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
+    (capacity : IO (CapacityView Descriptor)) (planner : Snapshot → IO (Except String Snapshot.Plan))
+    (observe : Option (Planning.Observer OperationId Claimant Descriptor String))
+    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor))
+    (eligible : Option (IO (Call OperationId Claimant Descriptor → IO Bool)))
+    (routes : IO (Routes OperationId Claimant Descriptor))
+    (batch : Nat) (available : Call OperationId Claimant Descriptor → Bool) :
+    IO (Array (Call OperationId Claimant Descriptor)) := do
+  let id := s!"{frame.id.length}/{frame.id}/{batch}"
+  let eligible ← eligible.mapM (fun acquire => acquire)
+  let ready ← Routes.observe routes
+  let offers ← observeOffersUsing journal authority capacity { frame with id } available eligible ready
+  if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
+  match ← Planning.candidates offers planner observe refine with
+  | .ok calls => return calls
+  | .error (.plannerIO cause) => throw cause
+  | .error (.plannerRejected message) | .error (.invalidPlan message) =>
+    throw (IO.userError message)
+  | .error (.missingBinding id alternative) =>
+    throw (IO.userError s!"no grant binding for {id}/{alternative}")
 
 /-- Reconcile at startup and after each supplied wake. Recover original
 receipts before selecting new work. The authorization encloses preparation,
@@ -189,7 +222,9 @@ whole uncertain generation for this pass. Each planning batch has its own
 correlation identity and reads fresh routes and eligibility,
 even on a replan over the same inventory. The route reader runs again before
 authorization, including on pending retry. A fresh offer never requests
-takeover of an existing assignment. -/
+takeover of an existing assignment. Only `Inventory.batch` supplies fresh
+calls to `authorizeSelected`. Pending retries can outlive that capture and
+always go through the full `authorize` policy. -/
 def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (capacity : IO (CapacityView Descriptor)) (inventory : IO (Inventory OperationId Claimant Descriptor))
@@ -199,7 +234,8 @@ def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descr
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
     (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none)
     (eligible : Option (IO (Call OperationId Claimant Descriptor → IO Bool)) := none)
-    (routes : IO (Routes OperationId Claimant Descriptor) := pure fun _ => true) :
+    (routes : IO (Routes OperationId Claimant Descriptor) := pure fun _ => true)
+    (authorizeSelected : AdmissionLoop.Authorize OperationId Claimant Descriptor := authorize) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -207,21 +243,9 @@ def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descr
   AdmissionLoop.runPass journal grantAfterReserve (do
     let frame ← inventory
     if frame.id.trimAscii.isEmpty then throw (IO.userError "snapshot identifier is blank")
-    let offersCount := frame.work.foldl (fun count work => count + work.placements.size) 0
-    return ⟨offersCount + 1, fun batch available => do
-      let id := s!"{frame.id.length}/{frame.id}/{batch}"
-      let eligible ← eligible.mapM (fun acquire => acquire)
-      let ready ← Routes.observe routes
-      let offers ← observeOffersUsing journal authority capacity { frame with id } available eligible ready
-      if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
-      match ← Planning.candidates offers planner observePlanning refine with
-      | .ok calls => return calls
-      | .error (.plannerIO cause) => throw cause
-      | .error (.plannerRejected message) | .error (.invalidPlan message) =>
-        throw (IO.userError message)
-      | .error (.missingBinding id alternative) =>
-        throw (IO.userError s!"no grant binding for {id}/{alternative}")⟩)
-    (Routes.guard routes authorize) waitNext observe
+    let count := frame.work.foldl (fun n work => n + work.placements.size) 0
+    return ⟨count + 1, frame.batch journal authority capacity planner observePlanning refine eligible routes⟩)
+    (Routes.guard routes authorize) waitNext observe (Routes.guard routes authorizeSelected)
 
 /-- Reconcile work against the shared unit pool through the same exact
 preparation, grant, and receipt recovery used by other capacity views. -/

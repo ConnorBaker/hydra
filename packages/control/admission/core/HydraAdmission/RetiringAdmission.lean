@@ -140,7 +140,8 @@ public def run {Op Claimant Descriptor : Type}
     (observePlanning : Option (Planning.Observer Op Claimant Descriptor String) := none)
     (refine : Option (Planning.OfferedRefinement Op Claimant Descriptor) := none)
     (eligible : Option (IO (CallOf Op Claimant Descriptor → IO Bool)) := none)
-    (routes : IO (LiveAdmission.Routes Op Claimant Descriptor) := pure fun _ => true) :
+    (routes : IO (LiveAdmission.Routes Op Claimant Descriptor) := pure fun _ => true)
+    (authorizeSelected : AdmissionLoop.Authorize Op Claimant Descriptor := authorize) :
     IO AdmissionLoop.Exit := do
   let current ← IO.mkRef (none : Option (Projection Op Claimant Descriptor))
   let projected := { journal with pending := do
@@ -155,24 +156,26 @@ public def run {Op Claimant Descriptor : Type}
       match view.exact call with
       | some .retired => false
       | _ => true }
+  let guard (allow : AdmissionLoop.Authorize Op Claimant Descriptor) : AdmissionLoop.Authorize Op Claimant Descriptor :=
+    fun call action => do
+      let view := (← current.get).getD {}
+      match view.pending[address call.key call.operation]? with
+      | none => allow call action
+      | some (prepared, .retry) => if prepared = call then allow call action else pure none
+      | some _ => pure none
   LiveAdmission.runUsing projected (grantView ledger current) capacity (do
     let frame ← inventory
     let view := (← current.get).getD {}
     return { frame with work := frame.work.map fun work =>
       { work with placements := work.placements.filter fun offer => !view.retired work.key offer.operation } })
     planner
-    (fun call action => do
-      let view := (← current.get).getD {}
-      match view.pending[address call.key call.operation]? with
-      | none => authorize call action
-      | some (prepared, .retry) => if prepared = call then authorize call action else pure none
-      | some _ => pure none)
+    (guard authorize)
     (do
       let next ← waitNext
       current.set none
       return next)
     (fun admission => do
       let view := (← current.get).getD {}
-      observe ⟨view.events, admission⟩) observePlanning refine eligible routes
+      observe ⟨view.events, admission⟩) observePlanning refine eligible routes (guard authorizeSelected)
 
 end Hydra.Controller.RetiringAdmission

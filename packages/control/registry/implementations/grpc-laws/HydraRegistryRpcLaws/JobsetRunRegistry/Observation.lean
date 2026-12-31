@@ -28,7 +28,7 @@ the serialization, fencing and replication in the promotion history.
 namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation
 
 open Hydra.Protocol.JobsetRegistration
-open Hydra.Controller.JobsetRunRegistry.Grpc (ByteRegistry Admitted registerHandler registrationResponse)
+open Hydra.Controller.JobsetRunRegistry.Grpc (ByteRegistry Admitted registerHandler)
 open Hydra.WP
 
 local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
@@ -78,10 +78,10 @@ the server response, with the same IO boundaries. -/
 public theorem invoked {i : Invocation} (request : Admitted authority i.bytes scope trigger submission candidate) :
     ∃ (answer : Except IO.Error Receipt) (finish : World),
       (i.registry.ensure scope trigger submission candidate).toBaseIO i.start = ⟨answer, finish⟩ ∧
-      registerHandler authority i.registry i.bytes i.start = .ok (registrationResponse authority scope trigger answer) finish := by
-  rw [Grpc.registerHandler_eq _ _ _ _ _ _ _ request]; refine ⟨_, _, rfl, ?_⟩
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
-  cases i.registry.ensure scope trigger submission candidate i.start <;> exact EIO.pure_eq _ _
+      registerHandler authority i.registry i.bytes i.start =
+        .ok (Grpc.response authority scope (.register trigger submission candidate) answer) finish := by
+  rw [registerHandler, Grpc.handle_admitted request]; refine ⟨_, _, rfl, ?_⟩
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _)]; exact EIO.pure_eq _ _
 
 /-- Extract the underlying `ensure` outcome and handler reply from an admitted invocation. -/
 public theorem ensure_outcome {i : Invocation}
@@ -90,11 +90,12 @@ public theorem ensure_outcome {i : Invocation}
       (match answer with
        | .ok r => i.registry.ensure scope trigger submission candidate i.start = .ok r finish
        | .error e => i.registry.ensure scope trigger submission candidate i.start = .error e finish) ∧
-      registerHandler authority i.registry i.bytes i.start = .ok (registrationResponse authority scope trigger answer) finish := by
+      registerHandler authority i.registry i.bytes i.start =
+        .ok (Grpc.response authority scope (.register trigger submission candidate) answer) finish := by
   obtain ⟨answer, finish, port, response⟩ := invoked (i := i) request; refine ⟨answer, finish, ?_, response⟩
-  cases action : i.registry.ensure scope trigger submission candidate i.start with
-  | error e t => rw [EIO.toBaseIO_eq_error.mpr action] at port; cases port; rfl
-  | ok r t => rw [EIO.toBaseIO_eq_ok.mpr action] at port; cases port; rfl
+  cases answer with
+  | error => exact EIO.toBaseIO_eq_error.mp port
+  | ok => exact EIO.toBaseIO_eq_ok.mp port
 
 /-- An unavailable response from this admitted handler witnesses a failure
 of the exact port action. The error does not decide whether it committed. -/
@@ -105,7 +106,24 @@ public theorem unavailable {i : Invocation} {finish : World} {bytes : ByteArray}
   obtain ⟨answer, _, port, response⟩ := ensure_outcome (i := i) request; rw [response] at reply
   cases answer with
   | error e => cases reply; exact ⟨e, port⟩
-  | ok r => simp only [registrationResponse] at reply; split at reply <;> cases reply <;> cases failure
+  | ok r => simp only [Grpc.response] at reply; split at reply <;> cases reply <;> cases failure
+
+/-- A history can select a committed answer even after a port error. In
+that case, retain the error and its world rather than assuming success. -/
+public theorem selected_outcome {i : Invocation} {expected : Receipt}
+    (request : Admitted authority i.bytes scope trigger submission candidate)
+    (compared : ∀ reply finish, i.registry.ensure scope trigger submission candidate i.start = .ok reply finish →
+      reply = expected) :
+    ∃ (answer : Except IO.Error Receipt) (finish : World),
+      (i.registry.ensure scope trigger submission candidate).toBaseIO i.start = ⟨answer, finish⟩ ∧
+      (answer = .ok expected ∨ ∃ e, answer = .error e) ∧
+      registerHandler authority i.registry i.bytes i.start =
+        .ok (Grpc.response authority scope (.register trigger submission candidate) answer) finish := by
+  obtain ⟨answer, finish, port, response⟩ := invoked (i := i) request
+  refine ⟨answer, finish, port, ?_, response⟩
+  cases answer with
+  | error err => exact .inr ⟨err, rfl⟩
+  | ok r => exact .inl (congrArg Except.ok (compared r finish (EIO.toBaseIO_eq_ok.mp port)))
 
 /-- Every row served by such a promotion history comes from an admitted
 Register invocation for the original binding, even beyond the watermark.
@@ -117,12 +135,10 @@ public theorem origin {calls : List Invocation} (cut : Promotion.Cut (Issued aut
       ∃ (answer : Except IO.Error Receipt) (finish : World),
         (i.registry.ensure scope trigger run.request run.binding).toBaseIO i.start = ⟨answer, finish⟩ ∧
         (answer = .ok (.accepted run) ∨ ∃ e, answer = .error e) ∧
-        registerHandler authority i.registry i.bytes i.start = .ok (registrationResponse authority scope trigger answer) finish := by
-  obtain ⟨i, hi, admitted, valid⟩ := cut.origin member; obtain ⟨answer, finish, port, response⟩ := invoked (i := i) admitted
-  refine ⟨i, hi, admitted, answer, finish, port, ?_, response⟩
-  cases action : i.registry.ensure scope trigger run.request run.binding i.start with
-  | error e t => rw [EIO.toBaseIO_eq_error.mpr action] at port; cases port; exact .inr ⟨e, rfl⟩
-  | ok r t => rw [EIO.toBaseIO_eq_ok.mpr action] at port; cases port; exact .inl (congrArg Except.ok (valid r finish action))
+        registerHandler authority i.registry i.bytes i.start =
+          .ok (Grpc.response authority scope (.register trigger run.request run.binding) answer) finish := by
+  obtain ⟨i, hi, admitted, valid⟩ := cut.origin member
+  exact ⟨i, hi, admitted, selected_outcome (i := i) admitted valid⟩
 
 /-- A definitive result from this port action agrees with the backend's
 linearization at the supplied registry. The IO error case makes no claim
@@ -149,7 +165,7 @@ public theorem replayed {calls : List Invocation} {before epoch} {run : Run Byte
     {answer finish} (confirmed : i.registry.ensure scope trigger run.request candidate i.start =
       .ok answer finish) :
     answer = .replayed run ∧ registerHandler authority i.registry i.bytes i.start =
-      .ok (registrationResponse authority scope trigger (.ok (.replayed run))) finish := by
+      .ok (Grpc.response authority scope (.register trigger run.request candidate) (.ok (.replayed run))) finish := by
   have performed := (Promotion.protected_replay commit cuts steps replacement active candidate).2.2.2.1
   have eq : answer = .replayed run :=
     (adapter answer finish confirmed).symm.trans (congrArg Prod.fst performed)
@@ -176,39 +192,15 @@ public theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray 
   have sub := (List.take_sublist limit ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans (List.filter_sublist ..)
   exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
 
-/-- One successful Register transfer. The caller consumed the exact
-body sent for this admitted request. Only the actual successful encoding
-at this port must decode faithfully. The client result is not assumed. -/
-public structure RegisterExchange (authority : ByteArray) (cmd : Input) (i : Invocation)
-    (endpoint : IO Grpc.Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver) (s t : World) : Prop where
-  /-- The handler accepts the invocation bytes as this exact registration command. -/
-  admitted : Admitted authority i.bytes cmd.call.address.1 cmd.call.address.2
-    cmd.call.submission cmd.candidate
-  /-- The handler and caller share one successful reply body. Decoding must
-  recover the answer produced at this invocation. -/
-  transferred : ∃ body finish,
-    registerHandler authority i.registry i.bytes i.start = .ok (body, .ok) finish ∧
-    Grpc.RegisterBody authority endpoint resolve cmd.call.address.1 cmd.call.address.2
-      cmd.call.submission cmd.candidate body s t ∧
-    ∀ answer, i.registry.ensure cmd.call.address.1 cmd.call.address.2
-        cmd.call.submission cmd.candidate i.start = .ok answer finish →
-      Grpc.encodeRegistration authority cmd.call.address.1 cmd.call.address.2 answer = .ok body →
-      Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body answer
+/-- One successful Register transfer. The handler's raw bytes need only
+be admitted; its final IO world is independent of the caller's. -/
+@[expose] public def RegisterExchange (authority : ByteArray) (cmd : Input) (i : Invocation)
+    (endpoint : IO Grpc.Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver) (s t : World) : Prop :=
+  ∃ finish, Grpc.Exchange authority cmd.call.address.1 (.register cmd.call.address.2 cmd.call.submission cmd.candidate)
+    i.registry endpoint resolve i.start finish s t i.bytes
 
 variable {i : Invocation} {endpoint : IO Grpc.Endpoint}
   {resolve : Hydra.Transport.Grpc.AddressResolver} {s t : World}
-
-private theorem RegisterExchange.receipt {cmd : Input}
-    (exchange : RegisterExchange authority cmd i endpoint resolve s t) :
-    ∃ reply finish body,
-      i.registry.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate i.start = .ok reply finish ∧
-      Grpc.RegisterBody authority endpoint resolve cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate body s t ∧
-      Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body reply := by
-  obtain ⟨body, finish, sent, received, codec⟩ := exchange.transferred
-  obtain ⟨answer, _, port, response⟩ := ensure_outcome (i := i) exchange.admitted; rw [response] at sent
-  cases answer with
-  | error => cases sent
-  | ok reply => simp only [registrationResponse] at sent; split at sent <;> cases sent; exact ⟨reply, _, _, port, received, codec reply port ‹_›⟩
 
 /-- With a paired transfer and codec agreement, a confirmed client receipt
 is the exact answer of the listener's port, even before identifying a
@@ -217,7 +209,8 @@ public theorem RegisterExchange.provider {cmd : Input} {answer : Receipt}
     (exchange : RegisterExchange authority cmd i endpoint resolve s t)
     (got : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate s = .ok answer t) :
     ∃ finish, i.registry.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate i.start = .ok answer finish := by
-  obtain ⟨_, finish, _, port, received, decoded⟩ := exchange.receipt; rw [Grpc.registration_of_client received decoded got]; exact ⟨finish, port⟩
+  obtain ⟨finish, paired⟩ := exchange
+  exact ⟨finish, paired.provider got⟩
 
 /-- For every registration outcome, the native client returns the
 registration prescribed at the handler's linearization point. The two
@@ -226,11 +219,16 @@ public theorem RegisterExchange.client {cmd : Input} {state}
     (exchange : RegisterExchange authority cmd i endpoint resolve s t)
     (adapter : Corresponds i.registry i.start state cmd) :
     (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate s = .ok (Service.perform state cmd).1 t := by
-  obtain ⟨reply, _, _, result, received, decoded⟩ := exchange.receipt; rw [← adapter reply _ result] at decoded
-  generalize h : (Service.perform state cmd).1 = answer at decoded ⊢; apply Grpc.client_registration received decoded
-  simp [Service.perform, Authority.perform] at h
-  split at h; · split at h <;> subst answer <;> simp_all
-  · cases fresh : state.allocate state.history cmd.call <;> simp [fresh] at h <;> subst answer <;> simp
+  obtain ⟨_, paired⟩ := exchange
+  have valid : Grpc.Valid (.register cmd.call.address.2 cmd.call.submission cmd.candidate) (Service.perform state cmd).1 := by
+    simp only [Service.perform, Authority.perform]
+    split
+    · split
+      · assumption
+      · trivial
+    · cases state.allocate state.history cmd.call <;> simp [Grpc.Valid]
+  obtain ⟨reply, act, got⟩ := paired.client fun value h => (adapter value _ h) ▸ valid
+  rw [adapter reply _ act]; exact got
 
 open Hydra.Protocol.JobsetRegistration.AllocationHistory
 
@@ -258,47 +256,5 @@ public theorem RegisterExchange.protected_retry {a : Allocation} {log : List Inp
     (Grpc.client authority endpoint resolve).ensure scope trigger run.request candidate s = .ok (.replayed run) t := by
   obtain ⟨visible, replay⟩ := AllocationHistory.protected_retry stored protectedCalls steps served candidate
   exact ⟨in_assignment stored, visible, (exchange.client adapter).trans (congrArg (fun pair => EST.Out.ok pair.1 t) replay)⟩
-
-/-- Shared read-method exchange pairing an admitted callback invocation with the
-client's received body and faithful decoding of the provider's answer. -/
-public structure ReadExchange {α : Type} (authority scope : ByteArray) (method : Grpc.Method)
-    (command : Grpc.Command) (reqBytes : ByteArray) (portAct : IO α)
-    (f : α → Array (ByteArray × Run ByteArray ByteArray))
-    (registry : ByteRegistry) (clientBody : ByteArray → Prop) (u v : World) : Prop where
-  /-- The encoded request is admitted on this method, authority, scope, and command. -/
-  admitted : Grpc.AdmittedCommand authority reqBytes scope method command
-  /-- The callback and client receive share one body with faithful reply decoding. -/
-  transferred : ∃ body,
-    Grpc.methodCallback authority registry method #[reqBytes] u = .ok (body, .ok) v ∧
-    clientBody body ∧
-    ∀ answer, portAct u = .ok answer v →
-      Grpc.encodeReply authority scope Grpc.Result.observed (f answer) = .ok body →
-      Grpc.ObservedRows authority scope body (f answer)
-
-/-- Extract the provider result, received body, and decoded observation from a `ReadExchange`. -/
-public theorem ReadExchange.read {α : Type} {authority scope : ByteArray} {method : Grpc.Method}
-    {command : Grpc.Command} {reqBytes : ByteArray} {portAct : IO α}
-    {f : α → Array (ByteArray × Run ByteArray ByteArray)}
-    {registry : ByteRegistry} {clientBody : ByteArray → Prop} {u v : World}
-    (heq : Grpc.execute registry scope command = (do return (.observed, f (← portAct))))
-    (exchange : ReadExchange authority scope method command reqBytes portAct f registry clientBody u v) :
-    ∃ result body, portAct u = .ok result v ∧ clientBody body ∧
-      Grpc.ObservedRows authority scope body (f result) := by
-  obtain ⟨body, sent, received, codec⟩ := exchange.transferred
-  obtain ⟨result, port, encoded⟩ := Grpc.callback_read_ok exchange.admitted heq sent
-  exact ⟨result, body, port, received, codec result port encoded⟩
-
-/-- Recover the exact single-row provider answer on `single (call ...)`. -/
-public theorem ReadExchange.single_client {α : Type} {authority scope : ByteArray} {method : Grpc.Method}
-    {command : Grpc.Command} {reqBytes : ByteArray} {portAct : IO α}
-    {g : α → Array (ByteArray × Run ByteArray ByteArray)}
-    {f : α → Option (ByteArray × Run ByteArray ByteArray)}
-    {registry : ByteRegistry} {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport.Grpc.AddressResolver} {u v s t : World}
-    (heq : Grpc.execute registry scope command = (do return (.observed, g (← portAct))))
-    (hg : ∀ x, g x = (f x).toArray)
-    (exchange : ReadExchange authority scope method command reqBytes portAct g registry (fun body => Grpc.receive authority endpoint resolve scope command s = .ok body t) u v) :
-    ∃ result, portAct u = .ok result v ∧ Grpc.single (Grpc.call authority endpoint resolve scope command) s = .ok (f result) t := by
-  obtain ⟨result, _, port, received, decoded⟩ := exchange.read heq
-  rw [hg] at decoded; exact ⟨result, port, Grpc.single_of_receive received decoded⟩
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation

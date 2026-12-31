@@ -32,14 +32,6 @@ open ResourceReservation (Binding Limit Load)
 
 @[expose] public def bytes (value : String) := Hydra.Sql.Postgres.sqlUtf8Bytes value
 
-/-- Validate PostgreSQL dispatch descriptor bounds (≤ 16384 UTF-8 bytes) and return
-a proof-carrying `PgHex` without a `PgHex.parse` round-trip. -/
-public def encodeDispatchDescriptorPg (descriptor : String) : IO Hydra.Sql.Postgres.PgHex := do
-  let raw := descriptor.toUTF8
-  if raw.size > 16384 then
-    throw (IO.userError "SQL dispatch descriptor exceeds 16384 UTF-8 bytes")
-  return Hydra.Sql.Postgres.PgHex.ofBytes raw
-
 /-- Read the activation barrier schema state on a read-only transaction, raising
 a `[known_refusal]` error when the table or trigger is partially provisioned or disabled. -/
 public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
@@ -142,9 +134,8 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
     (extraEligibilitySql : String := "true") : IO ReservedGrant.Result := do
   let demand ← IO.ofExcept (charges limits request.descriptor)
   let quota := vector (limits.map fun l => toString l.maximum)
-  let _ ← Sql.encodeDispatchDescriptor request.descriptor
+  let input := (← encodeDispatchDescriptorPg request.descriptor).sqlBytea
   let expected := Sql.assignmentLiteral request.expected
-  let input := Hydra.Sql.Postgres.sqlUtf8Bytes request.descriptor
   let receipt := Postgres.classifyGrantReceipt "g" (toString request.claimant) expected input
   let address := s!"{key.request}, {key.generation}, {operation}"
   let atOperation := s!"(request_id, generation, operation) = ({address})"
@@ -166,16 +157,14 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
 
 @[expose] public def release (execute : Transaction) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
-  match ← execute (lock ++ s!"
+  let answer ← execute (lock ++ s!"
     WITH settled AS (
       UPDATE {table}.slot_grants AS s SET held = false FROM {table}.recoverable_grants AS g
       WHERE (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)
         AND s.held AND (g.request_id, g.generation) = ({key.request}, {key.generation})
         AND g.assignment::text = '{assignment}' RETURNING 1)
-    SELECT count(*) FROM settled") false with
-  | "0" => return false
-  | "1" => return true
-  | _ => throw (IO.userError "invalid PostgreSQL named release")
+    SELECT count(*) FROM settled") false
+  Sql.parseBoolIO "1" "0" "invalid PostgreSQL named release" answer
 
 @[expose] public def capacity (execute : Transaction) (limits : Array Limit) : IO (Array Load) := do
   let answer ← execute s!"
@@ -202,14 +191,14 @@ public abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
     (h : Agent.Control.DispatchHandle) : IO (Option Dispatch) := do
   let ⟨key, held⟩ := h
   let demand := (charges limits held.descriptor).toOption.getD "NULL::bigint[]"
-  let _ ← Sql.encodeDispatchDescriptor held.descriptor
+  let descriptor ← encodeDispatchDescriptorPg held.descriptor
   Sql.parseDispatch (← execute s!"SELECT COALESCE((
       SELECT {Postgres.dispatchSelect "g"} FROM {table}.recoverable_requests AS r {Postgres.winningGrantJoin scope}
       JOIN {table}.recoverable_grants AS h ON (r.request_id, r.generation) = (h.request_id, h.generation)
       JOIN {table}.slot_grants AS s ON (s.request_id, s.generation, s.operation) = (h.request_id, h.generation, h.operation)
       WHERE (h.request_id, h.generation, h.operation) = ({key.request}, {key.generation}, {held.operation})
         AND h.claimant = {held.claimant} AND h.assignment::text = '{held.assignment}'
-        AND h.descriptor = {Hydra.Sql.Postgres.sqlUtf8Bytes held.descriptor} AND s.held AND s.charges IS NOT DISTINCT FROM {demand}
+        AND h.descriptor = {descriptor.sqlBytea} AND s.held AND s.charges IS NOT DISTINCT FROM {demand}
     ), 'none')" true)
 
 /-- The immutable launch and completion mode of a PostgreSQL named pool. -/
@@ -376,12 +365,9 @@ private def decodeRow (json : Json) : Except String Row := do
   let id := fun field => do
     let some n := Hydra.Sql.parseUInt64 (← fromJson? field) | throw "invalid held grant identifier"
     return n
-  let number := fun (text : String) => do
-    let some n := text.toNat? | throw "invalid held assignment"
-    unless toString n == text do throw "noncanonical held assignment"
-    return n
+  let number := Hydra.Sql.parseCanonicalNat "invalid held assignment" "noncanonical held assignment"
   let expected : Option String ← fromJson? expected
-  let some work := Sql.decodeBlob (← fromJson? descriptor) >>= String.fromUTF8? | throw "invalid held grant descriptor"
+  let work ← Hydra.Sql.decodeHexUtf8 "invalid held grant descriptor" (← fromJson? descriptor)
   return ⟨⟨⟨← id req, ← id gen⟩, ← id op, ⟨← id claimant, ← expected.mapM number, work⟩⟩,
     ← number (← fromJson? assignment), ← fromJson? charges⟩
 
@@ -637,7 +623,7 @@ public def Pool.store (pool : Pool) : ReservedStore (Decision := Evidenced.Decis
 /-- One launch permission per exact dispatch. Acquisition requires a
 managed execution occurrence. Unmanaged claims are always refused. -/
 public def Pool.journal (pool : Pool) : Hydra.Agent.Recovery.Journal UInt64 UInt64 String :=
-  launchJournal .named pool.adapter.execute (some pool.adapter.lineage)
+  launchJournal ⟨.named, pool.adapter.execute⟩ (some pool.adapter.lineage)
 
 /-- Every resource total on the same history as the journal. -/
 public def Pool.capacity (pool : Pool) : IO (Array Load) :=

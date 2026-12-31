@@ -51,7 +51,7 @@ Sequence diagrams show a particular exchange; local session states also include 
 * * Responsibility
   * Checked boundary
 * * Browser & trigger registry
-  * Scoped parent confirmation, exact submission replay, applied-prefix page recovery: {bpref "jobset-gateway-exchange"}[Command], {bpref "native-trigger-registry-refinement"}[Page]
+  * Scoped parent confirmation, exact submission replay, applied-prefix page recovery: {bpref "jobset-gateway-exchange"}[Command], {bpref "native-trigger-registry-refinement"}[Register], {bpref "protected-trigger-page"}[Page]
 * * Evaluator
   * Protected Start and range authority/source/ordinal checks: {bpref "qualified-acknowledged-range"}[Range serving]
 * * Planner & grant authority

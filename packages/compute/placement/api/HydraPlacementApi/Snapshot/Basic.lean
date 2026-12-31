@@ -2,7 +2,7 @@ module
 
 public import HydraFoundation.Distinct
 public import HydraFoundation.WorkKind
-public import Std.Data.HashSet.Basic
+public import Std.Data.HashMap.Basic
 
 /-! Plan both evaluation and realization requests from one supplied observation.
 The caller supplies ordered eligible alternatives and the load still charged
@@ -84,28 +84,37 @@ planner preserved request order. Reuse this value across all reply pages. -/
 @[inline, expose] public def requestLookup (s : Snapshot) (count : Nat) : Array.KeyLookup String Request :=
   s.requests.lookupByKey Request.id count
 
-@[expose] public def requireNames (kind : String) (values : Array String) : Except String Unit := do
-  let mut seen : Std.HashSet String := ∅
-  for value in values do
-    if value.trimAscii.isEmpty then throw s!"{kind} has a blank identifier"
-    let (present, next) := seen.containsThenInsert value
-    if present then throw s!"duplicate {kind} identifier {repr value}"
-    seen := next
+/-- Check keys in encounter order. Store the requested projection for each
+unique, nonblank key; use unit when only the keys matter. -/
+@[inline, expose] public def requireNames {α β : Type} (kind : String) (rows : Array α)
+    (key : α → String) (value : α → β) : Except String (Std.HashMap String β) :=
+  -- Preserve Std’s default capacity for small rosters; avoid growth on larger ones.
+  rows.foldlM (init := .emptyWithCapacity (max 8 rows.size)) fun seen row => do
+    let name := key row
+    if name.trimAscii.isEmpty then throw s!"{kind} has a blank identifier"
+    let (present, next) := seen.containsThenInsertIfNew name (value row)
+    if present then throw s!"duplicate {kind} identifier {repr name}"
+    return next
 
-@[expose] public def check (snapshot : Snapshot) : Except String Unit := do
+/-- Retain the request index from schema validation for the selected batch. -/
+@[expose] public def checkIndex (snapshot : Snapshot) : Except String (Std.HashMap String Request) := do
   if snapshot.id.trimAscii.isEmpty then throw "snapshot identifier is blank"
-  requireNames "resource" (snapshot.resources.map (·.name))
-  requireNames "request" (snapshot.requests.map (·.id))
-  for resource in snapshot.resources do
-    if resource.limit < resource.held then
-      throw s!"resource {repr resource.name} already holds {resource.held}, above limit {resource.limit}"
+  let _ ← requireNames "resource" snapshot.resources Resource.name (fun _ => ())
+  let requests ← requireNames "request" snapshot.requests Request.id _root_.id
+  if let some resource := snapshot.resources.find? (fun r => r.limit < r.held) then
+    throw s!"resource {repr resource.name} already holds {resource.held}, above limit {resource.limit}"
   for request in snapshot.requests do
-    requireNames s!"alternative for request {repr request.id}" (request.alternatives.map (·.id))
+    let _ ← requireNames s!"alternative for request {repr request.id}"
+      request.alternatives Alternative.id (fun _ => ())
     for alternative in request.alternatives do
       let label := s!"alternative {repr alternative.id} for request {repr request.id}"
       if alternative.machine.trimAscii.isEmpty then throw s!"{label} has a blank machine"
       if alternative.charges.size != snapshot.resources.size then
         throw s!"{label} supplies {alternative.charges.size} charges for {snapshot.resources.size} resources"
+  return requests
+
+@[expose] public def check (snapshot : Snapshot) : Except String Unit :=
+  (fun _ => ()) <$> checkIndex snapshot
 
 -- One initial allocation represents the observed baseline vector.
 public abbrev Allocation := Option Selection
@@ -124,33 +133,34 @@ public abbrev Allocation := Option Selection
 -- select a bucket, and a hash collision cannot certify membership.
 public instance : Hashable Selection := ⟨fun s => hash (s.requestId, s.alternative.id)⟩
 
-@[expose] public def offers (s : Snapshot) : Std.HashSet Selection :=
-  Std.HashSet.ofList (s.requests.toList.flatMap fun r =>
-    r.alternatives.toList.map fun a => ⟨r.id, r.kind, a⟩)
+@[expose] public def bounded (s : Snapshot) (xs : Array Selection) : Bool :=
+  decide (∀ i : Fin s.resources.size,
+    s.resources[i.val].held + xs.foldl (fun n x => n + charge s () (some x) i) 0 ≤ s.resources[i.val].limit)
 
-@[expose] public def bounded (s : Snapshot) (xs : List Selection) : Bool :=
-  (List.finRange s.resources.size).all fun i =>
-    decide (s.resources[i.val].held +
-      (xs.map fun x => charge s () (some x) i).sum ≤ s.resources[i.val].limit)
+/-- The schema identifies each request uniquely; still check the complete
+alternative, not just its name. The reply need not be in request order. -/
+@[expose] public def fitsChecked (s : Snapshot) (p : Plan) {requests : Std.HashMap String Request}
+    (_ : s.checkIndex = .ok requests) : Bool :=
+  p.selected.allDistinctBy Selection.requestId &&
+    (p.selected.all fun x => requests[x.requestId]?.any fun r =>
+      r.kind == x.kind && r.alternatives.contains x.alternative) &&
+    bounded s p.selected
 
-@[expose] public def fits (s : Snapshot) (p : Plan) : Bool :=
-  let xs := p.selected.toList
-  (xs.map Selection.requestId).allDistinct &&
-    (xs.isEmpty || xs.all (offers s).contains) && bounded s xs
-
-/-- Validate with an index of exact offers and one total per resource.
-Every selected charge is nonnegative, so bounding the entire list also
-bounds every prefix in the supplied order. -/
+/-- Validate against the original requests, inspecting each selected request's
+alternatives at most once during offer matching. Nonnegative charges make a bound on the total
+sufficient for every prefix in the supplied order. -/
 @[expose] public def validateFast (s : Snapshot) (p : Plan) : Except String Unit := do
-  check s
-  if p.snapshotId != s.id then
-    throw s!"plan snapshot {repr p.snapshotId} differs from {repr s.id}"
-  unless fits s p do
-    throw "plan must select exact offered alternatives at most once per request and fit the resource limits"
+  match schema : checkIndex s with
+  | .error e => throw e
+  | .ok _ =>
+    if p.snapshotId != s.id then
+      throw s!"plan snapshot {repr p.snapshotId} differs from {repr s.id}"
+    unless fitsChecked s p schema do
+      throw "plan must select exact offered alternatives at most once per request and fit the resource limits"
 
 -- Plan from the same ordered offers as Placement.planFrom. Retain the
 -- dimension totals after each success instead of summing all prior charges
--- for every candidate. A rejected offer leaves both indices untouched.
+-- for every candidate. The schema has already ruled out duplicate requests.
 public abbrev Loads (s : Snapshot) := Vector Nat s.resources.size
 
 @[expose] public def addLoad (s : Snapshot) (loads : Loads s) (x : Selection) : Loads s :=
@@ -160,26 +170,23 @@ public abbrev Loads (s : Snapshot) := Vector Nat s.resources.size
   decide (∀ i : Fin s.resources.size, loads[i.val] + charge s () (some x) i ≤ limit s () i)
 
 @[expose] public def pick (s : Snapshot) (loads : Loads s) (r : Request) : Option Alternative :=
-  r.alternatives.toList.find? fun a => canPlace s loads ⟨r.id, r.kind, a⟩
+  r.alternatives.find? fun a => canPlace s loads ⟨r.id, r.kind, a⟩
 
-@[expose] public def scan (s : Snapshot) (loads : Loads s) (seen : Std.HashSet String)
-    (out : Array Selection) : List Request → Array Selection
-  | [] => out
-  | r :: rs =>
-    if r.id ∈ seen then scan s loads seen out rs
-    else
-      match pick s loads r with
-      | none => scan s loads seen out rs
-      | some a =>
-        let x : Selection := ⟨r.id, r.kind, a⟩
-        scan s (addLoad s loads x) (seen.insert r.id) (out.push x) rs
+/-- Process one checked request, retaining the previous totals and choices on a miss. -/
+@[inline, expose] public def place (s : Snapshot) (acc : Loads s × Array Selection) (r : Request) :
+    Loads s × Array Selection :=
+  match pick s acc.1 r with
+  | none => acc
+  | some a =>
+    let x : Selection := ⟨r.id, r.kind, a⟩
+    (addLoad s acc.1 x, acc.2.push x)
 
-/-- Greedy planner with a running total per resource and an index of selected
-request identifiers. Both requests and alternatives retain the caller's order. -/
+/-- Greedy planner with a running total per resource. Both requests and
+alternatives retain the caller's order. -/
 @[expose] public def planFast (s : Snapshot) : Except String Plan := do
   check s
   let loads : Loads s := Vector.ofFn fun i => s.resources[i.val].held
-  return ⟨s.id, scan s loads ∅ #[] s.requests.toList⟩
+  return ⟨s.id, (s.requests.foldl (place s) (loads, #[])).2⟩
 
 end Snapshot
 end Hydra.Scheduler

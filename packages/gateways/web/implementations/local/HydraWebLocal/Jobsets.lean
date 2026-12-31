@@ -78,11 +78,13 @@ public def lookup (h : LocalHistory) (id : Nat) : Option Run :=
 public def summary (h : LocalHistory) (epoch : String) : Option Latest :=
   h.latest.map fun run => .observed run.id epoch run.summary
 
+-- Reuse and edit exclusion concern the same live invocation.
+private def running (h : LocalHistory) : Option Run :=
+  h.latest.filter (·.status == .running)
+
 /-- Return an immediate trigger reply, or proceed to a fresh launch. -/
 public def reply (h : LocalHistory) (enabled force : Bool) : Option TriggerResult :=
-  if enabled || force then
-    h.latest.bind fun run =>
-      if run.status == .running then some (.accepted run.id true) else none
+  if enabled || force then h.running.map fun run => .accepted run.id true
   else some .disabled
 
 /-- Retain the preceding observation when installing the new invocation. -/
@@ -172,7 +174,7 @@ public def ObservedRealization.inputs {a : Admission} (r : ObservedRealization a
   let d := r.bundle.declaration
   if d.inputDerivations.all (fun row => row.2.dynamicOutputs.isEmpty) then
     some {
-      key := ⟨project, name, epoch, a.source.id, ⟨a.selection.name, a.selection.output⟩⟩
+      key := ⟨project, name, epoch, a.source.id, a.selection⟩
       derivationPath := r.bundle.derivationPath
       outputPath := r.result.path
       sources := d.inputSources.map (expandStorePath r.bundle.storeDir)
@@ -212,18 +214,6 @@ public def Runtime.observeBundle (runtime : Runtime) (admission : Admission) :
     BaseIO (Except Failure (ObservedRealization admission)) :=
   runtime.observeBundleFrom none admission
 
-/-- Observe realization, maintaining the distinction between a reported
-failure and an unavailable or mismatched observation. -/
-public def Runtime.observeRealization (runtime : Runtime) (admission : Admission) :
-    BaseIO (Except Failure Realized) :=
-  Except.map ObservedRealization.result <$> runtime.observeBundle admission
-
-/-- Check the selected output for a process-local caller. -/
-public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Realized := do
-  match ← runtime.observeRealization admission with
-  | .ok result => return result
-  | .error failure => throw (IO.userError failure.message)
-
 private def Tools.localDispatch (tools : Tools) (progress : Option Store.Realization.Progress)
     (capture : Option (String × Agent.NixActivities.Record) := none) :
     AdmissionDispatch := fun observer admission =>
@@ -253,8 +243,6 @@ private structure Entry extends LocalHistory where
   deleted : Bool := false
   /-- Snapshot of configured selections at the time each run was triggered. -/
   runSelections : Std.TreeMap Nat (Array Selection) := {}
-
-private def Entry.hasRunning (e : Entry) : Bool := e.latest.any (·.status == .running)
 
 -- The catalog needs only the original identity and history after retirement.
 private def Entry.retire (e : Entry) : Entry :=
@@ -293,7 +281,7 @@ private structure LocalService where
   epoch : String
   progress : Option ProgressDispatch
   archive : Option (Tools × AttemptLogs.Sink)
-  buildTasks : Std.Mutex (Std.ExtTreeMap String (Task (Except IO.Error Unit)) compare)
+  buildTasks : Std.Mutex (Std.ExtTreeMap InputKey (Task (Except IO.Error Unit)) compareBuild)
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
@@ -527,8 +515,7 @@ private def Capture.retain (c : Capture) (service : LocalService) (jobset : Jobs
   let selection := result.selection
   let key : LogKey := ⟨jobset.project, jobset.name, service.epoch, id, selection, some ⟨trace.ordinal, drv⟩⟩
   let detail ← OptionT.mk <| service.run key.project key.name key.epoch key.id
-  guard (admission.source.id == id && selection.name == admission.selection.name &&
-    selection.output == admission.selection.output && result.derivationPath == drv &&
+  guard (admission.source.id == id && selection == admission.selection && result.derivationPath == drv &&
     (result.activities.bind (·[trace.ordinal]?)).any (·.closed) && key.resolve detail == some drv)
   let text ← OptionT.mk <| pure <|
     trace.read? ⟨c.invocation, drv, selection.output⟩ trace.activityId trace.ordinal
@@ -538,8 +525,9 @@ private def Capture.retain (c : Capture) (service : LocalService) (jobset : Jobs
     modify fun st => { st with
       toParityStore := st.recordAttempt ⟨key.project, key.name, key.epoch, key.id, selection⟩ binding.identity }
 
-private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset) (selection : Selection)
+private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset)
     (admission : Admission) : IO Unit := do
+  let selection := admission.selection
   let derivationPath := admission.job.drvPath
   let began ← Stamp.now
   service.updateRun index id fun run =>
@@ -589,34 +577,26 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
   let began ← Stamp.now
   service.updateRun index run.id fun run => { run with evaluationTiming := began.start }
   let result ← Controller.runWith (Admission := Unit) (Output := Unit) backend source
-    (fun _ _ => none) (fun _ => pure ()) fun event => do
-      -- The controller invokes this callback only for the first accepted report for the name.
-      let (name, answer) := backend.interpret event
-      let reportedOutputs : Array String := match answer with
-        | .ok job => job.outputs.map (·.1)
-        | .error _ => #[]
+    (fun _ _ => none) (fun _ => pure ()) fun _ name answer => do
+      -- Record even unselected jobs and diagnostics, once per accepted name.
+      let reportedOutputs := answer.toOption.elim #[] (·.outputs.map Prod.fst)
       service.state.atomically do
         modify fun st => { st with
           active := st.active.alter (jobset.project, jobset.name) fun live =>
             live.map (fun row => if row.1 == index then (index, row.2.record name reportedOutputs) else row) }
-      let selections := selected.get[name]?.getD []
-      unless selections.isEmpty do
-        let initial := Ingestion.ReportTable.initial (Terminal := Unit) source
-        let (_, accepted) := initial.offer name answer
-        for selection in selections do
-          if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
-            let taskKey := (toJson (run.id, selection.name, selection.output)).compress
-            let doneRef ← IO.mkRef false
-            let task ← IO.asTask (prio := .dedicated) do
-              try
-                service.realize index run.id jobset selection admission
-              finally
-                doneRef.set true
-                service.buildTasks.atomically do modify (·.erase taskKey)
-            service.buildTasks.atomically do
-              unless ← doneRef.get do
-                modify (·.insert taskKey task)
-            tasks.atomically do modify (·.push task)
+      let .ok job := answer | return
+      for output in selectedOutputs selected name reportedOutputs do
+        let admission : Admission := ⟨source, ⟨name, output⟩, job⟩
+        let key : InputKey := ⟨jobset.project, jobset.name, service.epoch, run.id, admission.selection⟩
+        let doneRef ← IO.mkRef false
+        let task ← IO.asTask (prio := .dedicated) do
+          try service.realize index run.id jobset admission
+          finally
+            doneRef.set true
+            service.buildTasks.atomically do modify (·.erase key)
+        service.buildTasks.atomically do
+          unless ← doneRef.get do modify (·.insert key task)
+        tasks.atomically do modify (·.push task)
   let ended ← Stamp.now
   service.updateRun index run.id fun run =>
     { run with evaluation := evaluationStatus result.evaluation, evaluationTiming := began.finish ended }
@@ -707,12 +687,11 @@ private def LocalService.clearNonCurrentEntries (service : LocalService) : IO Na
     set { st with entries, clearedQueueCount := st.clearedQueueCount + cleared }
     return cleared
 
-private def LocalService.cancelBuildEntry (service : LocalService)
-    (project name epoch : String) (runId : Nat) (sel : Selection) : IO Bool := do
+private def LocalService.cancelBuildEntry (service : LocalService) (key : InputKey) : IO Bool := do
+  let ⟨project, name, epoch, runId, sel⟩ := key
   if epoch != service.epoch then return false
-  let taskKey := (toJson (runId, sel.name, sel.output)).compress
-  if let some task ← service.buildTasks.atomically do
-      let map ← get; set (map.erase taskKey); return map[taskKey]? then IO.cancel task
+  if let some task ← service.buildTasks.atomically <| modifyGet (fun m => (m[key]?, m.erase key)) then
+    IO.cancel task
   service.state.atomically do
     let st ← get
     let some ((idx, _), entry) := st.findActive? project name | return false
@@ -731,16 +710,16 @@ private def LocalService.control (service : LocalService) (src : Reads)
     match ← (service.state.atomically (Hydra.commitStep id step)).toBaseIO with
     | .error reply | .ok reply => return reply
   let withExistingBuild (key : InputKey)
-      (k : String → Build → IO ParityControlResult) : IO ParityControlResult := do
-    let some (_, build) ← lookupBuild src key | return .notFound
-    k key.subscriberBuildKey build
+      (k : Build → IO ParityControlResult) : IO ParityControlResult := do
+    let some build ← lookupBuild src key | return .notFound
+    k build
   match control with
   | .upsertProject p => edit fun st => do
     return (.ok s!"project {p.name} saved" 1, { st with projects := st.projects.insert p.name { p with } })
   | .deleteProject name => edit fun st => do
     unless st.projects.contains name do throw .notFound
     let member (e : Entry) := !e.deleted && e.jobset.project == name
-    if let some e := st.entries.find? fun e => member e && e.hasRunning then
+    if let some e := st.entries.find? fun e => member e && e.running.isSome then
       throw (.conflict s!"jobset {name}/{e.jobset.name} has an active run")
     let active := st.active.filter fun k _ => k.1 != name
     let removed := st.active.size - active.size
@@ -751,7 +730,7 @@ private def LocalService.control (service : LocalService) (src : Reads)
     -- `control.valid` checks the startup constraints plus the trimmed flag prefix.
     let saved := ParityControlResult.ok s!"jobset {cfg.project}/{cfg.name} saved" 1
     let some ((i, _), e) := st.findActive? cfg.project cfg.name | return (saved, st.append cfg)
-    if e.hasRunning then throw (.conflict "jobset has an active run")
+    if e.running.isSome then throw (.conflict "jobset has an active run")
     return (saved, { st with entries := st.entries.setIfInBounds i { e with jobset := cfg } })
   | .cloneJobset req => edit fun st => do
     let some (_, e) := st.findActive? req.project req.sourceName | throw (.conflict "source jobset not found")
@@ -761,14 +740,14 @@ private def LocalService.control (service : LocalService) (src : Reads)
       st.append { e.jobset with name := req.targetName })
   | .deleteJobset p n => edit fun st => do
     let some ((i, _), e) := st.findActive? p n | throw (.conflict "jobset not found")
-    if e.hasRunning then throw (.conflict "jobset has an active run")
+    if e.running.isSome then throw (.conflict "jobset has an active run")
     return (.ok s!"jobset {p}/{n} deleted" 1, { st with
       active := st.active.erase (p, n), entries := st.entries.setIfInBounds i e.retire })
-  | .buildControl input action =>
-    let ⟨p, n, e, id, sel⟩ := input
-    withExistingBuild input fun key _ => match action with
+  | .buildControl key action =>
+    let ⟨p, n, _, id, _⟩ := key
+    withExistingBuild key fun _ => match action with
       | .cancel => do
-        if ← service.cancelBuildEntry p n e id sel then
+        if ← service.cancelBuildEntry key then
           return .ok s!"build cancelled for {p}/{n} run {id}" 1
         return .ok s!"no active build for {p}/{n} run {id}" 0
       | .reprioritize prio =>
@@ -783,8 +762,8 @@ private def LocalService.control (service : LocalService) (src : Reads)
         | .identityRequired => return .conflict "trigger identity required"
         | .triggerConflict => return .conflict "trigger conflict"
         | .exhausted => return .conflict "run identities exhausted"
-  | .registerSubscriber input sub owner occ =>
-    withExistingBuild input fun key _ =>
+  | .registerSubscriber key sub owner occ =>
+    withExistingBuild key fun _ =>
       service.state.atomically <| modifyGet fun st =>
         if st.cancellingSubscribers.contains key then (.conflict "build cancellation in progress", st)
         else
@@ -797,39 +776,42 @@ private def LocalService.control (service : LocalService) (src : Reads)
           | none =>
             (.ok s!"subscriber {sub} registered" 1,
               { st with subscribers := st.subscribers.insert key (cur.push { subscriberId := sub, owner, occurrence := occ }) })
-  | .withdrawSubscriberReason input sub owner =>
-    withExistingBuild input fun key build => do
+  | .withdrawSubscriberReason key sub owner =>
+    withExistingBuild key fun build => do
       let (result, shouldCancel) ← service.state.atomically <| modifyGet fun st =>
         let cur := st.subscribers.getD key #[]
-        match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
+        match cur.findFinIdx? (·.subscriberId == sub) with
         | none => ((.notFound, false), st)
-        | some (idx, existing) =>
+        | some idx =>
+          let existing := cur[idx]
           if existing.owner != owner then ((.conflict s!"subscriber {sub} owner mismatch", false), st)
           else if existing.state == .withdrawn then ((.ok s!"subscriber {sub} already withdrawn" 0, false), st)
           else
-            let updated := cur.setIfInBounds idx { existing with state := .withdrawn }
-            let doCancel := build.status == .pending && (updated.filter (·.state == .active)).isEmpty
+            let updated := cur.set idx.val { existing with state := .withdrawn }
+            let doCancel := build.status == .pending && !updated.any (·.state == .active)
             ((.ok s!"subscriber {sub} withdrawn" 1, doCancel), { st with
               subscribers := st.subscribers.insert key updated
               cancellingSubscribers := if doCancel then st.cancellingSubscribers.insert key else st.cancellingSubscribers })
       if shouldCancel then
-        try discard <| service.cancelBuildEntry input.project input.name input.epoch input.id input.selection
-        finally service.state.atomically <| modifyGet fun st => ((), { st with cancellingSubscribers := st.cancellingSubscribers.erase key })
+        try discard <| service.cancelBuildEntry key
+        finally service.state.atomically do
+          modify fun st => { st with cancellingSubscribers := st.cancellingSubscribers.erase key }
       return result
-  | .acknowledgeSubscriberDelivery input sub occ receipt =>
-    withExistingBuild input fun key _ =>
+  | .acknowledgeSubscriberDelivery key sub occ receipt =>
+    withExistingBuild key fun _ =>
       service.state.atomically <| modifyGet fun st =>
         let cur := st.subscribers.getD key #[]
-        match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
+        match cur.findFinIdx? (·.subscriberId == sub) with
         | none => (.notFound, st)
-        | some (idx, existing) =>
+        | some idx =>
+          let existing := cur[idx]
           if existing.occurrence != occ then (.conflict s!"subscriber {sub} occurrence mismatch", st)
           else match existing.acknowledgedReceipt with
             | some saved =>
               (if saved == receipt then .ok s!"subscriber {sub} delivery replayed" 0
                else .conflict s!"subscriber {sub} delivery receipt conflict", st)
             | none =>
-              let updated := cur.setIfInBounds idx { existing with acknowledgedReceipt := some receipt }
+              let updated := cur.set idx.val { existing with acknowledgedReceipt := some receipt }
               (.ok s!"subscriber {sub} delivery acknowledged" 1,
                 { st with subscribers := st.subscribers.insert key updated })
   | .upsertAccount acc =>
@@ -887,8 +869,7 @@ private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
   validateJobsets jobsets
   let state ← Std.Mutex.new (jobsets.foldl (init := ({ storeDir } : State)) fun st j => st.append { j with })
   let epoch ← freshEpoch false
-  let buildTasks ← Std.Mutex.new ({} : Std.ExtTreeMap String (Task (Except IO.Error Unit)) compare)
-  let service : LocalService := ⟨runtime, state, epoch, progress, archive, buildTasks⟩
+  let service : LocalService := ⟨runtime, state, epoch, progress, archive, ← Std.Mutex.new {}⟩
   let base : Service := {
     list := service.list, read := service.read, history := service.history, run := service.run
     operations := Prod.fst <$> service.operations

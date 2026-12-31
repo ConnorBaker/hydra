@@ -1862,6 +1862,26 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
   let .found other ← observe (some reader) b | throw (IO.userError "lost other stream")
   unless other.log.text == "later\n" do throw (IO.userError "changed other stream")
   pair
+  -- The old four-tag archive is independent evidence: read its literal bytes
+  -- rather than assuming the current decoder is the inverse of today's writer.
+  let setRow (code : Int) (json : String) : IO Unit := do
+    discard <| mutate s!"UPDATE attempt_bindings SET exit_code={code}, outcome=CAST('{json}' AS BLOB)
+      WHERE attempt=CAST('first' AS BLOB);"
+  for (tag, expected) in [("\"succeeded\"", Status.succeeded), ("\"failed\"", .failed),
+      ("\"unconfirmed\"", .unconfirmed), ("\"cancelled\"", .cancelled)] do
+    setRow 4294967295 tag
+    let some saved ← result a | throw (IO.userError "missing historical result")
+    unless saved.binding = a && saved.exitCode == 4294967295 && saved.status == expected do
+      throw (IO.userError "changed historical assessment")
+  for tag in ["\"pending\"", "\"running\"", " \"failed\"", "\"failed\" ", "\"\\u0066ailed\""] do
+    setRow 0 tag
+    let .error (.userError "invalid recorded assessment") ← (result a).toBaseIO
+      | throw (IO.userError "accepted open or noncanonical assessment")
+  setRow (-1) "\"pending\""
+  let .error (.userError "invalid command exit") ← (result a).toBaseIO
+    | throw (IO.userError "assessment masked malformed exit")
+  setRow 1 "\"unconfirmed\""
+  pair
   for change in ["exit_code = -1", "exit_code = 4294967296",
       "exit_code = 0, outcome = CAST('\"running\"' AS BLOB)"] do
     discard <| mutate s!"UPDATE attempt_bindings SET {change} WHERE attempt=CAST('first' AS BLOB);"

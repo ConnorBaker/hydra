@@ -27,18 +27,6 @@ namespace Hydra.Jobset
 -- 1. Projects
 -- ============================================================================
 
-/-- Operator-editable project metadata and visibility. A project may exist with zero jobsets. -/
-public structure ProjectInfo where
-  name : String
-  displayName : String
-  description : String := ""
-  homepage : Option String := none
-  owner : String := ""
-  visible : Bool := true
-  enabled : Bool := true
-  jobsets : Array String := #[]
-  deriving BEq, DecidableEq, Repr
-
 /-- Request body to create or update a project. -/
 public structure ProjectUpsert where
   name : String
@@ -48,6 +36,11 @@ public structure ProjectUpsert where
   owner : String := ""
   visible : Bool := true
   enabled : Bool := true
+  deriving BEq, DecidableEq, Repr
+
+/-- The editable project plus its current jobsets, possibly none. -/
+public structure ProjectInfo extends ProjectUpsert where
+  jobsets : Array String := #[]
   deriving BEq, DecidableEq, Repr
 
 /-- A safe URL-segment identifier for projects and jobsets. -/
@@ -190,7 +183,8 @@ Works across distinct jobsets and projects. -/
       if b.status == t.status && b.derivationPath == t.derivationPath then none
       else some ⟨b.selection, .changed b.status t.status b.derivationPath t.derivationPath⟩
   let baseFor := base.run.builds.lookupByKey Build.selection target.run.builds.size
-  let added := target.run.builds.filter fun t => (baseFor.get t.selection).isNone
+  let added := target.run.builds.filterMap fun t =>
+    if (baseFor.get t.selection).isNone then some (SelectionDiff.mk t.selection .added) else none
   let removedCfg := base.selections.filterMembership target.selections false
   let addedCfg := target.selections.filterMembership base.selections false
   {
@@ -205,7 +199,7 @@ Works across distinct jobsets and projects. -/
     targetId := target.run.id
     targetSource := target.run.source
     sameSource := base.run.source == target.run.source
-    diffs := baseRemovedOrChanged ++ added.map (fun b => ⟨b.selection, .added⟩)
+    diffs := baseRemovedOrChanged ++ added
     configuredDiffs := removedCfg.map (⟨·, .removed⟩) ++ addedCfg.map (⟨·, .added⟩)
     inputDiffs := base.run.builds.filterMap fun b => do
       let bdi ← b.declaredInputs
@@ -263,12 +257,7 @@ public structure JobAnalytics where
 -- ============================================================================
 
 /-- Live or retained step progress for one build, with optional attempt binding metadata. -/
-public structure StepProgress where
-  project : String
-  name : String
-  epoch : String
-  id : Nat
-  selection : Selection
+public structure StepProgress extends key : InputKey where
   live : Bool
   activities : Array Hydra.Store.Realization.Activity
   attemptBindings : Array LogAttempt := #[]
@@ -290,24 +279,30 @@ public structure StepComparison where
 /-- Compare two activity traces positionally up to `max base.size target.size`. -/
 @[expose] public def compareBuildSteps
     (base target : Array Hydra.Store.Realization.Activity) : StepComparison :=
-  let n := max base.size target.size
-  ⟨(Array.range n).map fun i =>
-    let b := base[i]?
-    let t := target[i]?
-    ⟨i, b, t, decide (b = t)⟩⟩
+  ⟨Array.ofFn fun i : Fin (max base.size target.size) =>
+    let b := base[i.val]?
+    let t := target[i.val]?
+    ⟨i.val, b, t, decide (b = t)⟩⟩
 
 -- ============================================================================
 -- 6. Global queue order, worker liveness, and actual machine load
 -- ============================================================================
 
-/-- One entry in the global priority-ordered queue across all configured jobsets. -/
-public structure GlobalQueueEntry where
-  position : Nat
+/-- Parity rows spell the invocation `runId`, unlike input and step replies (`id`). -/
+public structure ParityBuildKey where
   project : String
   name : String
   epoch : String
   runId : Nat
   selection : Selection
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Hashable, Repr
+
+@[expose] public def InputKey.parity (key : InputKey) : ParityBuildKey :=
+  ⟨key.project, key.name, key.epoch, key.id, key.selection⟩
+
+/-- One entry in the global priority-ordered queue across all configured jobsets. -/
+public structure GlobalQueueEntry extends key : ParityBuildKey where
+  position : Nat
   status : Status
   priority : Int
   worker : Option String := none
@@ -354,12 +349,7 @@ public structure DependencyEdge where
   deriving BEq, DecidableEq, Repr
 
 /-- Direct, transitive, dynamic, runtime, and reverse dependency links for one build. -/
-public structure DependencyGraph where
-  project : String
-  name : String
-  epoch : String
-  runId : Nat
-  selection : Selection
+public structure DependencyGraph extends key : ParityBuildKey where
   derivationPath : String
   outputPath : Option String := none
   direct : Array DependencyEdge := #[]
@@ -374,12 +364,7 @@ public structure DependencyGraph where
 -- ============================================================================
 
 /-- Reproduction instructions for one build derived from its retained declaration. -/
-public structure BuildReproduction where
-  project : String
-  name : String
-  epoch : String
-  runId : Nat
-  selection : Selection
+public structure BuildReproduction extends key : ParityBuildKey where
   derivationPath : String
   command : String
   inputs : Array String := #[]
@@ -398,12 +383,7 @@ public inductive BuildControlAction where
 -- ============================================================================
 
 /-- One downloadable build product associated with a realized build output. -/
-public structure BuildProduct where
-  project : String
-  name : String
-  epoch : String
-  runId : Nat
-  selection : Selection
+public structure BuildProduct extends key : ParityBuildKey where
   productType : String
   subtype : String := ""
   nameLabel : String
@@ -477,27 +457,20 @@ public structure SubscriberEntry where
   deriving BEq, DecidableEq, Repr
 
 /-- Complete subscriber view for one build selection in one run. -/
-public structure BuildSubscribers where
-  project : String
-  name : String
-  epoch : String
-  runId : Nat
-  selection : Selection
+public structure BuildSubscribers extends key : ParityBuildKey where
   activeCount : Nat
   subscribers : Array SubscriberEntry
   deriving BEq, DecidableEq, Repr
 
 /-- Construct a `BuildSubscribers` snapshot with `activeCount` derived from `subscribers`. -/
 public def BuildSubscribers.mkCanonical (key : InputKey) (subscribers : Array SubscriberEntry) : BuildSubscribers :=
-  { project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
-    activeCount := (subscribers.filter (·.state == .active)).size
-    subscribers }
+  ⟨key.parity, subscribers.countP (·.state == .active), subscribers⟩
 
 private def lpEncode (s : String) : String :=
   s!"{s.utf8ByteSize}:{s}"
 
-/-- Canonical, collision-free, JSON-free key identifying one build selection
-within a run across in-memory and durable subscriber stores. -/
+/-- Length-prefixed key for the durable subscriber store. The local service
+indexes by the original `InputKey` without serialization. -/
 public def InputKey.subscriberBuildKey (key : InputKey) : String :=
   let ⟨p, n, e, id, sel⟩ := key
   String.intercalate "|" (lpEncode p :: lpEncode n :: lpEncode e :: toString id ::
@@ -592,32 +565,40 @@ public structure Projection where
   | .aggregateConstituents p n job => ⟨AggregateConstituents, fun a =>
       a.project == p && a.name == n && a.aggregate == job⟩
   | .jobAnalytics p n job => ⟨JobAnalytics, fun a => a.project == p && a.name == n && a.job == job⟩
-  | .stepProgress key => ⟨StepProgress, fun s => key == ⟨s.project, s.name, s.epoch, s.id, s.selection⟩⟩
+  | .stepProgress key => ⟨StepProgress, (·.key == key)⟩
   | .compareSteps .. => { Payload := StepComparison }
   | .globalQueue => { Payload := GlobalQueueStatus }
-  | .dependencies key => ⟨DependencyGraph, fun g => key == ⟨g.project, g.name, g.epoch, g.runId, g.selection⟩⟩
-  | .reproduction key => ⟨BuildReproduction, fun r => key == ⟨r.project, r.name, r.epoch, r.runId, r.selection⟩⟩
-  | .products key => ⟨Array BuildProduct, fun items => items.all fun r =>
-      key == ⟨r.project, r.name, r.epoch, r.runId, r.selection⟩⟩
+  | .dependencies key => ⟨DependencyGraph, (·.key == key.parity)⟩
+  | .reproduction key => ⟨BuildReproduction, (·.key == key.parity)⟩
+  | .products key => ⟨Array BuildProduct, fun items =>
+      let wanted := key.parity
+      items.all (·.key == wanted)⟩
   | .channels p js => ⟨Array ChannelEntry, fun items => items.all fun c => c.project == p && c.jobset == js⟩
   | .cacheInfo => { Payload := NixCacheInfo }
   | .narInfo hash => ⟨NarInfoObservation, fun info => validNixStoreHash hash && info.storeHash == hash &&
       !info.storePath.trimAscii.isEmpty && info.storePath.startsWith "/"⟩
   | .adminStatus => { Payload := AdminStatus }
   | .readSubscribers key => ⟨BuildSubscribers, fun b =>
-      key == ⟨b.project, b.name, b.epoch, b.runId, b.selection⟩ &&
-      b.activeCount == (b.subscribers.filter (·.state == .active)).size⟩
+      b.key == key.parity && b.activeCount == b.subscribers.countP (·.state == .active)⟩
 
 @[expose] public def ParityQuery.matchesResponse (q : ParityQuery) : QueryResult q.projection.Payload → Bool
   | .found value => q.projection.accepts value
   | .unsupported | .notFound => true
 
+/-- Check every requested coordinate and count active occurrences, not distinct subscribers. -/
+public theorem ParityQuery.readSubscribers_matches_iff (key : InputKey) (b : BuildSubscribers) :
+    (ParityQuery.readSubscribers key).matchesResponse (.found b) = true ↔
+      ⟨b.project, b.name, b.epoch, b.runId, b.selection⟩ = key ∧
+      b.activeCount = (b.subscribers.filter (·.state == .active)).size := by
+  obtain ⟨⟨_, _, _, _, _⟩, _, _⟩ := b
+  cases key; simp [ParityQuery.matchesResponse, InputKey.parity, Array.countP_eq_size_filter]
+
 /-- Adding a selection in `target` not present in `base` appears as `.added` in `compareRunDetails`. -/
 public theorem compareRunDetails_added_iff (base target : RunDetail) (sel : Selection) :
     ⟨sel, .added⟩ ∈ (compareRunDetails base target).diffs ↔
       (∃ t ∈ target.run.builds, t.selection = sel ∧ findBuildBySelection base.run.builds sel = none) := by
-  simp only [compareRunDetails, Array.mem_append, Array.mem_filterMap, Array.mem_map,
-    Array.mem_filter, Array.lookupByKey_eq, Option.isNone_iff_eq_none, findBuildBySelection]
+  simp only [compareRunDetails, Array.mem_append, Array.mem_filterMap,
+    Array.lookupByKey_eq, Option.isNone_iff_eq_none, findBuildBySelection]
   grind
 
 /-- A checked `narInfo` response always matches a valid Nix base-32 store hash

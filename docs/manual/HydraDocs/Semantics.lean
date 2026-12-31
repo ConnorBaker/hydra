@@ -127,6 +127,10 @@ Distributed evaluator correspondence
 Checked shard citations and guarded admission histories assemble open and sealed positives into one common interpretation (`admitted_common`) while keeping absence bounded by covered omission (`Observation.lookup_absent_iff`). Across successor partitions and SQLite joint checkpoints, recovered operations and citations stay bound to the same protected parent history (`Joint.protected_recovery`).
 :::
 
+:::theorem "fresh-shard-settlement" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement") (lean := "Hydra.Evaluation.ShardAuthority.State.settle_effect, Hydra.Evaluation.ShardAuthority.State.perform_accounted")
+A fresh settlement identifies the current assignment, its certificate, unused successor keys and the exact resulting state (`settle_effect`). Replay need not find a live predecessor. Conservation of accounted names (`perform_accounted`) does not by itself prove disjointness.
+:::
+
 :::group "evaluation-journal-semantics"
 Evaluation replay and checkpoints
 :::
@@ -320,7 +324,11 @@ Reservation preserves capacity and admits at most one contending proposal for a 
 :::
 
 :::theorem "snapshot-placement-validation" (parent := "scheduling") (uses := "atomic-reservation-and-grant, scoped-capacity-composition") (lean := "Hydra.Scheduler.Snapshot.validate_iff, Hydra.PlacementAuthority.fresh_grant_of_valid_choice, Hydra.PlacementAuthority.competing_grant_refused_of_overload")
-Snapshot validation holds iff the snapshot is well-formed, selections match distinct offered requests, and limits cover held plus selected charges; grant admission rechecks freshness, eligibility, assignment, and capacity at commit.
+A valid reply names the same snapshot and has a valid ordered replay against its checked offers. A fresh grant requires independent freshness, eligibility, assignment and capacity checks at commit. Returning a recorded comparison is not a fresh grant.
+:::
+
+:::theorem "checked-placement-load" (parent := "scheduling") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Snapshot.checked_requests, Hydra.Scheduler.Snapshot.bounded_iff, Hydra.Scheduler.Snapshot.validate_selections, Hydra.Scheduler.Snapshot.validate_capacity")
+A successful schema check gives distinct request identifiers. Two zero-cost requests with the same ID still fail. Each selected request occurs at most once with the offered kind, machine and charge vector (`validate_selections`). In every dimension the held load plus the selected charges must fit (`validate_capacity`); `bounded_iff` identifies the checked total with the corresponding sum.
 :::
 
 :::group "launch-and-settlement"

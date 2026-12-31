@@ -61,12 +61,12 @@ tag := "one-shot-controller"
 One-shot Lean roles
 :::
 
-:::theorem "selected-job-admission" (parent := "one-shot-roles") (uses := "discovery-observation, absence-requires-coverage") (lean := "Hydra.Scheduler.admit_iff, Hydra.Scheduler.admit_finish, Hydra.Controller.sealed_reports")
-With matching source, admission holds iff a positive job declares the selected output (even without a known path); sealing preserves the result and rejects further offers.
+:::theorem "selected-job-admission" (parent := "one-shot-roles") (uses := "discovery-observation, absence-requires-coverage") (lean := "Hydra.Scheduler.admit_iff, Hydra.Scheduler.admit_finish, Hydra.Controller.sealed_reports, Hydra.Web.Jobsets.selectedOutputs_admissions")
+With matching source, admission holds iff a positive job declares the selected output (even without a known path); sealing preserves the result and rejects further offers. On one fresh positive binding, grouped selection gives exactly the admissions obtained by checking each configured selection against that binding, in order and with the same source and complete job (`selectedOutputs_admissions`). This is not a scheduling-order guarantee.
 :::
 
 :::definition "single-job-controller" (parent := "one-shot-roles") (uses := "jobset-service-interface, selected-job-admission, iets-evaluation-backend") (lean := "Hydra.Controller.runWith, Hydra.Controller.runOne")
-Serializes report acceptance and admission for one job/output selection. The controller starts any selected worker before notifying the observer. Overlapping deliveries can run observers concurrently. On exit it seals without coverage, waits for observers and the worker, and returns evaluation and realization outcomes separately.
+Serializes report acceptance and admission for one job/output selection. `runWith` spawns any selected worker task before notifying the observer outside the gate. It passes the event, accepted name and answer, not the growing report table. `runOne` forwards only the Iets report and line. A spawned task need not have begun execution. Equal repeats do not notify again. Overlapping deliveries can run observers concurrently. On exit it seals without coverage, waits for observers and the worker, and returns evaluation and realization outcomes separately.
 :::
 
 # Jobset web gateway
@@ -105,8 +105,18 @@ Native gRPC trigger registries bind authority, `scopeOwners`, and canonical invo
 Sorting and checking successive well-formed ranges with distinct owners tests exactly pairwise separation. Inverted bounds use the full pair test to preserve the first diagnostic. Two successful selections for one owner have identical binding bytes under permutation. This does not relax the {bpref "shared-invocation-owners"}[ordered group check]. On every RPC the index must return the first match for the original bytes, not a parsed or normalized scope. Different listeners selecting different owners under one common plan cannot both authorize a scope.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-trigger-registry") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.transfer, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.protected_retry, Hydra.Protocol.JobsetRegistration.AllocationHistory.authorized_retry")
-Protected authority transfers recover original registrations, point lookups, and paged scans (`History.Cut.transfer`); exact retries replay original bindings and in-range invocations across candidate changes, exhaustion, and scope-owner delegation (`protected_retry`, `authorized_retry`).
+:::theorem "trigger-registry-exchange" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, registration-owner-index") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.callback_ok_iff, Hydra.Controller.JobsetRunRegistry.Grpc.accept_ok_iff, Hydra.Controller.JobsetRunRegistry.Grpc.Exchange.transfer, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Scoped.invoked")
+The method determines the reply type. For an admitted request, callback success requires a matching provider call and successful encoding. A size refusal after registration does not exclude a commit. Given the actual paired delivery and codec agreement, the client interprets that provider answer, including validation errors. To accept a fresh registration the client requires the proposed binding; on replay it can accept an earlier one. Inventory need not be ordered. A successful Page lists distinct trigger keys and strictly increasing invocations after the cursor, within the width cap. An empty reply need not advance it.
+
+A matching payload is not proof of delivery: Latest and Inventory can send identical bytes to different methods. A page response need not identify its original cursor. `Scoped.invoked` concerns the five RPCs. It does not guard a provider’s optional multi-scope read.
+:::
+
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "trigger-registry-exchange") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.transfer, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.protected_retry, Hydra.Protocol.JobsetRegistration.AllocationHistory.authorized_retry")
+`History.Cut.transfer` relates a protected registration to a later point lookup. For a protected registration on the same allocation, a serving extension and paired exchange with a corresponding provider give the original binding and in-range invocation on exact retry, even with a different candidate or an exhausted allocator (`protected_retry`). `authorized_retry` additionally requires the provisioning pin. An unprotected suffix can be lost before promotion.
+:::
+
+:::theorem "protected-trigger-page" (parent := "jobset-web-implementation") (uses := "native-trigger-registry-refinement") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.page, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.retained")
+Under the exchange and provider premises, `Cut.page` identifies a capped page at its applied cut. After a nonempty Latest at a protected cut, restrict a page from a serving extension to that upper bound to recover the earlier page for the same cursor and width (`Cut.retained`).
 :::
 
 :::theorem "gateway-batch-attribution" (parent := "jobset-web-implementation") (uses := "report-row-classification, named-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Runtime.step_batch_returns, Hydra.Controller.ReportMaterialization.Runtime.BatchRounds.notified, Hydra.Web.Jobsets.NativeAttribution.batch_positive")
@@ -117,8 +127,8 @@ For a successful batch step, polling supplies the rows and the fold supplies the
 Every checked configuration separates incompatible modes. Planned realization requires headless reconciliation; a named queue excludes an independent registry. In headless mode the gateway neither starts the supplied poller nor uses the supplied wake callback. A profile lookup returns the full ordered filter for the project and jobset, so two identical matches are not a unique profile. Registry and worker availability still require runtime checks.
 :::
 
-:::theorem "indexed-gateway-observations" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, gateway-batch-attribution") (lean := "Hydra.Web.Jobsets.selectedOutputs_eq, Hydra.Web.Jobsets.ScheduledRead.registrationAt_eq, Hydra.Web.Jobsets.ScheduledRead.accounting_exact")
-Filtering by segmented job name and offered output preserves configured order and multiplicity. Replay uses the first retained logical origin, substituting only the parent attempt on takeover. It cannot skip that row to find more favorable evidence. Reusing a completed accounting result requires equal snapshots, including the ordered inventory.
+:::theorem "indexed-gateway-observations" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, gateway-batch-attribution") (lean := "Hydra.Web.Jobsets.selectedOutputs_eq, Hydra.Web.Jobsets.ScheduledRead.registrationAt_eq, Hydra.Web.Jobsets.ScheduledRead.accounting_exact, Hydra.Jobset.ParityQuery.readSubscribers_matches_iff")
+Filtering by segmented job name and offered output preserves configured order and multiplicity. For a found subscriber response, the complete build key must match and the count must include every active occurrence, not just each distinct subscriber. Replay uses the first retained logical origin, substituting only the parent attempt on takeover. It cannot skip that row to find more favorable evidence. Reusing a completed accounting result requires equal snapshots, including the ordered inventory.
 :::
 
 :::theorem "visible-proposal-ranks" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration") (lean := "Hydra.Controller.ProposalBatch.Batch.index_exact, Hydra.Web.Jobsets.ScheduledRead.rankIndex_eq")

@@ -68,7 +68,7 @@ public def Listener.Installed (l : Listener) (server : _root_.Grpc.Server) : Pro
 /-- Health, footprint probes, route checking and the optional direct
 activity reader preserve the installed Control callback. -/
 public theorem Listener.installed (l : Listener) (probes check : Bool) (scope : String)
-    (scalar : String → IO (Option Nat)) (batch : Array String → IO (Option Nat))
+    (scalar batch : Array LaunchDescriptor.NamedCapacity.Selection → IO (Option Nat))
     (read : Option Agent.Grpc.Activities.Lookup) :
     let control := l.register (Agent.Grpc.Routes.base probes l.route.claimant scope scalar batch)
     let checked := if check then

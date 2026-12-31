@@ -92,14 +92,9 @@ public def queryPinnedWhen (lineage : LedgerLineage) (executable database : Syst
   guarded lineage.domain lineage.identity executable database sql busyMs condition
 
 public def readFromUsing (execute : String → IO String) (table : String) (key : Key) :
-    IO Observation := do
-  let line ← execute s!"
-    SELECT COALESCE((SELECT state FROM {table} WHERE {keyCondition key}), 'unknown');"
-  Sql.parseObservation line
-
-public def readFrom (executable database : System.FilePath) (table : String) (key : Key) :
     IO Observation :=
-  readFromUsing (fun sql => query executable database sql) table key
+  execute s!"
+    SELECT COALESCE((SELECT state FROM {table} WHERE {keyCondition key}), 'unknown');" >>= Sql.parseObservation
 
 public def recoverableSchema (tablePrefix : String) (grantColumns := "") (requestColumns := "") : String := s!"
 BEGIN IMMEDIATE;
@@ -150,10 +145,6 @@ public def reserveCheckedUsing (execute : String → IO String) (tablePrefix : S
     {Hydra.Sql.SQLite.tempCheckUpdate "reservation" s!"changes() = 1 AND EXISTS (
       SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state = 'pending' AND winning_operation IS NULL)"}"
 
-public def reserveRecoverable (executable database : System.FilePath)
-    (tablePrefix : String) (key : Key) : IO Unit :=
-  reserveCheckedUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key
-
 private def grantReceiptQuery (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
   s!"SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
@@ -203,26 +194,15 @@ private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
       FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g USING (request_id, generation)
       WHERE {keyCondition key "r."} AND g.operation = '{operation}'), 0);"
 
-/-- Reservation and receipt readback on the same SQLite connection. -/
-public def grantBatch (tablePrefix : String) (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
-  s!"{insertGrant tablePrefix key operation request descriptor}
-    {grantReceiptQuery tablePrefix key operation request descriptor};
-    COMMIT;"
-
 /-- Share the exact comparison and receipt transaction for unreserved
 SQLite histories. The prefix names the adapter's fixed table namespace. -/
 public def grantRecoverableUsing (execute : String → IO String) (tablePrefix : String)
     (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let command := grantBatch tablePrefix key operation request descriptor
-  Sql.parseGrantResult (← execute command)
-
-public def grantRecoverable (executable database : System.FilePath) (tablePrefix : String)
-    (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
-    IO GrantRecovery.Result :=
-  grantRecoverableUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key operation request
+  execute s!"{insertGrant tablePrefix key operation request descriptor}
+    {grantReceiptQuery tablePrefix key operation request descriptor};
+    COMMIT;" >>= Sql.parseGrantResult
 
 /-- Record a first grant and hand off the attempt only on the fresh insertion
 that won it. A lost reply can leave a durable grant, whose observation alone
@@ -243,20 +223,8 @@ public def dispatchRecoverableUsing (execute : String → IO String)
       FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
       WHERE {keyCondition key "r."} AND r.state = 'pending'{filter}), 'none');")
 
-public def dispatchRecoverable (executable database : System.FilePath)
-    (tablePrefix : String) (key : Key) (filter := "") :
-    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
-  dispatchRecoverableUsing (fun sql => query executable database sql) tablePrefix key filter
-
 /-- Maximum byte length of a success reference in SQLite histories. -/
 public def referenceLimit : Nat := 16384
-
-private def referenceLiteral : Evidenced.Decision ByteArray → IO String
-  | .succeeded reference => do
-    discard <| Sql.encodeBoundedBlob referenceLimit
-      s!"SQLite success reference exceeds {referenceLimit} bytes" reference
-    return Hydra.Sql.SQLite.sqlBlob reference
-  | .failed | .cancelled => pure "NULL"
 
 private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt64)
     (assignment : Authorized.Assignment) (status : Outcome) (reference : Option String)
@@ -285,34 +253,28 @@ private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt6
 /-- Resolve under a single writer lock in the adapter's fixed tables.
 Save the eligible operation before updating so a suppressed write cannot
 look like a rejected guard. The temporary CHECK rolls back the transaction
-if the write count or readback disagrees. Each batch uses a fresh connection.
-For an evidenced success the adapter may require an extra predicate on the
-request alias r and encoded reference, both before and after the write. -/
-public def resolveUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
-    (claimant : UInt64) (assignment : Authorized.Assignment)
-    (decision : Outcome ⊕ Evidenced.Decision ByteArray)
-    (successGuard : String → String := fun _ => "1") : IO Authorized.ResolveResult := do
-  let (status, reference, eligible) ← match decision with
-    | .inl outcome => pure (outcome, none, "1")
-    | .inr value => do
-      let literal ← referenceLiteral value
-      let guard := match value with
-        | .succeeded _ => successGuard literal
-        | .failed | .cancelled => "1"
-      pure (value.status, some literal, guard)
-  let command := resolutionBatch tablePrefix key claimant assignment status reference eligible
-  Sql.parseAuthorizedResolveResult (← execute command)
-
-public def resolveRecoverableUsing (execute : String → IO String)
-    (tablePrefix : String) (key : Key)
-    (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
+if the write count or readback disagrees. Each batch uses a fresh connection. -/
+public def resolveRecoverableUsing (execute : String → IO String) (tablePrefix : String)
+    (key : Key) (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
     IO Authorized.ResolveResult :=
-  resolveUsing execute tablePrefix key claimant assignment (.inl outcome)
+  execute (resolutionBatch tablePrefix key claimant assignment outcome none "1") >>=
+    Sql.parseAuthorizedResolveResult
 
-public def resolveRecoverable (executable database : System.FilePath)
-    (tablePrefix : String) (key : Key)
-    (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
-    IO Authorized.ResolveResult :=
-  resolveRecoverableUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key claimant assignment outcome
+/-- Bind the exact success reference on write and replay. Only a success
+requires the adapter's additional guard on the request and reference. -/
+public def resolveEvidencedUsing (execute : String → IO String) (tablePrefix : String)
+    (key : Key) (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Evidenced.Decision ByteArray) (successGuard : String → String := fun _ => "1") :
+    IO Authorized.ResolveResult := do
+  let resolve (reference eligible : String) :=
+    execute (resolutionBatch tablePrefix key claimant assignment decision.status (some reference) eligible) >>=
+      Sql.parseAuthorizedResolveResult
+  match decision with
+  | .succeeded bytes =>
+    if bytes.size > referenceLimit then
+      throw (IO.userError s!"SQLite success reference exceeds {referenceLimit} bytes")
+    let literal := Hydra.Sql.SQLite.sqlBlob bytes
+    resolve literal (successGuard literal)
+  | .failed | .cancelled => resolve "NULL" "1"
 
 end Hydra.Completion.SQLiteHistory

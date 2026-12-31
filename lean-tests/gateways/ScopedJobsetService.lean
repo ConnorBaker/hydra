@@ -21,6 +21,20 @@ open Hydra.Protocol.JobsetGateway in
     let .unavailable := check (.found wrong) | return false
   return true
 
+-- Keep historical wire spelling, including explicit nulls and flattened build keys.
+#guard Id.run do
+  let key : InputKey := ⟨"p", "n", "e", 1, ⟨["a.b"], "out"⟩⟩
+  let subs := BuildSubscribers.mkCanonical key #[{ subscriberId := "s", owner := "o", occurrence := "x" }]
+  let queue : GlobalQueueStatus := ⟨false, #[{
+    project := "p", name := "n", epoch := "e", runId := 1,
+    selection := key.selection, position := 1, priority := 0, status := .running }], #[]⟩
+  let fields := r#""epoch":"e","name":"n","project":"p","runId":1,"selection":{"name":["a.b"],"output":"out"}"#
+  return (Lean.toJson subs).compress == (r#"{"activeCount":1,"# ++ fields ++
+    r#","subscribers":[{"acknowledgedReceipt":null,"occurrence":"x","owner":"o","state":"active","subscriberId":"s"}]}"#) &&
+    (Lean.toJson queue).compress == (r#"{"entries":[{"epoch":"e","name":"n","pendingReason":null,"position":1,"priority":0,"# ++
+      r#""project":"p","runId":1,"selection":{"name":["a.b"],"output":"out"},"status":"running","worker":null}],"# ++
+      r#""paused":false,"workers":[]}"#)
+
 -- Neither configurations nor observations are sets: match the first target
 -- by exact output, but emit every unmatched occurrence, in its own order.
 #guard Id.run do
@@ -229,6 +243,46 @@ private def localEdits (pause : Bool) : IO Unit := do
     (← svc.history "p" "z").any (·.runs.isEmpty) && (← svc.list).map (·.name) == #["a", "z"])
     "recreation moved the catalog owner or inherited history"
 
+-- Neither dotted spelling nor the job alone identifies a build. Leave the
+-- attempts running so the queue and subscriber controls see the same keys.
+open Hydra.Web.Jobsets in
+private def siblingBuilds : IO Unit := do
+  let picks : Array Selection := #[⟨["a.b"], "out"⟩, ⟨["a", "b"], "out"⟩, ⟨["a.b"], "dev"⟩]
+  let release ← IO.Promise.new (α := Unit)
+  let svc ← openWith #[{project := "p", name := "s", source := "src", selections := picks}] {
+    evaluate := fun _ => {
+      interpret := fun (r, _) => (r.name, r.result)
+      run := fun emit => do
+        emit (⟨["a.b"], .ok ⟨"one.drv", #[("out", none), ("dev", none)]⟩⟩, "")
+        emit (⟨["a", "b"], .ok ⟨"two.drv", #[("out", none)]⟩⟩, "")
+        return .ok () }
+    dispatch := fun _ _ => do
+      discard <| IO.wait release.result?
+      return .error (.failed "test") }
+  try
+    let .accepted id false ← svc.trigger "p" "s" false | throw (IO.userError "missing trigger")
+    for _ in [:500] do
+      if (← svc.read "p" "s").any (·.latest.any (·.builds.size == picks.size)) then break
+      IO.sleep 10
+    let some epoch := (← svc.read "p" "s").bind (·.epoch) | throw (IO.userError "missing epoch")
+    let keys := picks.map fun sel => (⟨"p", "s", epoch, id, sel⟩ : InputKey)
+    for (key, i) in keys.zipIdx do
+      let .ok _ 1 ← svc.parityControl (.registerSubscriber key "same" s!"owner{i}" "occ")
+        | throw (IO.userError "subscriber collision")
+      let .ok _ 1 ← svc.parityControl (.buildControl key (.reprioritize (Int.ofNat (i + 1))))
+        | throw (IO.userError "priority")
+    let .found q ← svc.parityQuery .globalQueue | throw (IO.userError "queue unavailable")
+    check (q.entries.map (·.selection) == picks.reverse && q.entries.map (·.priority) == #[3, 2, 1])
+      "priority crossed siblings"
+    for (key, i) in keys.zipIdx do
+      let .found subs ← svc.parityQuery (.readSubscribers key) | throw (IO.userError "subscribers missing")
+      check (subs.subscribers.map (·.owner) == #[s!"owner{i}"]) "subscriber crossed siblings"
+  finally release.resolve ()
+  for _ in [:500] do
+    if (← svc.read "p" "s").any (·.latest.any (·.status != .running)) then return
+    IO.sleep 10
+  throw (IO.userError "sibling run did not drain")
+
 private def unavailable (action : IO α) : IO Unit := do
   check (← action.toBaseIO).isOk.not "expected unavailability"
 
@@ -320,6 +374,7 @@ def main (args : List String) : IO Unit := do
   paritySelections
   localEdits true
   localEdits false
+  siblingBuilds
   capabilities curl
   let effects ← IO.mkRef #[]
   let opened ← IO.mkRef (#[] : Array String)

@@ -103,10 +103,8 @@ private def endUse (execute : String → IO String) (reference : ByteArray) (id 
     SELECT EXISTS (SELECT 1 FROM {tablePrefix}_references WHERE reference = {literal});"
   replyOr "end-use" [("1", true), ("0", false)] answer
 
-private def decodeId (raw : String) : IO UInt64 := do
-  let some value := raw.toNat? | throw (IO.userError "invalid SQLite retention owner")
-  unless value < UInt64.size do throw (IO.userError "invalid SQLite retention owner")
-  return value.toUInt64
+private def decodeId (raw : String) : IO UInt64 :=
+  (Sql.parseUInt64 raw).getDM (throw (IO.userError "invalid SQLite retention owner"))
 
 private def retire (execute : String → IO String) (reference : ByteArray) : IO (Retirement UInt64) := do
   let literal ← referenceLiteral reference
@@ -134,8 +132,7 @@ public def commands (execute : String → IO String) : Authority UInt64 UInt64 S
       grant := grantRecoverableUsing execute tablePrefix
       dispatch := dispatchRecoverableUsing execute tablePrefix
       resolve := fun key claimant assignment decision =>
-        resolveUsing execute tablePrefix key claimant assignment
-          (.inr decision) (confirmedReference "r")
+        resolveEvidencedUsing execute tablePrefix key claimant assignment decision (confirmedReference "r")
       read := SQLiteEvidence.History.readAtUsing execute tablePrefix
     }
     stage := stage execute

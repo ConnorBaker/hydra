@@ -99,15 +99,19 @@ private theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd 
       cmd.candidate s = .ok (.accepted run) t) :
     site.owners.allows cmd.call.address.1 = true ∧
     (recover a (prior ++ [cmd])).history cmd.call.address = some run := by
-  obtain ⟨_, server, exchange, provider⟩ := paired; obtain ⟨_, _, sent, _⟩ := exchange.transferred
-  have allowed := (GrpcObservation.Scoped.register (plan := site.owners) (backend := site.backend) exchange.admitted sent).1
-  refine ⟨allowed, (exchange.accepted (fun reply finish act => by
-    unfold handler at act; rw [(GrpcObservation.Scoped.delegated allowed site.backend).1] at act
-    exact Transfer.compared site.opened provider _ _ act) observed).1⟩
+  obtain ⟨_, server, exchange, provider⟩ := paired
+  have allowed : site.owners.allows cmd.call.address.1 := by
+    obtain ⟨_, invocation⟩ := exchange
+    obtain ⟨_, sent, _⟩ := invocation.transferred
+    exact (GrpcObservation.Scoped.invoked (plan := site.owners) (backend := site.backend) invocation.admitted sent).1
+  have delegated := GrpcObservation.Scoped.delegated allowed site.backend
+    (.register cmd.call.address.2 cmd.call.submission cmd.candidate)
+  exact ⟨allowed, (exchange.accepted (fun _ _ act =>
+    Transfer.compared site.opened provider _ _ ((congrFun delegated server).symm.trans act)) observed).1⟩
 
 /-- The replacement's lookup is paired with the actual applied read prefix. -/
 public def Site.Read (site : Site a) (view : List Command) (scope trigger : ByteArray) (s t : World) : Prop :=
-  ∃ u v, Lookup.Exchange site.pin.binding scope trigger site.handler site.endpoint site.resolve u v s t ∧
+  ∃ u v, Grpc.Exchange site.pin.binding scope (.lookup trigger) site.handler site.endpoint site.resolve u v s t ∧
     ∀ answer w, site.execute (Transfer.read site.pin scope trigger) true u = .ok answer w →
       Transfer.Point site.pin view scope trigger answer
 
@@ -117,9 +121,9 @@ private theorem Site.Read.applied {site : Site a} {view : List Command} {scope t
     site.owners.allows scope = true ∧
     site.client.lookup scope trigger s = .ok ((recover a view).history (scope, trigger)) t := by
   obtain ⟨u, v, exchange, provider⟩ := paired; obtain ⟨_, sent, _⟩ := exchange.transferred
-  have allowed := (GrpcObservation.Scoped.lookup (plan := site.owners) (backend := site.backend) exchange.admitted sent).1
-  obtain ⟨answer, act, observed⟩ := exchange.client; unfold handler at act
-  rw [(GrpcObservation.Scoped.delegated allowed site.backend).2.1] at act
+  have allowed := (GrpcObservation.Scoped.invoked (plan := site.owners) (backend := site.backend) exchange.admitted sent).1
+  obtain ⟨answer, act, observed⟩ := exchange.client fun _ _ => trivial
+  rw [handler, GrpcObservation.Scoped.delegated allowed site.backend] at act
   rw [Transfer.applied site.opened provider _ act] at observed; exact ⟨allowed, observed⟩
 
 /-- The registration writer protects the accepted position before exposure.
@@ -408,7 +412,7 @@ pending parent and no disposition cannot. -/
 public def OriginalSettlement : Prop :=
   ∀ (link : ManagedWarm.GroupLink) render trigger id call (view : ResourceReservedPostgres.Decision.View) winner,
     view.winner = some winner → winner.row.assignment = 0 → ∀ s : World,
-    let read := ledgerSettledEvaluationOf link.evaluator link render trigger id true call view
+    let read := ledgerSettledEvaluationOf link render trigger id true call view
     (view.entry = .terminal 0 .succeeded → read s = .ok (some ⟨.succeeded, none⟩) s) ∧
     (view.entry = .pending (some 0) → ∀ t,
       ledgerAbandonedEvaluationOf link.evaluator call view s = .ok none t → read s = .ok none t)
@@ -477,7 +481,7 @@ public def GroupedReadRefinement (run : DurableReceipt)
           (let e := link.evaluator
            ∃ w, ResourceReservedPostgres.Decision.read e.readTx e.config.pin e.config.pool e.config.limits
              original.call .ordinary z = .ok view w) ∧
-          ledgerSettledEvaluationOf link.evaluator link (NamedPlacement.encodeOffer link.destination.config.limits)
+          ledgerSettledEvaluationOf link (NamedPlacement.encodeOffer link.destination.config.limits)
             trigger id rows.isEmpty.not original.call view q = .ok (some status) v ∧
           view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧ winner.row.assignment = 1 ∧
           winner.row.call = decoded.receipt.successor ∧ decoded.receipt.original = original ∧
@@ -510,9 +514,9 @@ under the current policy, even if an old policy would accept the ticket. -/
 public def SuccessorFallback : Prop :=
   ∀ (link : ManagedWarm.GroupLink) render trigger id child call (view : ResourceReservedPostgres.Decision.View) winner,
     view.winner = some winner → winner.row.assignment = 1 →
-    let read := ledgerSettledEvaluationOf link.evaluator link render trigger id child call view
+    let read := ledgerSettledEvaluationOf link render trigger id child call view
     (view.entry = .terminal 1 .succeeded → ∀ render' trigger' id',
-      read = ledgerSettledEvaluationOf link.evaluator link render' trigger' id' child call view) ∧
+      read = ledgerSettledEvaluationOf link render' trigger' id' child call view) ∧
     (view.entry = .pending (some 1) → ∀ s t, read s = .ok (some ⟨.succeeded, none⟩) t →
       ∃ bytes decoded n,
         Successor.Selection.decode link render trigger ⟨call, 0, id.val⟩ bytes = .ok decoded ∧

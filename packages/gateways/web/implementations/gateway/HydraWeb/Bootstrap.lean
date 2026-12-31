@@ -106,20 +106,18 @@ private def enrollPlacement (placement : EvaluationEnrollment.Placement) (servic
 
 private abbrev DecisionSnapshot := ResourceReservedPostgres.Decision.Call × ResourceReservedPostgres.Decision.View
 
-private def fetchDecision (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+private def fetchDecision (link : ManagedWarm.Transfer grouped)
     (trigger : Scheduled.Trigger) (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) :
     IO DecisionSnapshot := do
   let (call, _) ← Scheduled.proposalAt link trigger id claimant
-  let c := e.config
-  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
-  let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+  let c := link.evaluator.config
+  let view ← ResourceReservedPostgres.Decision.read link.evaluator.readTx c.pin c.pool c.limits call
   return (call, view)
 
 private def ledgerAbandonedEvaluationOf (e : ManagedWarm.Ledger)
     (call : ResourceReservedPostgres.Decision.Call) (view : ResourceReservedPostgres.Decision.View) :
     IO (Option Hydra.Jobset.EvaluationStatus) := do
-  let c := e.config
-  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+  let tx := e.readTx
   let some winner := view.winner | return none
   unless winner.row.assignment == 0 do return none
   let table := ResourceReservedPostgres.table
@@ -136,13 +134,13 @@ private def ledgerAbandonedEvaluationOf (e : ManagedWarm.Ledger)
     return some ⟨.failed, some "Evaluation cancelled"⟩
   return none
 
-private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+private def ledgerSettledEvaluationOf (link : ManagedWarm.Transfer grouped)
     (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
     (id : Evaluator.JournalAuthority.Id) (hasChild : Bool)
     (call : ResourceReservedPostgres.Decision.Call) (view : ResourceReservedPostgres.Decision.View) :
     IO (Option Hydra.Jobset.EvaluationStatus) := do
-  let c := e.config
-  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+  let e := link.evaluator
+  let tx := e.readTx
   let some winner := view.winner | return none
   let parent := PostgresSql.parentKey call.key
   let table := ResourceReservedPostgres.table
@@ -194,63 +192,41 @@ private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWa
   else
     return none
 
-private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
-    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
-    (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) (hasChild : Bool)
-    (cached : Option DecisionSnapshot := none) :
-    IO (Option Hydra.Jobset.EvaluationStatus) := do
-  let (call, view) ← match cached with
-    | some pair => pure pair
-    | none => fetchDecision e link trigger id claimant
-  ledgerSettledEvaluationOf e link render trigger id hasChild call view
+-- Derive both read-only histories from this reader. Preserve the caller's
+-- diagnostic for an attempted write on either connection.
+private def readLink (reader : ScheduledObservation.Reader) (message : String) : ManagedWarm.Link :=
+  let ro := readOnlyTx message
+  let ledger (h : ScheduledObservation.History) : ManagedWarm.Ledger := ⟨ro h.source, ro h.ledger, h.config⟩
+  ⟨ledger reader.evaluator, ledger reader.destination, reader.route, reader.rule⟩
 
-private def ledgerAbandonedEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
-    (trigger : Scheduled.Trigger) (id : Evaluator.JournalAuthority.Id) (claimant : UInt64)
-    (cached : Option DecisionSnapshot := none) :
-    IO (Option Hydra.Jobset.EvaluationStatus) := do
-  let (call, view) ← match cached with
-    | some pair => pure pair
-    | none => fetchDecision e link trigger id claimant
-  ledgerAbandonedEvaluationOf e call view
+-- Failure to check for abandonment blocks the read. Settlement is an
+-- optional fallback; failure to confirm it supplies no positive evidence.
+private def statusRead (label : String) (failed : IO.Error → IO (Option Hydra.Jobset.EvaluationStatus))
+    (action : IO (Option Hydra.Jobset.EvaluationStatus)) : IO (Option Hydra.Jobset.EvaluationStatus) := do
+  match ← action.toBaseIO with
+  | .ok status => return status
+  | .error err =>
+    IO.eprintln s!"Hydra web gateway: {label} lookup failed: {err}"
+    failed err
 
 private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
   enroll := enrollPlacement placement
   evaluation := evaluation reader lookup
-  abandonedEvaluation := fun receipt => do
-    let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
-      let (trigger, _) ← registration lookup receipt
-      let e := reader.evaluator
-      let d := reader.destination
-      let ro := readOnlyTx "write during abandoned evaluation observation"
-      let eLedger : ManagedWarm.Ledger := ⟨ro e.source, ro e.ledger, e.config⟩
-      let dLedger : ManagedWarm.Ledger := ⟨ro d.source, ro d.ledger, d.config⟩
-      let link : ManagedWarm.Link := ⟨eLedger, dLedger, reader.route, reader.rule⟩
-      ledgerAbandonedEvaluation eLedger link trigger reader.authority reader.claimant
-    match ← action.toBaseIO with
-    | .ok status => return status
-    | .error err =>
-      IO.eprintln s!"Hydra web gateway: abandonedEvaluation lookup failed: {err}"
-      throw err
-  settledEvaluation := fun receipt => do
-    let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
-      let (trigger, _) ← registration lookup receipt
-      let e := reader.evaluator
-      let d := reader.destination
-      let ro := readOnlyTx "write during settled evaluation observation"
-      let eLedger : ManagedWarm.Ledger := ⟨ro e.source, ro e.ledger, e.config⟩
-      let dLedger : ManagedWarm.Ledger := ⟨ro d.source, ro d.ledger, d.config⟩
-      let link : ManagedWarm.Link := ⟨eLedger, dLedger, reader.route, reader.rule⟩
-      let hasChild ← do
-        match ← Successor.Observation.inspectLive reader trigger with
-        | some (_, some _) => pure true
-        | _ => pure false
-      ledgerSettledEvaluation eLedger link reader.render trigger reader.authority reader.claimant hasChild
-    match ← action.toBaseIO with
-    | .ok status => return status
-    | .error err =>
-      IO.eprintln s!"Hydra web gateway: settledEvaluation lookup failed: {err}"
-      return none
+  abandonedEvaluation receipt := statusRead "abandonedEvaluation" throw do
+    let (trigger, _) ← registration lookup receipt
+    let link := readLink reader "write during abandoned evaluation observation"
+    let (call, view) ← fetchDecision link trigger reader.authority reader.claimant
+    ledgerAbandonedEvaluationOf link.evaluator call view
+  settledEvaluation receipt := statusRead "settledEvaluation" (fun _ => pure none) do
+    let (trigger, _) ← registration lookup receipt
+    let link := readLink reader "write during settled evaluation observation"
+    let hasChild ← do
+      match ← Successor.Observation.inspectLive reader trigger with
+      | some (_, some _) => pure true
+      | _ => pure false
+    let (call, view) ← fetchDecision link trigger reader.authority reader.claimant
+    ledgerSettledEvaluationOf link reader.render trigger reader.authority hasChild call view
   progress key := do
     let (item, call) ← selected reader key
     let view ← ManagedObservation.progress reader.results item call
@@ -289,10 +265,9 @@ private def inspectSuccessorWinner (link : ManagedWarm.GroupLink)
     throw (IO.userError "changed successor operation")
   return (grant, some (work.attempt, work.source), child.map (g, ·))
 
--- The preliminary read chooses a verifier only. Each verifier rechecks
--- its own winner and the complete history. Never retry on the other path.
--- Populate `decisionCache` with the latest `(call, view)` so `settledEvaluation`
--- does not re-query `proposalAt` / `Decision.read` on the same request.
+-- Each verifier checks its own winner and the complete history. After an
+-- original-path error, switch only if a fresh decision observes assignment 1.
+-- Share the latest decision for this call with `settledEvaluation`.
 private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
     (target : Option Evaluator.JournalAuthority.Id)
@@ -301,7 +276,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       Option (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   if let some peer := target then
-    let (call, view) ← OptionT.lift <| fetchDecision link.evaluator link trigger id placement.claimant
+    let (call, view) ← OptionT.lift <| fetchDecision link trigger id placement.claimant
     OptionT.lift <| decisionCache.set (some (call, view))
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment == 1 then
@@ -320,12 +295,11 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
     if let some peer := target then
       let e := link.evaluator
       let c := e.config
-      let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
       let call ← OptionT.lift do
         match ← decisionCache.get with
         | some (savedCall, _) => pure savedCall
         | none => (·.1) <$> Scheduled.proposalAt link trigger id placement.claimant
-      let view2 ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+      let view2 ← OptionT.lift <| ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call
       OptionT.lift <| decisionCache.set (some (call, view2))
       let some winner2 := view2.winner | OptionT.lift (throw err)
       if winner2.row.assignment == 1 then
@@ -350,28 +324,18 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let getDecision ← Hydra.Async.lazyOnce do
     match ← decisionCache.get with
     | some saved => pure saved
-    | none => fetchDecision link.evaluator link trigger id placement.claimant
+    | none => fetchDecision link trigger id placement.claimant
   let abandonedEval (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
     unless receipt == run do return none
-    let res ← (do
+    statusRead "grouped abandonedEvaluation" throw do
       let pair ← getDecision
-      ledgerAbandonedEvaluationOf link.evaluator pair.1 pair.2).toBaseIO
-    match res with
-    | .ok status => return status
-    | .error err =>
-      IO.eprintln s!"Hydra web gateway: grouped abandonedEvaluation lookup failed: {err}"
-      throw err
+      ledgerAbandonedEvaluationOf link.evaluator pair.1 pair.2
   let settledEval (hasChild : Bool) (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
     unless receipt == run do return none
     let render := NamedPlacement.encodeOffer link.destination.config.limits
-    let res ← (do
+    statusRead "grouped settledEvaluation" (fun _ => pure none) do
       let pair ← getDecision
-      ledgerSettledEvaluationOf link.evaluator link render trigger id hasChild pair.1 pair.2).toBaseIO
-    match res with
-    | .ok status => return status
-    | .error err =>
-      IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
-      return none
+      ledgerSettledEvaluationOf link render trigger id hasChild pair.1 pair.2
   let evaluation := fun rows receipt => do
     unless receipt == run do throw (IO.userError "changed grouped registration")
     return some (grant, rows)

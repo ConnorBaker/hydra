@@ -35,9 +35,10 @@ public structure RunResult
 
 The caller supplies the source attribution. After each fresh binding, the
 selection policy can use the accepted table to justify work. The controller
-spawns the worker task before invoking the observer. Earlier bindings survive
-a conflicting report. On either backend exit, seal the table and wait for
-accepted observers and the selected worker, even when evaluation fails.
+spawns the worker task before invoking the observer outside the gate. Pass
+only the event and its accepted binding, not a snapshot of the growing table.
+Earlier bindings survive a conflict. On either backend exit, seal the table
+and wait for accepted observers and the selected worker.
 
 The backend must still serialize delivery for ordered observations and propagate
 consumer errors. Overlapping emissions can run observers concurrently. Each
@@ -47,7 +48,8 @@ public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Out
     (backend : Backend Event Job Diagnostic Outcome)
     (source : InputObservation Id Key Provenance)
     (select : List String → ReportTable Id Key Provenance Job Diagnostic Unit → Option Admission)
-    (dispatch : Admission → IO Output) (onReport : Event → IO Unit := fun _ => pure ()) :
+    (dispatch : Admission → IO Output)
+    (onReport : Event → List String → Except Diagnostic Job → IO Unit := fun _ _ _ => pure ()) :
     IO (RunResult Id Key Provenance Job Diagnostic (Except IO.Error Outcome) Admission Output) := do
   let initial := ReportTable.initial (Job := Job) (Diagnostic := Diagnostic) (Terminal := Unit) source
   let gate ← Std.Mutex.new (initial, (none : Option (Admission × Task (Except IO.Error Output))), 0)
@@ -72,7 +74,7 @@ public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Out
       | .conflict => throw (IO.userError s!"conflicting evaluator reports for {repr name}")
       | .closed => throw (IO.userError "evaluator reported after its invocation closed")
     if inserted then
-      try onReport event
+      try onReport event name answer
       finally
         gate.atomically do
           let (table, worker, active) ← get
@@ -94,13 +96,13 @@ preserving the earlier binding. Once the evaluator returns, wait for any work
 already dispatched, including when evaluation fails. -/
 public def runOne {Id Key Provenance Output : Type}
     (executable : String) (args : Array String) (source : InputObservation Id Key Provenance)
-    (selection : Scheduler.Selection) (dispatch : Scheduler.Admission Id Key Provenance → IO Output)
+    (selection : Jobset.Selection) (dispatch : Scheduler.Admission Id Key Provenance → IO Output)
     (onReport : Iets.Report → String → IO Unit := fun _ _ => pure ()) :
     IO (RunResult Id Key Provenance Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
       (Scheduler.Admission Id Key Provenance) Output) := do
   let result ← runWith (Iets.backend executable args) source
     (fun name table => if name == selection.name then Scheduler.admit selection table else none)
-    dispatch (fun (report, line) => onReport report line)
+    dispatch (fun (report, line) _ _ => onReport report line)
   let evaluation := match result.evaluation with
     | .ok outcome => outcome
     | .error cause => .error (.processFailed cause)

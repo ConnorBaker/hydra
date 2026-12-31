@@ -45,7 +45,7 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
     let check (mode : String) (calls : Array Call) (expected : Option Nat) (queries : Nat)
         (routes := scopes) := do
       let worker := handle 7 scope (footprint nix routes)
-      let group := Group.handle 7 scope (footprintGroup nix routes)
+      let group := Group.handle 7 scope (footprint nix routes)
       IO.FS.writeFile (dir / "case") (mode ++ "\n" ++ store)
       IO.FS.writeFile (dir / "calls") ""
       let (request, handler) := match calls with
@@ -98,11 +98,16 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
 private def checkDispatch : IO Unit := do
   let a ← sample "local" "local"
   let b ← sample "local" "local" (key := 4)
+  let c ← sample "local" "local" (drv := "/nix/store/22222222222222222222222222222222-other.drv") (key := 5)
   let reads ← IO.mkRef 0
-  let observe := reads.modify (· + 1) *> pure (some 0)
-  let server := register Grpc.Server.empty 7 scope fun _ => observe
-  let server := Group.register server 7 scope fun _ => observe
-  let check (method : String) (request other malformed : ByteArray) : IO Unit := do
+  let observe (calls : Array Call) (jobs : Array Hydra.Agent.LaunchDescriptor.NamedCapacity.Selection) := do
+    reads.modify (· + 1)
+    unless jobs.map (·.descriptor) == calls.map (·.request.descriptor) do throw (IO.userError "wrong jobs")
+    return some 0
+  let server := register Grpc.Server.empty 7 scope (observe #[a])
+  let check (method : String) (request other : ByteArray) (malformed : List ByteArray)
+      (group := #[a, b]) : IO Unit := do
+    let server := Group.register server 7 scope (observe group)
     let headers := #[Grpc.Metadata.contentTypeGrpc,
       Grpc.Metadata.path "hydra.footprint.v1.WorkerFootprint" method]
     let send := fun body => server.handlerFor none false 1 headers body true false
@@ -113,14 +118,28 @@ private def checkDispatch : IO Unit := do
     unless decodeReply request reply == some 0 && (decodeReply other reply).isNone &&
         (← reads.get) == 1 do
       throw (IO.userError s!"{method} did not answer exactly the submitted request")
-    for bad in [frame ++ frame, frame ++ Grpc.Message.encodeId other, Grpc.Message.encodeId malformed] do
+    for bad in [frame ++ frame, frame ++ Grpc.Message.encodeId other] ++ malformed.map Grpc.Message.encodeId do
       let result ← send bad
       unless (Grpc.Client.statusFromHeaders result.headers result.trailers).code == .invalidArgument &&
           result.body.isEmpty && (← reads.get) == 1 do
         throw (IO.userError s!"{method} accepted extra messages or malformed input, reads={(← reads.get)}")
-  check "Observe" (encodeRequest (nonce 1) scope a) (encodeRequest (nonce 2) scope b) ByteArray.empty
+  let first := encodeRequest (nonce 1) scope a
+  let second := encodeRequest (nonce 2) scope b
+  check "Observe" first second [ByteArray.empty]
   let batch := Group.encodeRequest (nonce 1) scope
-  check "ObserveGroup" (batch #[a, b]) (batch #[b, a]) (batch #[a, a])
+  let pair := Proto.Wire.encodeBytes (Proto.Wire.encodeBytes .empty 1 first) 1 second
+  let mixed := GroupRequest.encode ⟨pair⟩
+  let duplicate := GroupRequest.encode ⟨Proto.Wire.encodeBytes pair 1 first⟩
+  let extra := Proto.Wire.encodeBytes (batch #[a, b]) 2 first
+  check "ObserveGroup" (batch #[a, b]) (batch #[b, a])
+    [batch #[a], batch #[a, a], batch #[a, { a with operation := 6 }], mixed, duplicate, extra]
+  let next := { a with key.generation := 5 }
+  check "ObserveGroup" (batch #[a, next, c]) (batch #[c, next, a]) [] #[a, next, c]
+  -- A duplicate member is reported before any envelope or nonce mismatch.
+  for (raw, message) in [(mixed, "noncanonical footprint group"), (extra, "noncanonical footprint group"),
+      (duplicate, "duplicate footprint group request")] do
+    let .error reason := Group.decodeRequest 7 scope raw | throw (IO.userError "accepted malformed group")
+    unless reason == message do throw (IO.userError s!"wrong group refusal: {reason}")
 
 -- The first named worker in WorkerLocality.py is serving on loopback.
 private def live (port origin target first second : String) : IO Unit := do
@@ -382,9 +401,9 @@ def main (args : List String) : IO Unit := do
   let call ← sample "local" "local"
   let request := encodeRequest (nonce 0) scope call
   let reads ← IO.mkRef 0
-  let worker := handle 7 scope fun descriptor => do
+  let worker := handle 7 scope fun jobs => do
     reads.modify (· + 1)
-    unless descriptor == call.request.descriptor do throw (IO.userError "changed descriptor")
+    unless jobs.map (·.descriptor) == #[call.request.descriptor] do throw (IO.userError "changed descriptor")
     return some 0
   let (reply, status) ← worker request
   unless status.code == .ok && decodeReply request reply == some 0 do

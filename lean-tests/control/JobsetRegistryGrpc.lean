@@ -320,10 +320,9 @@ private def exercise (backend : String) (tool locator executable interpreter fix
         (inventory.any fun (k, r) => k == trigger && sameRun r initial) &&
         (inventory.any fun (k, r) => k == key && sameRun r durable))
         "replica reads disagreed during the reply gap"
-      let expected ← IO.ofExcept (JobsetRunRegistry.Grpc.encodeRegistration
-        authority.toUTF8 scope cutTrigger (.accepted durable))
-      let replay ← IO.ofExcept (JobsetRunRegistry.Grpc.encodeRegistration
-        authority.toUTF8 scope cutTrigger (.replayed durable))
+      let encode := JobsetRunRegistry.Grpc.encodeReply authority.toUTF8 scope
+      let expected ← IO.ofExcept (encode .accepted #[(cutTrigger, durable)])
+      let replay ← IO.ofExcept (encode .replayed #[(cutTrigger, durable)])
       let interrupted ← IO.FS.readBinFile marker
       require (interrupted == expected && interrupted != replay)
         "interrupted Register body did not distinguish fresh acceptance from replay of the same run"
@@ -390,6 +389,24 @@ private def observedRows (key : ByteArray) : Array (ByteArray × Run ByteArray B
   -- Pre-existing provider rows can exceed the RPC Register input limit.
   else if key == "large-page".toUTF8 then volumeRows 256 70
   else volumeRows (if key == otherScope then 300 else 256)
+
+-- Size, order and key uniqueness are independent. The first refusal is
+-- observable even if all three checks would fail. A plain inventory has no cursor.
+open JobsetRunRegistry.Grpc in
+#guard Id.run do
+  let rows := observedRows "repeat-trigger".toUTF8
+  let failure {α : Type} (r : Except String α) := match r with
+    | .error m => m
+    | .ok _ => ""
+  let page := fun after limit => failure (accept (.page after limit) (.observed, rows))
+  let fresh := Command.register trigger submission candidate
+  let old := (trigger, (⟨submission, binding, ⟨1, 0⟩⟩ : Run ByteArray ByteArray))
+  return page 1 2 == "trigger registry returned more than the requested page" &&
+    page 1 3 == "trigger registry page is not ordered after the exclusive cursor" &&
+    page 0 3 == "trigger registry repeated a trigger or invocation" &&
+    (accept .inventory (.observed, observedRows "unordered".toUTF8)).isOk &&
+    failure (accept fresh (.accepted, #[old])) == "fresh trigger registry reply changed the candidate binding" &&
+    (accept fresh (.replayed, #[old])).isOk
 
 private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
   let database : RPC := {

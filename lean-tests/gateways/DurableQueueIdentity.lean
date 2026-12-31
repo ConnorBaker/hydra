@@ -159,11 +159,49 @@ private def Fixture.runningNamed (fixture : Fixture) (label : String)
     expect result.isOk "an unchanged binding was refused"
     let .settled _ (.granted 0) ← journal.lookup key 1 | throw (IO.userError "missing named assignment")
 
+-- A valid page is not an independent enrollment observation. Inject a
+-- provider fault between page capture and authorization while preserving
+-- the authority pins and generation. A live point check sees the change.
+private def Fixture.paged (fixture : Fixture) (change : Bool) : IO Unit := do
+  let path := fun name => fixture.directory / s!"page-{change}-{name}.sqlite"
+  let source := path "runs"
+  let sqlite := fixture.sqlite
+  let key ← seed sqlite source "first"
+  let config : DurableQueue.Config := {
+    sqlite := some sqlite, registrations := source, ledger := path "ledger", pool := "paged"
+    mode := .unit 1, evaluationScopes := #["ci"], registrationPageSize := some 1 }
+  let injected ← IO.mkRef false
+  let reads ← IO.mkRef 0
+  let routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := do
+    reads.modify (· + 1)
+    if change && (← reads.get) == 2 then
+      let data := Hydra.Sql.SQLite.sqlBlob (enrollment "replacement")
+      let updated ← Hydra.Sql.SQLite.query sqlite source s!"UPDATE hydra_jobset_runs SET binding={data}; SELECT changes();"
+      injected.set (updated == "1")
+    return fun _ => true
+  discard <| DurableQueue.run config true (routes := routes)
+  expect ((← reads.get) ≥ 2) "page never reached authorization"
+  expect ((← injected.get) == change) "missing page fault injection"
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
+  let store ← ReservedSQLite.openStore sqlite config.ledger config.pool 1
+  if change then
+    let .unprepared ← journal.lookup key 1 | throw (IO.userError "prepared an offer from a stale page")
+    let .unknown ← store.authority key | throw (IO.userError "reserved an offer from a stale page")
+    expect (← store.held).isEmpty "granted an offer from a stale page"
+  else
+    let .settled call (.granted 0) ← journal.lookup key 1 | throw (IO.userError "missing page receipt")
+    expect (call = ⟨key, 1, ⟨1, none, "first"⟩⟩) "settled another call"
+    let some dispatch ← store.dispatch key | throw (IO.userError "missed a current page")
+    expect (dispatch = ⟨1, 1, 0, "first"⟩) "granted another dispatch"
+    expect ((← store.held) = #[(key, 0)]) "wrong page hold"
+
 def main (args : List String) : IO Unit := do
   let [scheduler, sqlite, directory] := args
     | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
   let fixture : Fixture := ⟨scheduler, sqlite, directory⟩
   fixture.check
+  fixture.paged false
+  fixture.paged true
   fixture.runningUnit false
   fixture.runningUnit true
   fixture.runningNamed "original" none

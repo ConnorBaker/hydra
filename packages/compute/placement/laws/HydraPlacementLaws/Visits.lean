@@ -69,55 +69,49 @@ public theorem bounded {pages : Nat → Page} {k : Nat}
 private theorem below_peak {s : Snapshot} (i : Fin s.resources.size)
     {r : Request} {a : Alternative} (mem : a ∈ r.alternatives.toList) :
     cost s i a ≤ peak s i r := by
-  unfold peak
-  have present := List.mem_map_of_mem (f := cost s i) mem
-  generalize r.alternatives.toList.map (cost s i) = xs at *
-  induction xs with
-  | nil => contradiction
-  | cons x xs ih =>
-    rw [List.foldr_cons]; exact (List.mem_cons.mp present).elim (· ▸ le_max_left _ _) fun h => (ih h).trans (le_max_right _ _)
+  have maxEq := List.foldl_max (l := r.alternatives.toList.map (cost s i)) (a := 0)
+  rw [List.foldl_eq_apply_foldr (init := 0), Nat.zero_max, Nat.zero_max] at maxEq
+  rw [peak, maxEq]
+  exact List.le_max?_getD_of_mem (List.mem_map_of_mem mem)
 
-private theorem persists {s : Snapshot} (loads : Loads s) (seen : Std.HashSet String)
-    (out : Array Selection) (rest : List Request) (x : Selection) (found : x ∈ out) :
-    x ∈ scan s loads seen out rest := by
-  induction rest generalizing loads seen out with
-  | nil => exact found
-  | cons r rs ih =>
-    rw [scan]; split; · exact ih _ _ _ found
-    split; · exact ih _ _ _ found
-    exact ih _ _ _ (Array.mem_push.mpr (.inl found))
+private theorem persists {s : Snapshot} (loads : Loads s) (out : Array Selection)
+    (rest : List Request) (x : Selection) (found : x ∈ out) :
+    x ∈ (rest.foldl (place s) (loads, out)).2 := by
+  refine List.foldlRecOn (motive := fun acc => x ∈ acc.2) rest (place s) (b := (loads, out)) found ?_
+  intro acc kept r _
+  rw [place]; split
+  · exact kept
+  · exact Array.mem_push.mpr (.inl kept)
 
-private theorem reaches {s : Snapshot} (loads : Loads s) (seen : Std.HashSet String)
-    (out : Array Selection) (pre post : List Request) (target : Request)
-    (fresh : target.id ∉ seen) (unique : ∀ b ∈ pre, b.id ≠ target.id)
+private theorem reaches {s : Snapshot} (loads : Loads s) (out : Array Selection)
+    (pre post : List Request) (target : Request)
     (a : Alternative) (eligible : a ∈ target.alternatives.toList)
     (budget : ∀ i : Fin s.resources.size, loads[i.val] +
       (pre.map (peak s i)).sum + cost s i a ≤ s.resources[i.val].limit) :
     ∃ choice ∈ target.alternatives.toList, Selection.mk target.id target.kind choice ∈
-      scan s loads seen out (pre ++ target :: post) := by
-  induction pre generalizing loads seen out with
+      ((pre ++ target :: post).foldl (place s) (loads, out)).2 := by
+  induction pre generalizing loads out with
   | nil =>
-    simp only [List.nil_append, scan, ite_eq_right fresh]
+    rw [List.nil_append, List.foldl_cons, place]
     cases h : pick s loads target with
     | none =>
-      exact False.elim (List.find?_eq_none.mp h a eligible (by rw [canPlace, decide_eq_true_eq]; simpa [cost, charge, limit] using budget))
-    | some b => exact ⟨b, List.mem_of_find?_eq_some h, persists _ _ _ _ _ (Array.mem_push.mpr (.inr rfl))⟩
+      apply False.elim (Array.find?_eq_none.mp h a (Array.mem_toList_iff.mp eligible) ?_)
+      rw [canPlace, decide_eq_true_eq]; simpa [cost, charge, limit] using budget
+    | some b =>
+      exact ⟨b, Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some h),
+        persists _ _ _ _ (Array.mem_push.mpr (.inr rfl))⟩
   | cons r rs ih =>
-    have tail : ∀ b ∈ rs, b.id ≠ target.id := fun b hb => unique b (List.mem_cons_of_mem _ hb)
-    have skip : ∀ i : Fin s.resources.size,
-        loads[i.val] + (rs.map (peak s i)).sum + cost s i a ≤ s.resources[i.val].limit := fun i => by
-      have := budget i; rw [List.map_cons, List.sum_cons] at this; omega
-    rw [List.cons_append, scan]; split
-    · exact ih _ _ _ fresh tail skip
-    · cases h : pick s loads r with
-      | none => exact ih _ _ _ fresh tail skip
-      | some b =>
-        refine ih _ _ _ (by simp [Std.HashSet.mem_insert, fresh, unique r (by simp)]) tail fun i => ?_
-        have prior := below_peak (s := s) i (r := r) (a := b) (List.mem_of_find?_eq_some h)
-        have := budget i
-        rw [List.map_cons, List.sum_cons] at this
-        simp only [addLoad, Vector.getElem_ofFn]
-        change loads[i.val] + cost s i b + _ + _ ≤ _; omega
+    rw [List.cons_append, List.foldl_cons, place]
+    simp only [List.map_cons, List.sum_cons] at budget
+    cases h : pick s loads r with
+    | none => exact ih _ _ fun i => by have := budget i; omega
+    | some b =>
+      refine ih _ _ fun i => ?_
+      have prior := below_peak (s := s) i (r := r)
+        (Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some h))
+      have := budget i
+      simp only [addLoad, Vector.getElem_ofFn]
+      change loads[i.val] + cost s i b + _ + _ ≤ _; omega
 
 /-- One currently eligible alternative fits in addition to the baseline
 and a per-dimension allowance for competing requests. -/
@@ -132,7 +126,6 @@ first-fit input. Charge bounds concern only predecessors in this batch. -/
     (reserve : Fin s.resources.size → Nat) : Prop :=
   s.validate ⟨s.id, #[]⟩ = .ok () ∧ ∃ pre post : List Request,
     s.requests.toList = pre ++ target :: post ∧
-    (∀ b ∈ pre, b.id ≠ target.id) ∧
     ∀ i, (pre.map (peak s i)).sum ≤ reserve i
 
 /-- The actual reference result includes an original alternative at the
@@ -146,11 +139,12 @@ of each predecessor suffices for selection somewhere in the batch. -/
 public theorem selected {s : Snapshot} {target : Request}
     {reserve : Fin s.resources.size → Nat} (listed : Listed s target reserve)
     (room : Room s target.alternatives reserve) : Selected s target := by
-  obtain ⟨checked, pre, post, order, unique, ceil⟩ := listed
+  obtain ⟨checked, pre, post, order, ceil⟩ := listed
   obtain ⟨a, eligible, budget⟩ := room
   rw [Selected, plan_eq_fast]
-  simp only [planFast, ((validate_iff s _).mp checked).1, Bind.bind, Except.bind, Pure.pure, Except.pure, order]
-  exact ⟨_, rfl, reaches _ _ _ _ _ _ (by simp) unique a eligible fun i => by
+  simp only [planFast, ((validate_iff s _).mp checked).1, Bind.bind, Except.bind, Pure.pure, Except.pure,
+    ← Array.foldl_toList, order]
+  exact ⟨_, rfl, reaches _ _ _ _ _ a eligible fun i => by
     simp only [Vector.getElem_ofFn]; have := ceil i; have := budget i; omega⟩
 
 /-- With n+1 stable sources and the time origin at source zero, the global

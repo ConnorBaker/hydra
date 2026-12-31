@@ -169,7 +169,7 @@ public def openEvidenceStore (executable database : System.FilePath) (pool : Str
     (slots : UInt64) : IO (ReservedStore (Decision := Evidenced.Decision ByteArray)) := do
   let tablePrefix := "hydra_reserved_evidenced"
   openAt executable database pool tablePrefix slots SQLiteEvidence.History.requestColumns
-    (fun execute => SQLiteEvidence.History.resolveAtUsing execute tablePrefix)
+    (fun execute => resolveEvidencedUsing execute tablePrefix)
     (fun execute => SQLiteEvidence.History.readAtUsing execute tablePrefix)
 
 namespace Retirement

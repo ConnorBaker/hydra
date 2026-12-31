@@ -127,12 +127,14 @@ can occupy up to 16384 UTF-8 bytes. The database retains receipts and queries
 pending dispatch by generation key. -/
 public def openRecoverableStore (executable database : System.FilePath) : IO RecoverableStore := do
   let database ← initializeStoreLinesPooled executable database (recoverableSchema tablePrefix)
+  let plain := fun sql => query executable database sql
+  let lines := fun sql => Hydra.Sql.SQLite.queryLinesPooled executable database sql
   return {
-    reserve := reserveRecoverable executable database tablePrefix
-    grant := grantRecoverable executable database tablePrefix
-    dispatch := fun key => dispatchRecoverable executable database tablePrefix key
-    resolve := resolveRecoverable executable database tablePrefix
-    read := readFrom executable database "hydra_recoverable_requests"
+    reserve := reserveCheckedUsing lines tablePrefix
+    grant := grantRecoverableUsing lines tablePrefix
+    dispatch := dispatchRecoverableUsing plain tablePrefix
+    resolve := resolveRecoverableUsing lines tablePrefix
+    read := readFromUsing plain "hydra_recoverable_requests"
   }
 
 /-- The ordinary transaction sent to the SQLite CLI for a guarded resolution. -/

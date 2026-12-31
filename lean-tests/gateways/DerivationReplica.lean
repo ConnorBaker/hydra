@@ -232,8 +232,10 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   IO.FS.removeFile (directory / "inputs")
   -- All archives remain offline. A warm quote cannot authorize a different
   -- operation even with the same occurrence, worker and descriptor.
-  let quote := footprint nix scopes dispatch.descriptor
-  require ((← quote) == some 0) "warm input footprint unavailable"
+  let quote (raw : String) := do
+    let .ok job := LaunchDescriptor.NamedCapacity.select raw | return none
+    footprint nix scopes #[job]
+  require ((← quote dispatch.descriptor) == some 0) "warm input footprint unavailable"
   let .error stopped ← (worker.start handle).toBaseIO | throw (IO.userError "missed interruption")
   require (stopped.toString == "interrupted after input retention") "unexpected preflight failure"
   let (registry, _) ← owner.registry nix profile.launch
@@ -246,14 +248,14 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
     "retained inputs differ from the current advertisement"
   let crossed := { handle with dispatch := { dispatch with operation := dispatch.operation + 1 } }
   require (boundary.occurrence crossed == id.occurrence &&
-    (← footprint nix scopes crossed.dispatch.descriptor) == some 0) "changed occurrence or quote"
+    (← quote crossed.dispatch.descriptor) == some 0) "changed occurrence or quote"
   let .error conflict ← (owner.preflight nix scopes crossed).toBaseIO
     | throw (IO.userError "different operation adopted the retained inputs")
   require (conflict.toString == "retention key conflicts with a different closure")
     "crossed preflight failed before comparing the attachment"
   let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "preflight claimed permission")
   require ((← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
-    (← hits.get) == 0 && (← quote) == some 0) "changed grant, execution or warm footprint"
+    (← hits.get) == 0 && (← quote dispatch.descriptor) == some 0) "changed grant, execution or warm footprint"
   let .started ← worker.start handle | throw (IO.userError "managed retry failed")
   IO.FS.rename info hidden
   let .existing ← worker.start handle | throw (IO.userError "duplicate Start repeated preparation")

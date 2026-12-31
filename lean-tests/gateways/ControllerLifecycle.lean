@@ -35,7 +35,8 @@ private def checkClose (fail : Bool) : IO Unit := do
     runWith backend (⟨1, "source", ()⟩ : Hydra.Evaluation.InputObservation Nat String Unit)
       (fun name _ => some name)
       (fun _ => do started.resolve (); return 42)
-      (fun e => do
+      (fun e name answer => do
+        unless name == [e] && decide (answer = .ok 1) do throw (IO.userError "wrong first binding")
         reports.modify (·.push e)
         if e != "first" || (← reports.get).size > 1 then return
         observing.resolve ()
@@ -104,8 +105,9 @@ private def checkStreaming : IO Unit := do
           (emit "job").toBaseIO | return false
         return true
       return job + 1)
-    (fun event => do
-      reports.modify (·.push event)
+    (fun event name answer => do
+      let expected := backend.interpret event
+      reports.modify (·.push (if (name, answer) = expected then event else "crossed binding"))
       if event == "diag" then
         observing.resolve ()
         await release.result!

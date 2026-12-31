@@ -13,7 +13,8 @@ grant comparison and charges each successful assignment until exact settlement. 
 
 namespace Hydra.Completion.ReservedPostgres
 
-open Hydra.Sql.Postgres (Transaction)
+open Hydra.Sql.Postgres (PgHex Transaction)
+open ResourceReservedPostgres (encodeDispatchDescriptorPg)
 
 -- Launch-mode DDL must take its pool lock before touching the dependent
 -- tag table. Even CREATE INDEX IF NOT EXISTS takes a conflicting ShareLock.
@@ -104,22 +105,19 @@ $release_slot$;
 
 private def grant (schemaName : String) (execute : Transaction) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
-  let _ ← Sql.encodeDispatchDescriptor request.descriptor
+  let descriptor ← encodeDispatchDescriptorPg request.descriptor
   let expected := Sql.assignmentLiteral request.expected
   let command := s!"SELECT {schemaName}.reserve_slot_grant(
     {key.request}, {key.generation}, {operation}, {request.claimant},
-    {expected}, {Hydra.Sql.Postgres.sqlUtf8Bytes request.descriptor})"
-  let answer ← execute command false
-  if answer == "reservation-refused" then return .reservationRefused
-  return .grant (← Sql.parseGrantResult answer)
+    {expected}, {descriptor.sqlBytea})"
+  execute command false >>= Sql.parseReservedGrant
 
 public def lookupGrantReceipt (schemaName : String) (execute : Transaction)
     (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO (Option GrantRecovery.Result) := do
-  let _ ← Sql.encodeDispatchDescriptor request.descriptor
+  let descriptor ← encodeDispatchDescriptorPg request.descriptor
   let expected := Sql.assignmentLiteral request.expected
-  let classify := Postgres.classifyGrantReceipt "g" (toString request.claimant) expected
-    (Hydra.Sql.Postgres.sqlUtf8Bytes request.descriptor)
+  let classify := Postgres.classifyGrantReceipt "g" (toString request.claimant) expected descriptor.sqlBytea
   let command := s!"SELECT COALESCE((
     SELECT {classify} FROM {schemaName}.recoverable_grants AS g
     WHERE (g.request_id, g.generation, g.operation) = ({key.request}, {key.generation}, {operation})
@@ -164,10 +162,7 @@ private def release (schemaName : String) (execute : Transaction) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   let command := s!"SELECT {schemaName}.release_slot_grant(
     {key.request}, {key.generation}, '{assignment}')"
-  match ← execute command false with
-  | "t" => return true
-  | "f" => return false
-  | _ => throw (IO.userError "invalid slot release response from PostgreSQL completion store")
+  execute command false >>= Sql.parseBoolIO "t" "f" "invalid slot release response from PostgreSQL completion store"
 
 public def held (schemaName : String) (execute : Transaction) :
     IO (Array (Key × Authorized.Assignment)) := do
@@ -199,10 +194,9 @@ public def held (schemaName : String) (execute : Transaction) :
     held := held schemaName execute }
 
 private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transaction)
-    (pool : String) (slots : UInt64) (extension := "") (poolBinding := "") : IO ReservedStore := do
+    (name : PgHex) (slots : UInt64) (extension := "") (poolBinding := "") : IO ReservedStore := do
   let schemaName := scope.sqlName
-  let name ← Sql.encodeDispatchDescriptor pool
-  let nameSql := Hydra.Sql.Postgres.sqlUtf8Bytes pool
+  let nameSql := name.sqlBytea
   let configure := s!"
     INSERT INTO {schemaName}.slot_pool (singleton, name, slots)
     VALUES (true, {nameSql}, {slots}) ON CONFLICT (singleton) DO NOTHING;
@@ -213,8 +207,9 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
       END IF;
     END $check_pool$;
     SELECT concat(encode(name, 'hex'), ':', slots) FROM {schemaName}.slot_pool WHERE singleton;"
-  unless (← execute
-      (Postgres.recoverableSchema scope ++ schema schemaName poolBinding ++ extension ++ configure) false) == s!"{name}:{slots}" do
+  let answer ← execute
+    (Postgres.recoverableSchema scope ++ schema schemaName poolBinding ++ extension ++ configure) false
+  unless answer == s!"{name.raw}:{slots}" do
     throw (IO.userError "PostgreSQL completion ledger already owns a different slot pool")
   return mkStore scope execute
     (grant schemaName execute)
@@ -225,13 +220,13 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
 /-- Configure one named pool with an immutable slot quota and reopen it with
 the same name and quota through the supplied PostgreSQL transaction port. -/
 public def openWith (execute : Transaction) (pool : String) (slots : UInt64) :
-    IO ReservedStore :=
-  openAt .reserved execute pool slots
+    IO ReservedStore := do
+  openAt .reserved execute (← encodeDispatchDescriptorPg pool) slots
 
 /-- Use the separate evaluator authority. Provisioning can compare the
 gateway policy in the same transaction as the pool. -/
 public def openEvaluationWith (execute : Transaction) (pool : String) (slots : UInt64)
-    (bootstrap : String) : IO ReservedStore :=
-  openAt .reservedEvaluation execute pool slots bootstrap
+    (bootstrap : String) : IO ReservedStore := do
+  openAt .reservedEvaluation execute (← encodeDispatchDescriptorPg pool) slots bootstrap
 
 end Hydra.Completion.ReservedPostgres

@@ -394,7 +394,7 @@ public theorem submitted_within {e : ManagedWarm.Ledger} {id : JournalAuthority.
     (turn : ∀ i ≤ 1, (if i = 0 then p else p.advance last).nextSource = 0 →
       let frame := (offers i).snapshot
       frame.requests.toList = (xs i).map (fun x => ⟨x.requestId, x.kind, #[x.alternative]⟩) ∧
-      ((xs i).map Snapshot.Selection.requestId).Nodup ∧ frame.bounded (xs i) ∧
+      frame.bounded (xs i).toArray ∧
       ∃ compare s, (Planning.candidates (offers i) (fun f => pure f.plan) none compare s).val = .ok (calls i))
     (call : GrantCall) (work : Descriptor)
     (waiting : ∀ i ≤ 1, (if i = 0 then p else p.advance last).nextSource = 0 →
@@ -410,9 +410,9 @@ public theorem submitted_within {e : ManagedWarm.Ledger} {id : JournalAuthority.
     rcases p.evaluation_turn width valid last with first | second
     · exact ⟨0, by decide, first⟩
     · exact ⟨1, by decide, second⟩
-  obtain ⟨offered, unique, fits, _, _, planned⟩ := turn i le page
+  obtain ⟨offered, fits, _, _, planned⟩ := turn i le page
   have chosen := waiting i le page
-  rw [← Planning.candidates_all_singletons _ offered unique fits planned] at chosen
+  rw [← Planning.candidates_all_singletons _ offered fits planned] at chosen
   obtain ⟨c, mem, same⟩ := List.mem_map.mp chosen
   have found := Array.mem_toList_iff.mp mem
   obtain ⟨j, hj, w, held⟩ := dispatch i le (exactCall i le c found same ▸ found)

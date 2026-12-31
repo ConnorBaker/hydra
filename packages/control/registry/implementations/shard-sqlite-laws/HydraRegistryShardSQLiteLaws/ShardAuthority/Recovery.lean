@@ -178,19 +178,24 @@ private theorem delegated {i covered evidence : String} {r : Row} {a : Assignmen
     (v : Valid c f) (found : f.frontier i = some r) (part : Partition c covered next) (allowed : f.canDelegate c.policy i r a covered evidence next) :
     Valid c (f.delegated c.policy i covered next) ∧ Later f (f.delegated c.policy i covered next) := by
   obtain ⟨_, _, finite, fresh, union⟩ := allowed
-  have row {j s} (h : (f.delegated c.policy i covered next).frontier j = some s) :
-      (j ≠ i ∧ f.frontier j = some s) ∨ (next j = some s.scope ∧ s.worker = none) := by
-    simp only [State.delegated, State.delegatingFrontier] at h; split at h; · cases h; exact .inr ⟨‹_›, rfl⟩
-    · split at h <;> [cases h; exact .inl ⟨‹_›, h⟩]
-  have inside {j scope name} (new : next j = some scope) (mem : name ∈ c.policy.denote scope) : name ∈ c.policy.denote r.scope := union ▸ .inr ⟨j, scope, new, mem⟩
-  refine ⟨⟨v.finite.union finite, fun j s h => (row h).elim (fun ⟨_, hi⟩ => .inl (v.used j s hi)) (fun ⟨_, _⟩ => .inr ⟨_, ‹_›⟩),
-    fun j s h w kw => (row h).elim (fun ⟨_, hi⟩ => v.eligible j s hi w kw) (fun ⟨_, wt⟩ => by cases wt.symm.trans kw), fun j s h k t hit name left right => ?_⟩,
-    fun _ h => .inl h, fun j used s h => (row h).elim (fun ⟨_, hi⟩ => ⟨s, hi, rfl, le_rfl⟩) (fun ⟨nw, _⟩ => ((fresh j _ nw).2.2 used).elim)⟩
-  rcases row h with ⟨old, prior⟩ | ⟨new, _⟩ <;> rcases row hit with ⟨old', prior'⟩ | ⟨new', _⟩
-  · exact v.unique j s prior k t prior' name left right
-  · exact (old (v.unique j s prior i r found name left (inside new' right))).elim
-  · exact (old' (v.unique k t prior' i r found name right (inside new left))).elim
-  · exact (part j _ new name left).2 k _ new' right
+  have row {j s} (h : (f.delegated c.policy i covered next).frontier j = some s) :=
+    (f.delegatingFrontier_eq_some fresh j s).mp h
+  have inside {j scope name} (new : next j = some scope) (mem : name ∈ c.policy.denote scope) :
+      name ∈ c.policy.denote r.scope := union ▸ .inr ⟨j, scope, new, mem⟩
+  refine ⟨⟨v.finite.union finite, fun j s h => ?_, fun j s h w kw => ?_,
+    fun j s h k t hit name left right => ?_⟩, fun _ h => .inl h, fun j used s h => ?_⟩
+  · exact (row h).elim (fun ⟨_, hi⟩ => .inl (v.used j s hi)) (fun ⟨sc, new, _⟩ => .inr ⟨sc, new⟩)
+  · rcases row h with ⟨_, hi⟩ | ⟨_, _, rfl⟩
+    · exact v.eligible j s hi w kw
+    · cases kw
+  · rcases row h with ⟨old, prior⟩ | ⟨_, new, rfl⟩ <;> rcases row hit with ⟨old', prior'⟩ | ⟨_, new', rfl⟩
+    · exact v.unique j s prior k t prior' name left right
+    · exact (old (v.unique j s prior i r found name left (inside new' right))).elim
+    · exact (old' (v.unique k t prior' i r found name right (inside new left))).elim
+    · exact (part j _ new name left).2 k _ new' right
+  · rcases row h with ⟨_, hi⟩ | ⟨sc, new, _⟩
+    · exact ⟨s, hi, rfl, le_rfl⟩
+    · exact ((fresh j sc new).2.2 used).elim
 
 private theorem with_records (h : Valid c g ∧ Later f g) (records : String → Option (Record String String String String)) :
     Valid c { g with records } ∧ Later f { g with records } := ⟨⟨h.1.finite, h.1.used, h.1.eligible, h.1.unique⟩, h.2.retained, h.2.active⟩
@@ -600,12 +605,14 @@ public theorem Checked.settled (checked : Checked pin c log) {op i covered evide
       c.policy.denote covered ∪ (children rows).names c.policy.denote = c.policy.denote old.scope) ∧
     Partition c covered (children rows) ∧ after.frontier i = none ∧ ∀ child ∈ rows, after.frontier child.id = some (.waiting child.scope) := by
   obtain ⟨fresh, _, confirm⟩ := checked _ _ _ place; obtain ⟨⟨distinct, separate⟩, ok⟩ := confirm (by decide)
-  have installed := State.settle_installs (restore c prior).1 c.policy op i ⟨a.epoch, a.worker⟩ covered evidence (children rows) fresh ok
-  obtain ⟨old, found, holds, cert, _, union⟩ := State.settle_justified (restore c prior).1 c.policy op i ⟨a.epoch, a.worker⟩ covered evidence (children rows) fresh ok
-  rw [snoc]; refine ⟨⟨old, found, holds, cert, union⟩, separate, installed.2.1, fun child member => ?_⟩
-  have hit := (children_exact distinct child.id child.scope).mpr (Array.mem_toList_iff.mpr member)
-  have update := installed.2.2.2 child.id (State.settled_successor_was_fresh (restore c prior).1 c.policy op i ⟨a.epoch, a.worker⟩ covered evidence (children rows) fresh ok child.id child.scope hit).1
-  rwa [hit] at update
+  obtain ⟨old, found, ⟨holds, cert, _, unused, union⟩, update⟩ :=
+    (restore c prior).1.settle_effect c.policy op i ⟨a.epoch, a.worker⟩ covered evidence (children rows) fresh ok
+  simp only [snoc, advance, action, reduceCtorEq, ↓reduceIte, update]
+  refine ⟨⟨old, found, holds, cert, union⟩, separate, ?_, fun child member => ?_⟩
+  · have absent : children rows i = none :=
+      Option.eq_none_iff_forall_ne_some.mpr fun sc hit => (unused i sc hit).1 rfl
+    rw [absent]
+  · rw [(children_exact distinct child.id child.scope).mpr (Array.mem_toList_iff.mpr member)]
 
 /-- Across restarts, lost replies, and authority promotions, a protected
 joint SQLite log bound to `pin` and `c`:

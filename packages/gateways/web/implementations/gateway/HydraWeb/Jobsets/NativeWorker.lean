@@ -571,16 +571,17 @@ def Pool.admit (pool : Pool) (journal : GrantProposalJournal.Journal UInt64 UInt
     let some job ← selection intent | return #[]
     let .ok offer := pool.offer job intent.origin.selection | return #[]
     return #[offer]
-  -- Pending proposals may outlive this scope; check both retries and fresh calls.
+  -- Only a pending preparation can come from outside this realization capture.
   let calls := LiveAdmission.firstCalls work (fun kind => decide (kind = .realization))
-  let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
-    if calls.get.contains call then some <$> submit else return none
+  let retry : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
+    if LiveAdmission.offeredFirst calls call then some <$> submit else return none
   pool.withStore fun store => do
     let guarded := { store with grant := fun key operation request => do
       prepareFresh pool store ⟨key, operation, request⟩
       store.grant key operation request }
-    discard <| LiveAdmission.run journal guarded resource limit (pure ⟨id, work⟩)
-      planner authorize (pure .stop) observe
+    discard <| LiveAdmission.runUsing journal guarded (LiveAdmission.unitCapacity guarded resource limit)
+      (pure ⟨id, work⟩) planner retry (pure .stop) observe
+      (authorizeSelected := fun _ submit => some <$> submit)
 
 private def publishCompleted (pool : Pool) (store : EvidenceStore) (key : Key)
     (job : Iets.Job) (output : String) (result : Bool) : IO Bool := do

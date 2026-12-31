@@ -13,60 +13,43 @@ open Hydra
 
 namespace Hydra.Direct.RunCli
 
-private structure Source where
-  id : String
-  effectiveInputs : Json
-  provenance : Json
-  deriving FromJson, ToJson
-
-private def Source.observation (source : Source) : Evaluation.InputObservation String Json Json :=
-  ⟨source.id, source.effectiveInputs, source.provenance⟩
-
 open Hydra.Jobset (Selection)
 
-private def namedOutput (selection : Selection) : Scheduler.Selection :=
-  ⟨selection.name, selection.output⟩
+private structure Source extends Evaluation.InputObservation String Json Json where
+  deriving FromJson, ToJson
 
 private structure Request where
   source : Source
   selection : Selection
   deriving FromJson
 
-private structure Admission where
-  source : Source
-  selection : Selection
+private structure Admission extends Request where
   report : Json
   deriving FromJson, ToJson
 
 private abbrev JobAdmission := Scheduler.Admission String Json Json
 
-private abbrev ReportTable :=
-  Evaluator.Ingestion.ReportTable String Json Json Evaluator.Iets.Job Evaluator.Iets.Diagnostic Unit
+private def Admission.ofJob (admission : JobAdmission) : Admission where
+  source := ⟨admission.source⟩
+  selection := admission.selection
+  report := Json.mkObj [
+    ("attrPath", toJson admission.selection.name),
+    ("drvPath", toJson admission.job.drvPath),
+    ("outputs", Json.mkObj (admission.job.outputs.toList.map fun (name, path) => (name, toJson path)))
+  ]
 
-private def Admission.ofJob (admission : JobAdmission) : Admission :=
-  let source := admission.source
-  let selection := admission.selection
-  let job := admission.job
-  ⟨⟨source.id, source.effectiveInputs, source.provenance⟩, ⟨selection.name, selection.output⟩,
-    Json.mkObj [
-      ("attrPath", toJson selection.name),
-      ("drvPath", toJson job.drvPath),
-      ("outputs", Json.mkObj (job.outputs.toList.map fun (name, path) => (name, toJson path)))
-    ]⟩
-
-private def acceptReports (source : Source) (reports : Array Json) : Except String ReportTable := do
-  let mut table := Evaluator.Ingestion.ReportTable.initial source.observation
+private def Request.schedule (request : Request) (reports : Array Json) : Except String (Option JobAdmission) := do
+  let mut table := Evaluator.Ingestion.ReportTable.initial (Terminal := Unit) request.source.toInputObservation
   for rawReport in reports do
     let report ← Evaluator.Iets.decodeReport rawReport
     let (disposition, accepted) := table.offer report.name report.result
     if disposition == .conflict then
       throw s!"conflicting reports for {toJson report.name |>.compress}"
     table := accepted
-  return table
+  return Scheduler.admit request.selection table
 
 private def Admission.validate (admission : Admission) : Except String JobAdmission := do
-  let table ← acceptReports admission.source #[admission.report]
-  let some job := Scheduler.admit (namedOutput admission.selection) table
+  let some job ← admission.schedule #[admission.report]
     | throw "the admission report does not establish the selected named output"
   return job
 
@@ -122,14 +105,12 @@ private def workResult
 
 private def schedule : IO UInt32 := do
   let input ← readRequest
-  let (request, reports) ← IO.ofExcept do
+  let scheduled ← IO.ofExcept do
     let request : Request ← fromJson? input
     let reports ← Hydra.Config.decodeObj input fun obj =>
       Hydra.Config.field (α := Array Json) obj "reports"
-    pure (request, reports)
-  let table ← IO.ofExcept (acceptReports request.source reports)
-  let admission := (Scheduler.admit (namedOutput request.selection) table).map Admission.ofJob
-  reply (Json.mkObj [("admission", toJson admission)])
+    request.schedule reports
+  reply (Json.mkObj [("admission", toJson (scheduled.map Admission.ofJob))])
 
 private def readAdmission : IO (Option Admission) := do
   let input ← readRequest
@@ -137,13 +118,9 @@ private def readAdmission : IO (Option Admission) := do
     Hydra.Config.field (α := Option Admission) obj "admission")
 
 private def agent (realize : Admission → JobAdmission → IO Store.Realization.Bundle) : IO UInt32 := do
-  let admission ← readAdmission
-  let some admission := admission | reply (Json.mkObj [("work", .null)])
+  let some admission ← readAdmission | reply (Json.mkObj [("work", .null)])
   let accepted ← IO.ofExcept admission.validate
-  let outcome ← try
-    pure (.ok (← realize admission accepted))
-  catch cause =>
-    pure (.error cause)
+  let outcome ← (realize admission accepted).toBaseIO
   reply (Json.mkObj [("work", workResult (some (accepted, outcome)))])
     (if outcome.isOk then 0 else 1)
 
@@ -195,8 +172,8 @@ private def replicaAgent (worker : Worker) (authority : ReplicaAuthority)
 
 private def controller (evaluator : String) (worker : Worker) (args : List String) : IO UInt32 := do
   let request : Request ← IO.ofExcept (fromJson? (← readRequest))
-  let outcome ← Controller.runOne evaluator args.toArray request.source.observation
-    (namedOutput request.selection) worker.realize
+  let outcome ← Controller.runOne evaluator args.toArray request.source.toInputObservation
+    request.selection worker.realize
   let workFailed := outcome.work.any fun (_, result) => !result.isOk
   reply (Json.mkObj [
     ("invocation", Json.mkObj [("executable", toJson evaluator),

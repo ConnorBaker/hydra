@@ -12,9 +12,15 @@ in-process `libpq` `Transaction` pool (`HydraSqlPostgresFfi`). The configured
 writer and its storage must provide the commit durability promised to callers.
 -/
 
-namespace Hydra.Completion.Postgres
+namespace Hydra.Completion
 
-open Hydra.Sql.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (PgHex Transaction transactionOn)
+
+/-- Checked PostgreSQL literal shared by ordinary, reserved and managed histories. -/
+public def ResourceReservedPostgres.encodeDispatchDescriptorPg (descriptor : String) : IO PgHex :=
+  PgHex.ofBytes <$> Sql.dispatchBytes descriptor
+
+namespace Postgres
 
 -- In both status stores, classify while locked, then confirm exactly one
 -- matching decision. The guarded store also binds the locked assignment.
@@ -194,10 +200,14 @@ public def routedTransactionWith (scope : String)
     {Gate.admissionStatement scope route}
     {statement}" false
 
+private def locateTransaction (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) :
+    IO (Option (Promotion.Route × Transaction)) := do
+  return (← locate).map fun (r, c) => (r, transactionOn c)
+
 /-- Resolve the current writer before each operation and hold its admission lock. -/
 public def routedTransaction (scope : String)
     (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : Transaction :=
-  routedTransactionWith scope (do return (← locate).map fun (r, c) => (r, transactionOn c))
+  routedTransactionWith scope (locateTransaction locate)
 
 private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
@@ -236,7 +246,7 @@ public def readStatement (key : Key) : String :=
   readQuery "hydra_completion.requests" key
 
 public def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation :=
-  Sql.readObservationUsing execute (readQuery table key)
+  execute (readQuery table key) >>= Sql.parseObservation
 
 /-- Initialize the completion schema on the supplied PostgreSQL writer
 transaction and open a store. -/
@@ -323,9 +333,8 @@ public def grantQuery (key : Key) (operation : UInt64)
 private def grantRecoverable (execute : Transaction) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
-  let _ ← Sql.encodeDispatchDescriptor request.descriptor
-  let command := grantQuery key operation request (Hydra.Sql.Postgres.PgHex.ofUtf8 request.descriptor)
-  Sql.parseGrantResult (← execute command false)
+  let descriptor ← ResourceReservedPostgres.encodeDispatchDescriptorPg request.descriptor
+  execute (grantQuery key operation request descriptor) false >>= Sql.parseGrantResult
 
 public def winningGrantJoin (scope : RecoverableNamespace) : String := s!"
     JOIN {scope.sqlName}.recoverable_grants AS g
@@ -353,8 +362,9 @@ private def dispatchRecoverable (execute : Transaction) (key : Key) :
 public def resolveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) (claimant : UInt64)
     (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult :=
-  Sql.resolveAuthorizedUsing (execute · false) s!"SELECT {scope.sqlName}.resolve_recoverable_request(
-    {key.request}, {key.generation}, {claimant}, '{assignment}', '{Sql.outcomeName outcome}')"
+  execute s!"SELECT {scope.sqlName}.resolve_recoverable_request(
+    {key.request}, {key.generation}, {claimant}, '{assignment}', '{Sql.outcomeName outcome}')" false >>=
+    Sql.parseAuthorizedResolveResult
 
 /-- Open a separate receipt history on the supplied PostgreSQL writer transaction. -/
 public def openRecoverableWith (execute : Transaction) : IO RecoverableStore := do
@@ -376,4 +386,6 @@ public def openDispatchDiscoveryWith (execute : Transaction) (request : Option U
     WHERE r.state = 'pending' AND g.assignment IS NOT NULL{requestFilter}"
   return ⟨do Sql.parseDispatchKeys (← execute command true)⟩
 
-end Hydra.Completion.Postgres
+end Postgres
+
+end Hydra.Completion

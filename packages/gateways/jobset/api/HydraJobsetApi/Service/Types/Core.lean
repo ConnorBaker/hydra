@@ -30,6 +30,11 @@ public inductive Status where
   | cancelled
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
+/-- `unconfirmed` ends observation, not necessarily physical execution. -/
+@[expose] public def Status.isOpen : Status → Bool
+  | .pending | .running => true
+  | .succeeded | .failed | .unconfirmed | .cancelled => false
+
 /-- Evaluation status observed independently of realization. -/
 public structure EvaluationStatus where
   /-- Status of the evaluator for this invocation. -/

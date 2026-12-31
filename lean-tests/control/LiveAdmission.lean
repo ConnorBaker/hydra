@@ -38,6 +38,19 @@ private def checkBinding : IO Unit := do
         (fun _ => pure (.ok changed : Except String Snapshot.Plan))
       | throw (IO.userError "same-sized plan substituted a different offer")
 
+  -- A zero charge does not license a second request with the same ID.
+  -- The first schema error wins, even over overload or stale correlation.
+  let free : Snapshot.Alternative := ⟨"choice", "worker", #[0]⟩
+  let dup : Snapshot := ⟨"s", #[⟨"cpu", 1, 0⟩],
+    #[⟨"x", .evaluation, #[free]⟩, ⟨"x", .realization, #[free]⟩]⟩
+  for s in [dup, { dup with resources := #[⟨"cpu", 1, 2⟩] }] do
+    let .error reason := s.plan | throw (IO.userError "planned a duplicate request")
+    expect (reason == "duplicate request identifier \"x\"") "schema error order"
+    for id in [s.id, "stale"] do
+      let .error msg := s.validate ⟨id, #[⟨"x", .realization, free⟩]⟩
+        | throw (IO.userError "validated an ambiguous request")
+      expect (reason == msg) "validation masked the first schema error"
+
 -- Drive the same registration, dropped grant reply and recovery against
 -- both completion contracts. Admission must leave the winner intact.
 private def fixture {Decision Read : Type} [DecidableEq Read] (sqlite : System.FilePath)
