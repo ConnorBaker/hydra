@@ -142,7 +142,44 @@ private def checkWireReceive : IO Unit :=
     unless reason.toString.contains "HTTP/2 receive budget exceeded" do throw reason
     IO.ofExcept (← IO.wait peer)
 
+-- The first client has to be served before we connect the second. Both
+-- handlers stay live until the caller exits, including its exceptional path.
+private def checkConcurrentPeers : IO Unit := do
+  let reject := Hydra.TestSupport.rejectWith
+  let peers := Hydra.TestSupport.withLoopbackPeers
+  peers (fun _ => throw (IO.userError "no client")) (fun _ => pure ())
+  let first ← IO.Promise.new
+  let both ← IO.Promise.new
+  let stop ← IO.Promise.new
+  let handle := fun (_ : TCP.Socket.Client) => show Async Unit from do
+    if ← first.isResolved then
+      both.resolve ()
+      Async.ofTask stop.result!
+      throw (IO.userError "second peer failure")
+    else
+      first.resolve ()
+      Async.ofTask stop.result!
+      throw (IO.userError "first peer failure")
+  let exercise := fun port => do
+    let address := SocketAddress.v4 ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
+    let a ← TCP.Socket.Client.mk
+    let b ← TCP.Socket.Client.mk
+    try
+      (a.connect address).block
+      IO.wait first.result!
+      (b.connect address).block
+      IO.wait both.result!
+      throw (IO.userError "caller failure")
+    finally
+      a.close
+      b.close
+      stop.resolve ()
+  reject (peers handle exercise) (fun err =>
+    ["caller failure", "first peer failure", "second peer failure"].all (fun msg => err.toString.contains msg))
+    "concurrent peer cleanup"
+
 def main : IO Unit := do
+  checkConcurrentPeers
   checkCompletedRequestBody
   checkReplyEncodings
   checkWireReceive

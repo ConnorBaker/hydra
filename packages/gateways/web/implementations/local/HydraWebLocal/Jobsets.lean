@@ -332,6 +332,14 @@ private def State.summaries (st : State) (latest : Entry → Option Latest := fu
 private def LocalService.list (service : LocalService) : IO (Array Summary) := do
   return (← service.state.atomically get).summaries (·.summary service.epoch)
 
+/-- Sample the provider outside the mutex. Queue entries, priorities and
+pause status must all describe the same local observation afterwards. -/
+private def LocalService.operations (service : LocalService) : IO (Operations × ParityStore) := do
+  let machines ← service.runtime.machines
+  let st ← service.state.atomically get
+  let jobsets := st.summaries (·.summary service.epoch)
+  return ({ mode := .local, topology := service.runtime.topology, machines, jobsets }, st.toParityStore)
+
 private def LocalService.steps (service : LocalService) : IO (Array StepSummary) := do
   return (← service.state.atomically get).entries.filterMap fun entry => do
     guard !entry.deleted
@@ -387,11 +395,14 @@ private def LocalService.query (service : LocalService) (src : Reads)
     return .found (reports.observe (e.detail service.epoch))
   | .projects => projects .projects
   | .project p => projects (.project p)
-  | q => do
-    let st ← service.state.atomically do return (← get).toParityStore
-    defaultParityQuery src (st.overlay src nar fun key => service.state.atomically do
-      return (← get).subscribers.getD key #[]) q
+  | .globalQueue => do
+    let (ops, st) ← service.operations
+    observe { src with operations := pure ops } st .globalQueue
+  | q => do observe src (← service.state.atomically do return (← get).toParityStore) q
 where
+  observe (reads : Reads) (st : ParityStore) (q : ParityQuery) : IO (QueryResult q.projection.Payload) :=
+    defaultParityQuery reads (st.overlay reads nar fun key => service.state.atomically do
+      return (← get).subscribers.getD key #[]) q
   projects (q : ParityQuery) : IO (QueryResult q.projection.Payload) := do
     let st ← service.state.atomically get
     defaultParityQuery { src with list := pure st.summaries }
@@ -878,11 +889,9 @@ private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
   let epoch ← freshEpoch false
   let buildTasks ← Std.Mutex.new ({} : Std.ExtTreeMap String (Task (Except IO.Error Unit)) compare)
   let service : LocalService := ⟨runtime, state, epoch, progress, archive, buildTasks⟩
-  let operations : IO Operations := do
-    return { mode := .local, topology := runtime.topology,
-             machines := ← runtime.machines, jobsets := ← service.list }
   let base : Service := {
-    list := service.list, read := service.read, history := service.history, run := service.run, operations
+    list := service.list, read := service.read, history := service.history, run := service.run
+    operations := Prod.fst <$> service.operations
     trigger := fun p n f _ => service.state.atomically (service.register p n f)
     historyPage := service.historyPage, steps := service.steps, jobPage := service.jobPage
     logReader := logReader.map service.log, catalog := service.catalog }

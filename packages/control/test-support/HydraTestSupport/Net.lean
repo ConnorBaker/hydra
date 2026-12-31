@@ -29,4 +29,38 @@ def withLoopbackListener {α : Type} (backlog : UInt32 := 16)
 def freeLoopbackPort : IO UInt16 :=
   withLoopbackListener 1 fun _ port => pure port
 
+/-- Serve a finite loopback fixture concurrently. Clients must disconnect on
+all exits, handlers must terminate on disconnect, and listener close must
+succeed. Keep one handle per connection until cleanup. An accept failure
+observed after requesting shutdown is indistinguishable from listener close. -/
+def withLoopbackPeers (handle : TCP.Socket.Client → Async Unit) (run : UInt16 → IO Unit) : IO Unit :=
+  withLoopbackListener 8 fun listener port => do
+    let stopped ← IO.mkRef false
+    let peers ← IO.mkRef (#[] : Array (AsyncTask Unit))
+    let first ← listener.accept.toIO
+    let acceptor ← IO.asTask (prio := .dedicated) do
+      let mut pending := first
+      repeat
+        let client ← match ← IO.wait pending.run with
+          | .ok c => pure c
+          | .error cause => if ← stopped.get then return else throw cause
+        let task ← (do try handle client finally client.close : Async Unit).asTask (prio := .dedicated)
+        peers.modify (·.push task)
+        pending ← listener.accept.toIO
+    let caller ← (run port).toBaseIO
+    stopped.set true
+    listener.close
+    -- A successful accept can race closure. Join the only producer of the
+    -- list before reading it, then join every handler even after a failure.
+    let accepted ← IO.wait acceptor
+    let mut errors := #[]
+    for result in #[caller, accepted] do
+      if let .error e := result then errors := errors.push e
+    for peer in ← peers.get do
+      if let .error e ← IO.wait peer.run then errors := errors.push e
+    match errors with
+    | #[] => pure ()
+    | #[e] => throw e
+    | _ => throw (IO.userError (String.intercalate "; " (errors.toList.map toString)))
+
 end Hydra.TestSupport

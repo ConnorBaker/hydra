@@ -128,11 +128,22 @@ private def paritySelections : IO Unit := do
 
 -- Hold a real local invocation across edits. Clones copy settings, never live observations.
 open Hydra.Web.Jobsets in
-private def localEdits : IO Unit := do
+private def localEdits (pause : Bool) : IO Unit := do
   let entered ← IO.Promise.new (α := Array String)
   let building ← IO.Promise.new (α := Unit)
   let release ← IO.Promise.new (α := Unit)
+  let sampling ← IO.Promise.new (α := Unit)
+  let sampled ← IO.Promise.new (α := Unit)
+  let samples ← IO.mkRef 0
   let svc ← openWith #[] {
+    machines := do
+      samples.modify (· + 1)
+      sampling.resolve ()
+      for _ in [:1000] do
+        if ← sampled.isResolved then
+          return #[{ role := .realization, name := "test", slots := some 2, inUse := some 0 }]
+        IO.sleep 10
+      return #[] -- A provider called under the local lock must fail the test, not hang it.
     evaluate := fun input => {
       interpret := fun (r, _) => (r.name, r.result)
       run := fun emit => do
@@ -153,8 +164,18 @@ private def localEdits : IO Unit := do
   let save := fun c => edit (.updateJobset c) (.ok "jobset p/z saved" 1)
   save {cfg with source := "old", enabled := false}
   save cfg
-  let .accepted id false ← svc.trigger "p" "z" false | throw (IO.userError "missing launch")
-  let key ← try
+  -- Suspend the machine sample across an ordinary launch or a pause followed
+  -- by a forced launch. In the latter case no unpaused state had this build.
+  let reading ← IO.asTask (prio := .dedicated) (svc.parityQuery .globalQueue)
+  let (id, key) ← try
+    for _ in [:500] do
+      if ← sampling.isResolved then break
+      IO.sleep 10
+    check (← sampling.isResolved) "queue skipped the machine sample"
+    if pause then
+      edit (.setEvaluationsPaused true) (.ok "evaluations paused" 1)
+      let .disabled ← svc.trigger "p" "z" false | throw (IO.userError "ignored pause")
+    let .accepted id false ← svc.trigger "p" "z" pause | throw (IO.userError "missing launch")
     for _ in [:500] do
       if (← entered.isResolved) && (← building.isResolved) then break
       IO.sleep 10
@@ -162,6 +183,15 @@ private def localEdits : IO Unit := do
     let some epoch := (← svc.read "p" "z").bind (·.epoch) | throw (IO.userError "missing epoch")
     let key : InputKey := ⟨"p", "z", epoch, id, ⟨["job"], "out"⟩⟩
     let control := ParityControl.buildControl key
+    let .ok _ 1 ← svc.parityControl (control (.reprioritize 17)) | throw (IO.userError "priority")
+    sampled.resolve ()
+    let .found queue ← IO.ofExcept (← IO.wait reading) | throw (IO.userError "queue")
+    let #[b] := queue.entries | throw (IO.userError "missing active entry")
+    check (queue.paused == pause && b.runId == id && b.priority == 17 &&
+      b.pendingReason == (if pause then some .evaluationsPaused else none) && (← samples.get) == 1 &&
+      queue.workers.map (fun w => (w.name, w.slots, w.activeBuilds)) == #[("test", 2, 0)])
+      "mixed local queue observations"
+    if pause then edit (.setEvaluationsPaused false) (.ok "evaluations resumed" 1)
     check ((← IO.wait entered.result?) == some (cfg.evaluationArgs.push cfg.source)) "wrong launch config"
     let .found #[extra, _] ← svc.parityQuery (.evaluatedJobs "p" "z") | throw (IO.userError "missing report")
     check (extra.name == ["extra"]) "missing unselected report"
@@ -175,8 +205,10 @@ private def localEdits : IO Unit := do
     edit (control .restart) (.ok s!"restart triggered as run {id}" 1)
     edit (control .cancel) (.ok s!"build cancelled for p/z run {id}" 1)
     edit (control .cancel) (.ok s!"no active build for p/z run {id}" 0)
-    pure key
-  finally release.resolve ()
+    pure (id, key)
+  finally
+    sampled.resolve ()
+    release.resolve ()
   let .found copy ← svc.parityQuery (.jobsetConfig "p" "a") | throw (IO.userError "missing clone")
   let .found p ← svc.parityQuery (.project "p") | throw (IO.userError "missing project")
   let .found #[only] ← svc.parityQuery .projects | throw (IO.userError "missing project list")
@@ -286,7 +318,8 @@ private def capabilities (curl : String) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [curl] := args | throw (IO.userError "expected curl")
   paritySelections
-  localEdits
+  localEdits true
+  localEdits false
   capabilities curl
   let effects ← IO.mkRef #[]
   let opened ← IO.mkRef (#[] : Array String)

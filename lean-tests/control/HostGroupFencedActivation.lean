@@ -9,6 +9,7 @@ import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
+import HydraTestSupport.Net
 import HydraWorkerRpc.Grpc.RouteCheck
 
 /-!
@@ -50,26 +51,9 @@ private def rejectContaining (op : IO α) (needle reason : String) : IO Unit := 
   | .error e =>
     check (e.toString.contains needle) s!"{reason}: expected '{needle}' in '{e}'"
 
-private def serve (callback : IO H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
-  let socket ← TCP.Socket.Server.mk
-  try
-    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    socket.listen 8
-    let .v4 address ← socket.getSockName | throw (IO.userError "expected a loopback socket")
-    let first ← socket.accept.asTask
-    let task ← IO.asTask (prio := .dedicated) (do
-      let mut pending := first
-      repeat
-        let connection ← Async.ofAsyncTask pending
-        pending ← socket.accept.asTask
-        background (prio := .dedicated) do
-          try
-            H2.serveTransportAsync (H2.tcpTransportAsync connection) (← callback)
-          finally
-            connection.close : Async Unit).block
-    try run address.port finally IO.cancel task
-  finally
-    socket.close
+private def serve (callback : IO H2.StreamHandler) : (UInt16 → IO Unit) → IO Unit :=
+  Hydra.TestSupport.withLoopbackPeers fun connection => do
+    H2.serveTransportAsync (H2.tcpTransportAsync connection) (← callback)
 
 private def mkRouteServerRef (fleet : WarmPool.Postgres.Config) (claimant : UInt64) (actorRef : IO.Ref WorkerInstance) :
     IO H2.StreamHandler := do

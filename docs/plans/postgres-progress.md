@@ -4,7 +4,7 @@ Track a **wait edge**, not just a screenshot. PostgreSQL detects a database lock
 
 **Checked 2026-12-30.** The [five upstream diffs and reproduction guide](upstream-postgres/README.md) target [NixOS/hydra `cbe8d62e5`][draft-base]. They are **not installed** in this fork or upstream. No issue or PR filed. The original source links below use [`39e041e29`][upstream]; the relevant queries, callers and schema match the new pin. The comparison used PostgreSQL 17.12 and 18.7 on Linux/aarch64. No diagnosis of an operator's live transfer is implied.
 
-Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and L4–L6 observations recorded in [`3474ff389`][first-fix]; L8–L10 against [`c5bde5aaa`][second-parent], changes in [`08e063336`][second-fix]. L11–L12 against `dc3f39c40` are process-local. PostgreSQL 18.7 except for explicitly identified non-PostgreSQL cases. Keep IDs stable; record any issue, submission, reviewed commit, backport, and rerun here.
+Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and L4–L6 observations recorded in [`3474ff389`][first-fix]; L8–L10 against [`c5bde5aaa`][second-parent], changes in [`08e063336`][second-fix]. L11–L13 against `dc3f39c40` are process-local. PostgreSQL 18.7 except for explicitly identified non-PostgreSQL cases. Keep IDs stable; record any issue, submission, reviewed commit, backport, and rerun here.
 
 | ID | Owner / target | Observation | Status and next check |
 |---|---|---|---|
@@ -27,6 +27,7 @@ Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and
 | L10 | Lean PostgreSQL launch pool | Live grant vs reopening the same pool | Parent `40P01` reproduced on stock tables; bind launch mode **before** tag/index DDL. |
 | L11 | Lean process-local gateway | Split jobset edits, pause or restart across replacement | One state transition per edit; bind registration to current pause and retained owner. No SQL involved. |
 | L12 | Lean process-local gateway | Repeat cancellation reports a second affected build | Count the actual local status transition. Not physical termination; separate from R7. |
+| L13 | Lean local queue view | Pause and priorities sampled before a machine callback, builds afterwards | Sample machines outside the lock, then project all local fields from one state. |
 
 ## Capture before intervention
 
@@ -168,6 +169,18 @@ PostgreSQL 18.7, 2026-12-30, [parent `c5bde5aaa`](https://github.com/ConnorBaker
 
 * **L11.** Two edits can commit runtime settings A then B and publish metadata B then A. A clone can likewise copy two versions. Even sequential delete/recreate leaked the old evaluated names. A native control yielded immediately after the first mutex release of a public request. A build restart checked the run, then another caller deleted and recreated its jobset (or project); restart launched the replacement. Separately, an unforced trigger sampled “not paused” for an absent name, then launched a scope first created **after** pause. The [local service](../../packages/gateways/web/implementations/local/HydraWebLocal/Jobsets.lean) now keeps one live configuration and report roster per slot. The same cuts refuse a crossed restart and do not launch the absent name. An edit in place still permits restart with the current settings. Separate reads can straddle an edit; the policy does not stop earlier launches.
 * **L12.** Cancel an active build twice while the worker is held. Its status changed once but the parent reported `affected = 1` twice. The [local control regression](../../lean-tests/gateways/ScopedJobsetService.lean) requires 1 then 0 and checks the late result does not resurrect a cancelled build. The [HTTP fixture](../../lean-tests/gateways/JobsetGateway.lean) requires 200 with zero affected on an already successful build. These counts report local decisions, not task delivery, physical stop or resource release.
+
+### L13 — a queue view that never existed
+
+The local `globalQueue` read retained the old pause flag and priorities while waiting for a machine sample. Pause, then force the first run while that sample is pending: the read reported **unpaused with run 1**, although run 1 appeared only after pause. This also reproduced after unifying the jobset directory. A mutex shared by writers does not by itself join two reads.
+
+[Local operations](../../packages/gateways/web/implementations/local/HydraWebLocal/Jobsets.lean) now sample machines without holding the state lock, then read the directory and its administrative state together. The [regression](../../lean-tests/gateways/ScopedJobsetService.lean) suspends the machine callback through an ordinary or forced start and a priority change. It checks one provider call, the resulting entry, priority and pause reason. Worker load remains a separate observation. Neither remote catalog reads nor separate queries acquire a common snapshot.
+
+### Fixture lifetime — a separate, unattributed interpreter fault
+
+In the ARM Linux `postgres-core` guest, Lean 4.37.1 printed the last `HostGroupElection` assertion and exited by signal 11 before the next test. The print precedes PostgreSQL pool cleanup. No core was retained. Six isolated runs and four under a debugger passed on the two packages tested. This is not a database deadlock or evidence of a particular production fault.
+
+One instrumented run against `dc3f39c40` found two unfinished listener tasks just before pool cleanup. All observed connection handlers had already completed. The same fixture with explicit joins passed, which does **not** identify the cause of the signal. Cancellation merely requests cooperation. The [finite loopback helper](../../packages/control/test-support/HydraTestSupport/Net.lean) now closes the listener, joins the acceptor and only then joins every accepted handler in `HostGroupElection`, `HostGroupFencedActivation` and `PrejoinCrossVersionReplay`. Clients must disconnect and handlers must terminate; this is not an unbounded server or a guarantee about all runtime tasks. Preserve failure logs and obtain a faulting-thread trace if the signal recurs.
 
 [draft-base]: https://github.com/NixOS/hydra/tree/cbe8d62e55e0075b50e710b504bab70e9ebc825a
 [first-fix]: https://github.com/ConnorBaker/hydra/commit/3474ff3891372a5967c8906f34f722e16f546544
