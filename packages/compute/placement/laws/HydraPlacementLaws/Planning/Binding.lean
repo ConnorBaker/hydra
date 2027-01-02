@@ -22,23 +22,19 @@ private theorem inv_spec {offers : Offers OperationId Claimant Descriptor}
     (invoked : invoke offers planner refiner first = .ok (.ok (plan, effect)) t) :
     ∃ incumbent u,
       planner offers.snapshot first = .ok (.ok incumbent) u ∧
-      offers.snapshot.validate incumbent = .ok () ∧
+      ∃ valid : offers.snapshot.validate incumbent = .ok (),
       match refiner with
       | none => plan = incumbent
       | some compare =>
-          ∃ advice t', compare offers incumbent u = .ok advice t' ∧
+          ∃ advice t', compare offers ⟨incumbent, valid⟩ u = .ok advice t' ∧
           advice.result.1 = plan := by
-  simp only [invoke, ExceptT.bind_throw, pure_bind, ExceptT.run_bind_lift] at invoked
-  obtain ⟨(_ | incumbent), _, planned, step⟩ := EIO.bind_ok invoked
-  · cases (EIO.pure_ok step).1
-  refine ⟨incumbent, _, planned, ?_⟩
-  cases valid : offers.snapshot.validate incumbent <;> simp only [valid] at step
-  · cases (EIO.pure_ok step).1
-  cases refiner <;> simp only [ExceptT.bind_ok_iff, ExceptT.run_pure, EIO.pure_ok_iff,
-    Except.ok.injEq] at step
-  · exact ⟨rfl, (Prod.mk.inj step.1).1.symm⟩
-  · obtain ⟨_, _, compared, answer, _⟩ := step
-    exact ⟨rfl, _, _, ExceptT.lift_ok_iff.mp compared, congrArg Prod.fst answer⟩
+  apply Triple.of_ok invoked; unfold invoke
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try contradiction
+  · rename_i eq planned; cases eq; exact ⟨_, _, planned, by assumption, rfl⟩
+  · rename_i compared eq planned
+    exact ⟨_, _, planned, by assumption, _, _, compared, congrArg Prod.fst (Except.ok.inj eq)⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Offers OperationId Claimant Descriptor) (result : Snapshot.Plan)
@@ -72,13 +68,13 @@ public theorem candidates_bound
     let first := if watch.isSome then (IO.monoMsNow s).state else s
     ∃ incumbent result u,
       planner offers.snapshot first = .ok (.ok incumbent) u ∧
-      offers.snapshot.validate incumbent = .ok () ∧
+      ∃ valid : offers.snapshot.validate incumbent = .ok (),
       offers.snapshot.validate result = .ok () ∧ Bound offers result calls ∧
       result.selected.map Snapshot.Selection.requestId =
         incumbent.selected.map Snapshot.Selection.requestId ∧
       match refiner with
       | none => result = incumbent
-      | some compare => ∃ advice t, compare offers incumbent u = .ok advice t ∧
+      | some compare => ∃ advice t, compare offers ⟨incumbent, valid⟩ u = .ok advice t ∧
           advice.result.1 = result := by
   intro first
   -- Keep the initial clock read. The observer runs after the calls have been bound.

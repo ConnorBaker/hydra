@@ -182,7 +182,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
       pure (.alreadyCommitted, released)
     | .pending (some 1) =>
       match ← NamedCapacity.settle decode store (.bound replacement) d.receipt.successor quiescent with
-      | .ok .open => return .open
+      | .ok .open | .ok .boundOpen => return .open
       | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) => return .awaitingQuiescence
       | .ok (.settled _ decision released) => pure (decision, released)
       | .error err =>

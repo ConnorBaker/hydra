@@ -60,6 +60,11 @@ private structure Entries (OperationId Claimant Descriptor Output : Type) where
   slots : Std.ExtTreeMap (UInt64 × UInt64 × Nat) Nat := {}
   rows : Std.ExtTreeMap Nat (Entry OperationId Claimant Descriptor Output) := {}
 
+/-- A physical receipt indexed by both the full grant and the occurrence.
+A cursor alone does not distinguish different operations or descriptors. -/
+public abbrev BoundQuiet (h : Control.DispatchHandle) (id : Recovery.ExecutionIdentity) :=
+  { r : Control.DispatchHandle × Recovery.Quiescence // r.1 = h ∧ r.2.identity = id }
+
 /-- A trusted boundary for complete physical execution occurrences. All
 launches, including delegated work, must use this boundary. A positive
 quiescence receipt permanently excludes any further work under the identity,

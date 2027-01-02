@@ -4,8 +4,8 @@ public import HydraPlacement.Snapshot
 
 /-! A forecast may choose between placements for the work that the ordinary
 planner would select. Forecast capacity belongs to this comparison. The
-returned plan carries the original offers and is checked against the original
-capacity. A reservation authority still adjudicates current requests. -/
+returned plan carries the original offers and fits the original capacity.
+A reservation authority still adjudicates current requests. -/
 
 namespace Hydra.Scheduler.PhaseAdvice
 
@@ -28,13 +28,6 @@ private def addForecast (forecast : Forecast) (request : Snapshot.Request) :
     if estimated.size != forecast.dimensions.size then none
     else some { offer with charges := offer.charges ++ estimated }
   return { request with alternatives }
-
-private def originalOffer (requests : Array.KeyLookup String Snapshot.Request) (selection : Snapshot.Selection) :
-    Option Snapshot.Selection := do
-  let request ← requests.get selection.requestId
-  let offer ← request.alternatives.find? fun alternative =>
-    alternative.id == selection.alternative.id && alternative.machine == selection.alternative.machine
-  return ⟨request.id, request.kind, offer⟩
 
 private def project (snapshot : Snapshot) (incumbent : Snapshot.Plan) (forecast : Forecast) :
     Option Snapshot := do
@@ -65,13 +58,21 @@ public structure Comparison where
   valid : snapshot.validate incumbent = .ok ()
   private projected : ∃ forecast, projection = project snapshot incumbent forecast
 
+/-- A first answer checked against this exact hard observation. -/
+public abbrev Incumbent (snapshot : Snapshot) :=
+  { plan : Snapshot.Plan // snapshot.validate plan = .ok () }
+
+private abbrev projectIncumbent {snapshot : Snapshot} (incumbent : Incumbent snapshot)
+    (forecast : Forecast) : Comparison :=
+  ⟨snapshot, incumbent, project snapshot incumbent forecast, incumbent.property, ⟨forecast, rfl⟩⟩
+
 /-- Validate any planner's original result. If comparison is unavailable,
 the caller can skip the second call and pass `none` to `finish`. -/
 public def prepare (snapshot : Snapshot) (incumbent : Snapshot.Plan) (forecast : Forecast) :
     Except String Comparison :=
   match h : snapshot.validate incumbent with
   | .error reason => .error reason
-  | .ok () => .ok ⟨snapshot, incumbent, project snapshot incumbent forecast, h, ⟨forecast, rfl⟩⟩
+  | .ok () => .ok (projectIncumbent ⟨incumbent, h⟩ forecast)
 
 /-- The effect of a comparison on one proposed batch, before reservation. -/
 public inductive Effect where
@@ -112,12 +113,76 @@ public theorem checkProposal_eq (snapshot : Snapshot) (incumbent plan : Snapshot
   · split <;> simp_all
   · simp_all
 
-private def restore (comparison : Comparison) (projection : Snapshot) (proposed : Snapshot.Plan) :
-    Option (Proposal comparison.snapshot comparison.incumbent) := do
-  -- Validate before restoring hard charges so malformed offers are not repaired.
-  let () ← (projection.validate proposed).toOption
-  let selections ← proposed.selected.mapM (originalOffer (comparison.snapshot.requestLookup proposed.selected.size))
-  checkProposal comparison.snapshot comparison.incumbent ⟨comparison.snapshot.id, selections⟩
+-- A member of a successfully mapped array comes from an actual input row.
+private theorem origin {α β : Type} {xs : Array α} {ys : Array β} {f : α → Option β}
+    (ok : xs.mapM f = some ys) {b : β} (mem : b ∈ ys.toList) :
+    ∃ a ∈ xs.toList, f a = some b := by
+  have eq := Array.toList_mapM (f := f) (xs := xs)
+  rw [ok] at eq
+  obtain ⟨len, relate⟩ := List.forall₂_iff_get.mp (List.mapM_eq_some_iff_forall₂.mp eq.symm)
+  obtain ⟨⟨i, h⟩, rfl⟩ := List.mem_iff_get.mp mem
+  exact ⟨_, List.get_mem .., relate i (len.symm ▸ h) h⟩
+
+private def hardPlan (s : Snapshot) (p : Snapshot.Plan) : Snapshot.Plan :=
+  ⟨s.id, p.selected.map fun x =>
+    { x with alternative.charges := x.alternative.charges.take s.resources.size }⟩
+
+-- Even a reordered subset is feasible on the hard dimensions. Its order is
+-- a separate condition of advice, not a premise of the capacity argument.
+private theorem hard_valid {c : Comparison} {p : Snapshot} {reply : Snapshot.Plan}
+    (sent : c.projection = some p) (ok : p.validate reply = .ok ()) :
+    c.snapshot.validate (hardPlan c.snapshot reply) = .ok () := by
+  obtain ⟨_, built⟩ := c.projected
+  have projected := built.symm.trans sent
+  simp only [project, Snapshot.requestLookup, Array.lookupByKey_eq, bind,
+    Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at projected
+  obtain ⟨_, _, _, _, _, mapped, _, _, rfl⟩ := projected
+  have checked := ((Snapshot.validate_iff_constraints ..).mp c.valid).1
+  obtain ⟨_, unique, offered⟩ := Snapshot.validate_selections _ _ ok
+  rw [Snapshot.validate_iff_constraints, Snapshot.bounded_iff]
+  simp only [hardPlan, Array.toList_map, List.map_map, List.forall_mem_map, Function.comp_def, true_and]
+  refine ⟨checked, unique, ?_, ?_⟩
+  · intro x hx
+    obtain ⟨_, hr, id, kind, ha⟩ := offered x hx
+    obtain ⟨_, _, row⟩ := origin mapped hr
+    obtain ⟨r, found, expanded⟩ := Option.bind_eq_some_iff.mp row
+    have mem := Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some found)
+    simp only [addForecast, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at expanded
+    obtain ⟨_, charges, rfl⟩ := expanded
+    obtain ⟨a, member, estimate⟩ := origin charges ha
+    obtain ⟨_, _, applied⟩ := Option.bind_eq_some_iff.mp estimate
+    split at applied; · cases applied
+    refine ⟨r, mem, id, kind, ?_⟩
+    have width := (c.snapshot.checked_alternatives checked r mem).2 a member
+    simpa only [← Option.some.inj applied, ← width, Array.take_eq_extract,
+      Array.extract_append_left, Array.extract_size] using member
+  · intro i
+    have keep (xs : Array Nat) : (xs.take c.snapshot.resources.size)[i.val]? = xs[i.val]? := by
+      rw [← Array.getElem?_toList, Array.take_eq_extract, Array.toList_extract]
+      simp only [List.extract_eq_take_drop, List.drop_zero, Nat.sub_zero, List.getElem?_take_of_lt i.isLt,
+        Array.getElem?_toList]
+    have bound := Snapshot.validate_capacity _ _ ok
+      ⟨i.val, by rw [Array.size_append]; exact Nat.lt_add_right _ i.isLt⟩
+    simpa only [Snapshot.charge, Array.getElem_append_left i.isLt, keep] using bound
+
+-- Compare ordered work without constructing either array of request IDs.
+private def sameWork (p q : Snapshot.Plan) : Decidable (work p = work q) :=
+  decidable_of_iff (p.selected.isEqv q.selected fun a b => a.requestId == b.requestId) (by
+    simp only [work, Array.isEqv_iff_rel, Array.ext_iff, Array.size_map, Array.getElem_map, beq_iff_eq]
+    exact ⟨fun ⟨h, e⟩ => ⟨h, fun i hi _ => e i hi⟩, fun ⟨h, e⟩ => ⟨h, fun i hi => e i hi (h ▸ hi)⟩⟩)
+
+private def restore (c : Comparison) (projection : Snapshot) (sent : c.projection = some projection)
+    (reply : Snapshot.Plan) : Option (Proposal c.snapshot c.incumbent) :=
+  -- Validate the entire answer before forgetting any charge.
+  match valid : projection.validate reply with
+  | .error _ => none
+  | .ok () =>
+    letI := sameWork reply c.incumbent
+    if same : work reply = work c.incumbent then
+      some ⟨hardPlan c.snapshot reply,
+        by simpa only [hardPlan, work, Array.map_map, Function.comp_def] using same,
+        hard_valid sent valid⟩
+    else none
 
 /-- The resolved placement decision. Only a change carries a plan: it is a
 checked proposal on this exact snapshot, in the incumbent's work order.
@@ -160,8 +225,8 @@ private theorem Advice.observed_changed (advice : Advice snapshot incumbent) :
 
 private def resolve (comparison : Comparison) (reply : Option Snapshot.Plan) :
     Advice comparison.snapshot comparison.incumbent :=
-  match comparison.projection, reply with
-  | some projection, some proposed => judge (restore comparison projection proposed)
+  match comparison.projection.attach, reply with
+  | some ⟨projection, sent⟩, some proposed => judge (restore comparison projection sent proposed)
   | _, _ => .unavailable
 
 /-- Compare complete hard offers only after validation and restoration. A
@@ -175,6 +240,36 @@ public def finishObserved (comparison : Comparison) (reply : Option Snapshot.Pla
 invalid or partial replies leave the original incumbent unchanged. -/
 public def finish (comparison : Comparison) (reply : Option Snapshot.Plan) : Snapshot.Plan :=
   (finishObserved comparison reply).1
+
+/-- Complete comparison outcome for any planner. Missing input or reply is
+unavailability, not rejection. With both present, an invalid reply or a
+change of ordered work is declined. Otherwise compare the exact hard offers,
+not the forecast charges or just the chosen machines. -/
+public theorem finishObserved_eq (c : Comparison) (reply : Option Snapshot.Plan) :
+    finishObserved c reply =
+      match c.projection, reply with
+      | some p, some plan =>
+        if p.validate plan = .ok () ∧ plan.selected.map Snapshot.Selection.requestId =
+            c.incumbent.selected.map Snapshot.Selection.requestId then
+          let hard : Snapshot.Plan := ⟨c.snapshot.id, plan.selected.map fun x =>
+            { x with alternative.charges := x.alternative.charges.take c.snapshot.resources.size }⟩
+          (hard, if hard = c.incumbent then .preserved else .changed)
+        else (c.incumbent, .declined)
+      | _, _ => (c.incumbent, .unavailable) := by
+  cases sent : c.projection with
+  | none => simp only [finishObserved, resolve, Option.attach_eq_none_iff.mpr sent]; rfl
+  | some p =>
+    simp only [finishObserved, resolve, Option.attach_eq_some _ ⟨p, sent⟩]
+    cases reply with
+    | none => rfl
+    | some plan =>
+      simp only [restore]
+      split <;> rename_i valid
+      · simp only [valid, reduceCtorEq, false_and, ↓reduceIte]; rfl
+      · split <;> rename_i ordered <;> unfold work at ordered
+        · simp only [valid, ordered, true_and, ↓reduceIte, judge, hardPlan]
+          split <;> rename_i same <;> simp only [same, ↓reduceDIte, Advice.observed, Option.getD]
+        · simp only [ordered, and_false, ↓reduceIte]; rfl
 
 /-- A reported change means exactly that the final proposed plan differs from
 the incumbent. It does not establish that a placement was granted. -/
@@ -197,14 +292,15 @@ public theorem finish_refines (comparison : Comparison) (reply : Option Snapshot
 /-- Losing the comparison reply leaves the exact original placement intact. -/
 public theorem finish_none (comparison : Comparison) :
     finish comparison none = comparison.incumbent := by
-  simp [finish, finishObserved, resolve, Advice.observed]
+  rw [finish, finishObserved_eq]
+  cases comparison.projection <;> rfl
 
 /-- An unavailable forecast cannot change the plan even if the caller
 supplies an unsolicited reply. -/
 public theorem finish_unavailable (comparison : Comparison) (reply : Option Snapshot.Plan)
     (unavailable : comparison.projection = none) :
     finish comparison reply = comparison.incumbent := by
-  simp [finish, finishObserved, resolve, Advice.observed, unavailable]
+  simp only [finish, finishObserved_eq, unavailable]
 
 /-- With no forecast dimensions a checked incumbent has no comparison
 snapshot. Even an unsolicited reply leaves the exact first answer intact. -/
@@ -229,7 +325,22 @@ public theorem finish_rejected (comparison : Comparison) (projection : Snapshot)
     (projected : comparison.projection = some projection)
     (rejected : projection.validate reply = .error reason) :
     finish comparison (some reply) = comparison.incumbent := by
-  simp [finish, finishObserved, resolve, restore, judge, Advice.observed, projected, rejected, Except.toOption]
+  simp only [finish, finishObserved_eq, projected, rejected, reduceCtorEq, false_and, ↓reduceIte]
+
+/-- The hard prefix of any valid answer is feasible. The comparison returns
+exactly that placement if and only if ordered work is preserved; otherwise it
+declines even a feasible subset or permutation. -/
+public theorem finishObserved_valid {c : Comparison} {p : Snapshot} {reply : Snapshot.Plan}
+    (sent : c.projection = some p) (valid : p.validate reply = .ok ()) :
+    let hard : Snapshot.Plan := ⟨c.snapshot.id, reply.selected.map fun x =>
+      { x with alternative.charges := x.alternative.charges.take c.snapshot.resources.size }⟩
+    c.snapshot.validate hard = .ok () ∧ finishObserved c (some reply) =
+      if reply.selected.map Snapshot.Selection.requestId =
+          c.incumbent.selected.map Snapshot.Selection.requestId then
+        (hard, if hard = c.incumbent then .preserved else .changed)
+      else (c.incumbent, .declined) := by
+  refine ⟨hard_valid sent valid, ?_⟩
+  simp only [finishObserved_eq, sent, valid, true_and]
 
 private theorem prepared_inputs {comparison : Comparison}
     (prepared : ∃ forecast, prepare snapshot incumbent forecast = .ok comparison) :
@@ -355,11 +466,25 @@ public theorem Advice.changed_iff
   · simp only [reduceCtorEq, ne_eq, not_true_eq_false]
   · exact advice.observed_changed
 
+/-- Only the projection remains optional once the hard plan is checked. -/
+public def Incumbent.prepare {snapshot : Snapshot} (incumbent : Incumbent snapshot) (forecast : Forecast) :
+    { c // PhaseAdvice.prepare snapshot incumbent forecast = .ok c } :=
+  ⟨projectIncumbent incumbent forecast, by
+    unfold PhaseAdvice.prepare; split
+    · rename_i rejected; cases incumbent.property.symm.trans rejected
+    · rfl⟩
+
+/-- First fit supplies its own evidence; do not replay the validation. -/
+@[inline] public def firstFit (snapshot : Snapshot) : Except String (Incumbent snapshot) :=
+  match ok : snapshot.plan with
+  | .error reason => .error reason
+  | .ok plan => .ok ⟨plan, snapshot.plan_valid plan ok⟩
+
 /-- Run the ordinary first-fit planner on the original observation and,
 when available, on the forecast comparison. -/
 public def plan (snapshot : Snapshot) (forecast : Forecast) : Except String Snapshot.Plan := do
-  let incumbent ← snapshot.plan
-  let comparison ← prepare snapshot incumbent forecast
+  let incumbent ← firstFit snapshot
+  let comparison := (incumbent.prepare forecast).val
   return finish comparison (comparison.projection.bind fun projected => projected.plan.toOption)
 
 /-- Successful advice preserves the incumbent's ordered work identities and
@@ -371,14 +496,12 @@ public theorem plan_refines (snapshot : Snapshot) (forecast : Forecast)
     result.selected.map Snapshot.Selection.requestId =
         incumbent.selected.map Snapshot.Selection.requestId ∧
       snapshot.validate result = .ok () := by
-  unfold plan at planned
-  rw [original] at planned
-  simp only [Bind.bind, Except.bind] at planned
-  cases prepared : prepare snapshot incumbent forecast with
-  | error reason => simp [prepared] at planned
-  | ok comparison =>
-    simp [prepared, Pure.pure, Except.pure] at planned
-    subst result
-    exact prepare_finish_refines snapshot incumbent forecast comparison _ prepared
+  unfold plan firstFit at planned
+  split at planned
+  · contradiction
+  next _ ok =>
+    cases Except.ok.inj (ok.symm.trans original)
+    cases planned
+    exact finish_refines (projectIncumbent ⟨incumbent, snapshot.plan_valid _ original⟩ forecast) _
 
 end Hydra.Scheduler.PhaseAdvice

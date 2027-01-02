@@ -124,63 +124,29 @@ public theorem safety_refinement {Scope Value : Type*}
   · exact Hydra.Fencing.Update.delayed q (atName s) rank (initial.destination s) (final.destination s)
       (projected s).2 old vis
 
-/-- Progress under database failover and fair service: a verified failover
-transfer preserves the real-time completion history and fences the replaced
-writer, yielding a promoted post-failover state `after`. Any infinite
-execution of a substituted controller matching `spec` that starts at
-`states 0 = after` with decreasing rank at recurring service opportunities
-refines `spec` and delivers a response. -/
-public theorem progress_under_failover
-    {Spec Label : Type*}
-    {before : Hydra.AuthorityHandoff.State Hydra.Persistence.Call}
-    {x : Hydra.Persistence.Failover.Transfer}
-    {p : Hydra.Completion.Promotion.VerifiedPromotion}
-    {old fresh : Hydra.Persistence.Failover.Writer}
-    {protectedAt : Hydra.Completion.Promotion.Position}
-    {calls more : List (Hydra.ConcurrentGrants.Invocation Hydra.Persistence.Call Hydra.Persistence.Reply)}
-    {boundary : Nat}
-    (ok : x.check p old fresh protectedAt)
-    (first : Hydra.Persistence.Sql.Cuts calls (x.earlier.map Hydra.Persistence.Failover.Transaction.invocation))
-    (last : Hydra.Persistence.Sql.Cuts more (x.later.map Hydra.Persistence.Failover.Transaction.invocation))
-    (distinct : (calls.map Hydra.ConcurrentGrants.Invocation.start).Disjoint (more.map Hydra.ConcurrentGrants.Invocation.start))
-    (started : ∀ i ∈ calls, max i.start (first.point i.start) ≤ boundary)
-    (later : ∀ i ∈ x.later.map Hydra.Persistence.Failover.Transaction.invocation, boundary ≤ last.point i.start)
-    (draining : before.admission = .draining)
-    (epochAtClose : old.route.epoch = before.authority.writer.epoch)
-    (complete : before.authority.writer.observation = Hydra.Persistence.Failover.Transaction.calls x.earlier)
-    {impl : Cslib.LTS (Hydra.AuthorityHandoff.State Hydra.Persistence.Call) (Option Label)}
+/-- Continue from the *same* protected state that explains the recovered
+calls, for either handoff profile. The response and matching execution use
+one simulation of the actual run, with recurring opportunities on misses. -/
+public theorem progress_under_failover {Spec Label : Type*}
+    {x : Persistence.Failover.Transfer} {before old fresh calls after}
+    (recovered : x.Recovered before old fresh calls after)
+    {impl : Cslib.LTS (AuthorityHandoff.State Persistence.Call) (Option Label)}
     {spec : Cslib.LTS Spec (Option Label)}
-    {rel : Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Spec → Prop}
-    {pending : Spec → Prop} {rank : Spec → Nat}
-    {opportunity : Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Option Label →
-      Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Prop}
-    {answer : Label → Prop}
-    {startS : Spec}
-    (matchSim : Hydra.BackendSubstitution.Refinement.Match impl spec rel)
-    (progress : Hydra.BackendSubstitution.Refinement.Response impl spec rel pending rank opportunity answer)
+    {rel : AuthorityHandoff.State Persistence.Call → Spec → Prop}
+    {pending rank opportunity answer startS}
+    (matchSim : BackendSubstitution.Refinement.Match impl spec rel)
+    (progress : BackendSubstitution.Refinement.Response impl spec rel pending rank opportunity answer)
     (waiting : pending startS) :
-    Hydra.Persistence.Retains (calls ++ more) ∧
-    ∃ after : Hydra.AuthorityHandoff.State Hydra.Persistence.Call,
-      Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step before after ∧
-      after.route = some fresh.route.epoch ∧
-      (∀ future, Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step after future →
-        ¬ future.CanUse old.route.epoch) ∧
-      ∀ (states : Cslib.ωSequence (Hydra.AuthorityHandoff.State Hydra.Persistence.Call))
-        (labels : Cslib.ωSequence (Option Label)),
-        states 0 = after →
-        rel after startS →
-        impl.OmegaExecution states labels →
-        ((∀ i, ¬ ∃ a, labels i = some a ∧ answer a) →
-          ∀ n, ∃ i ≥ n, opportunity (states i) (labels i) (states (i + 1))) →
-        (∃ t : Cslib.ωSequence Spec, t 0 = startS ∧ spec.OmegaExecution t labels ∧
-          (∀ i, rel (states i) (t i))) ∧
-        (∃ i a, labels i = some a ∧ answer a) := by
-  obtain ⟨_, _, _, retains, after, steps, route, _, fenced⟩ :=
-    Hydra.Persistence.Failover.Transfer.history ok first last distinct started later draining epochAtClose complete
-  refine ⟨retains, after, steps, route, fun f cont => (fenced f cont).1,
-    fun states labels h0 hrel exec fair => ?_⟩
-  have related : rel (states 0) startS := h0.symm ▸ hrel
-  exact ⟨matchSim.omega related exec, matchSim.recurring progress related waiting exec fair⟩
+    Persistence.Retains calls ∧
+    (∀ future, Relation.ReflTransGen AuthorityHandoff.State.Step after future → ¬ future.CanUse old.route.epoch) ∧
+    ∀ (states : Cslib.ωSequence (AuthorityHandoff.State Persistence.Call)) (labels : Cslib.ωSequence (Option Label)),
+      states 0 = after → rel after startS → impl.OmegaExecution states labels →
+      ((∀ i, ¬ ∃ a, labels i = some a ∧ answer a) →
+        ∀ n, ∃ i ≥ n, opportunity (states i) (labels i) (states (i + 1))) →
+      (∃ t, t 0 = startS ∧ spec.OmegaExecution t labels ∧ ∀ i, rel (states i) (t i)) ∧
+      ∃ i a, labels i = some a ∧ answer a :=
+  ⟨Persistence.retains_of_explains recovered.explained, fun f cont => (recovered.future f cont).1,
+    fun _ _ h0 related run fair => matchSim.recurring progress (h0.symm ▸ related) waiting run fair⟩
 
 open Hydra.Store Hydra.Store.MutablePublication Hydra.Store.Retention Hydra.WP
 

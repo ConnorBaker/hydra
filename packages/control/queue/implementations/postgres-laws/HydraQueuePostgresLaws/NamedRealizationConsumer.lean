@@ -564,12 +564,12 @@ public theorem Observation.unique (o : Observation r limits item key) {i grant}
   have selected := o.selected; rw [chosen] at selected
   obtain ⟨_, ⟨same, atZero⟩, _⟩ := selected
   obtain ⟨_, _, exact, _, _, atKey, _⟩ := o.discovery.enrolled o.original i
-  have keyEq : grant.row.call.key = key := by rw [same]; cases grant.row.assignment <;> simp [callAt, atKey]
-  have opEq : grant.row.call.operation = (o.inputs i).call.operation := by rw [same]; cases grant.row.assignment <;> simp [callAt]
-  have clEq : grant.row.call.request.claimant = (o.inputs i).call.request.claimant := by rw [same]; cases grant.row.assignment <;> simp [callAt]
-  refine ⟨same, keyEq, exact, opEq, clEq, fun h0 => (atZero h0).2, fun j =>
-    ⟨fun equal => Classical.byContradiction fun different => (o.discovery.separate o.original different).2.1 (opEq ▸ equal),
-      fun e => by rw [e, opEq]⟩⟩
+  have opEq := congrArg (·.operation) same
+  refine ⟨same, (congrArg (·.key) same).trans atKey, exact, opEq,
+    congrArg (·.request.claimant) same, fun h0 => (atZero h0).2, fun j => ?_⟩
+  rw [opEq]
+  exact ⟨fun eq => Classical.byContradiction fun ne => (o.discovery.separate o.original ne).2.1 eq,
+    fun eq => eq ▸ rfl⟩
 
 /-- The initial authenticated lookup and the final grouped decision reply.
 The SQL semantics of the protected reader remain an adapter obligation. -/
@@ -580,12 +580,12 @@ public def Observed (read : String → IO String) (c : Identity.Config) (history
   let s := Identity.scope tx tx c .managedWarm
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
   ∃ d : PlacementSet.Discovery rule c.limits expected expected,
-  ∃ inputs, ∃ formed : d.inputs k = .ok inputs, ∃ a sql b text z views,
+  ∃ inputs, ∃ formed : d.inputs k = .ok inputs, ∃ a sql b text z reply,
     PostgresEnrollment.lookup (Identity.read tx c) k none u = .ok (some (.realization expected)) a ∧
     PlacementSet.discover rule c.limits expected expected = .ok d ∧
     statement c s w history scope expected k (Array.ofFn inputs) none a = .ok sql b ∧
-    read sql b = .ok text z ∧ parseReply (r := rule) w inputs text z = .ok views v ∧
-    classify d inputs formed views = .ok o
+    read sql b = .ok text z ∧ parseReply (r := rule) w inputs text z = .ok reply v ∧
+    classify d inputs formed reply = .ok o
 
 /-- Successful observation checked the supplied intent at the original
 key and classified one response containing all comparison indices. -/
@@ -593,7 +593,7 @@ public theorem observedGroup {read c history scope rule expected k o u v}
     (ok : observe read c history scope rule expected k none u = .ok o v) :
     Observed read c history scope rule expected k o u v := by
   unfold Observed; apply Triple.of_ok ok; unfold observe; vcgen; subst_vars
-  rename_i d1 hdisc hin _ _ _ _ _ _ _ _ _ _ _ _ _; cases d1.exact
+  rename_i d1 hdisc hin _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _; cases d1.exact
   exact ⟨_, hin.1, hin.2, _, _, _, _, _, _, ‹_›, hdisc ▸ rfl, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 end PlacementSet

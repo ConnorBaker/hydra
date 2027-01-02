@@ -83,23 +83,31 @@ public def readResult {Evidence : DispatchHandle → Type}
 
 /-- Construct the exact call for an enrolled alternative at `assignment`.
 Assignment 0 has `expected = none`; replacement assignment `n + 1` has `expected = some n`. -/
-@[expose] public def callAt (call : Decision.Call) : Authorized.Assignment → Decision.Call
-  | 0 => {call with request.expected := none}
-  | n + 1 => {call with request.expected := some n}
+@[expose] public def callAt (call : Decision.Call) (n : Authorized.Assignment) : Decision.Call :=
+  {call with request.expected := match n with | 0 => none | k + 1 => some k}
 
 /-- A durable refusal can precede even the first reservation. -/
-public abbrev Unchosen (view : Decision.View) :=
+public abbrev Unchosen (view : Decision.Comparison) :=
   (view.receipt = none ∨ view.receipt = some (.recorded .rejected)) ∧ view.charged = none
 
 /-- A non-winning alternative is either unchosen or holds a strictly older
 superseded assignment (e.g., retired unused before replanning). -/
-public abbrev PriorOrUnchosen (view : Decision.View) (winning : Authorized.Assignment) :=
+public abbrev PriorOrUnchosen (view : Decision.Comparison) (winning : Authorized.Assignment) :=
   Unchosen view ∨
     ∃ prev, prev < winning ∧ view.receipt = some (.recorded (.granted prev)) ∧ view.charged.isSome
 
+-- Test the observed receipt, not every assignment below the winner.
+private instance (c : Decision.Comparison) (n : Authorized.Assignment) : Decidable (PriorOrUnchosen c n) :=
+  decidable_of_iff (Unchosen c ∨ c.receipt.any fun
+    | .recorded (.granted k) => decide (k < n) && c.charged.isSome
+    | _ => false) (by
+      apply or_congr_right
+      rw [Option.any_eq_true]
+      grind [cases GrantRecovery.Result, cases GrantRecovery.Receipt])
+
 /-- The winning operation matches the enrolled offer at its exact assignment.
 For assignment 0 the enrolled view also carries the direct receipt and hold. -/
-public abbrev AtIndex (view : Decision.View) (input : Input) (grant : Decision.Grant) :=
+public abbrev AtIndex (view : Decision.Comparison) (input : Input) (grant : Decision.Grant) :=
   grant.row.call = callAt input.call grant.row.assignment ∧
   (grant.row.assignment = 0 →
     view.receipt = some (.recorded (.granted 0)) ∧ view.charged = some grant.held)
@@ -113,37 +121,46 @@ public structure Observation (r : Rule) (limits : Array ResourceReservation.Limi
   original : discovery.inputs key = .ok inputs
   entry : Authorized.Entry
   winner : Option (Fin r.placements.size × Decision.Grant)
-  views : Fin r.placements.size → Decision.View
-  coherent : ∀ i, (views i).entry = entry ∧ (views i).winner = winner.map Prod.snd ∧
-    Decision.consistent (inputs i).call (views i) = true
+  /-- Only the original receipt and its own hold vary by placement. -/
+  comparisons : Fin r.placements.size → Decision.Comparison
+  checked : ∀ i, (comparisons i).matchesWinner (inputs i).call (winner.map Prod.snd)
   selected : match (generalizing := false) winner with
-    | none => entry.assignment = none ∧ ∀ i, Unchosen (views i)
-    | some (i, g) => entry.assignment = some g.row.assignment ∧ AtIndex (views i) (inputs i) g ∧
-        ∀ j, j ≠ i → PriorOrUnchosen (views j) g.row.assignment
+    | none => entry.assignment = none ∧ ∀ i, Unchosen (comparisons i)
+    | some (i, g) => entry.assignment = some g.row.assignment ∧ AtIndex (comparisons i) (inputs i) g ∧
+        ∀ j, j ≠ i → PriorOrUnchosen (comparisons j) g.row.assignment
 
 variable {r : Rule} {limits : Array ResourceReservation.Limit} {item : SelectedIntent} {key : Key}
 
+/-- Point projection at the same cut, without another read. -/
+@[expose] public def Observation.views (o : Observation r limits item key) (i : Fin r.placements.size) :=
+  (o.comparisons i).view o.entry (o.winner.map Prod.snd)
+
+public theorem Observation.coherent (o : Observation r limits item key) (i : Fin r.placements.size) :
+    (o.views i).entry = o.entry ∧ (o.views i).winner = o.winner.map Prod.snd ∧
+      Decision.consistent (o.inputs i).call (o.views i) = true := by
+  refine ⟨rfl, rfl, ?_⟩
+  rw [Decision.consistent, Bool.and_eq_true]
+  refine ⟨beq_iff_eq.mpr ?_, o.checked i⟩
+  have h := o.selected
+  cases win : o.winner <;> rw [win] at h <;> simp only [views, Decision.Comparison.view, win] <;> exact h.1
+
 private def classify (d : PlacementSet.Discovery r limits item item)
     (inputs : Fin r.placements.size → Input) (original : d.inputs key = .ok inputs)
-    (views : Fin r.placements.size → Decision.View) : Except String (Observation r limits item key) := do
-  let first := views ⟨0, d.roster.nonempty⟩
-  let winner ← match first.winner with
-    | none => pure none
-    | some grant => do
-      let some i := Fin.find? (n := r.placements.size)
-          (fun i => decide ((inputs i).call.operation = grant.row.call.operation))
-        | throw "unregistered managed winner"
-      pure (some (i, grant))
-  if coherent : ∀ i, (views i).entry = first.entry ∧ (views i).winner = winner.map Prod.snd ∧
-      Decision.consistent (inputs i).call (views i) = true then
-    match which : winner with
-    | none =>
-      if ok : first.entry.assignment = none ∧ ∀ i, Unchosen (views i) then
-        return ⟨d, inputs, original, first.entry, none, views, by rw [which] at coherent; exact coherent, ok⟩
-    | some (i, g) =>
-      if ok : first.entry.assignment = some g.row.assignment ∧ AtIndex (views i) (inputs i) g ∧
-          ∀ j, j ≠ i → PriorOrUnchosen (views j) g.row.assignment then
-        return ⟨d, inputs, original, first.entry, some (i, g), views, by rw [which] at coherent; exact coherent, ok⟩
+    (reply : (Authorized.Entry × Option Decision.Grant) × (Fin r.placements.size → Decision.Comparison)) :
+    Except String (Observation r limits item key) := do
+  let ((entry, current), rows) := reply
+  let checked (grant : Option Decision.Grant) := ∀ i, (rows i).matchesWinner (inputs i).call grant
+  match current with
+  | none =>
+    if ok : entry.assignment = none ∧ checked none ∧ ∀ i, Unchosen (rows i) then
+      return ⟨d, inputs, original, entry, none, rows, ok.2.1, ok.1, ok.2.2⟩
+  | some g =>
+    let some i := Fin.find? (n := r.placements.size)
+        (fun i => decide ((inputs i).call.operation = g.row.call.operation))
+      | throw "unregistered managed winner"
+    if ok : entry.assignment = some g.row.assignment ∧ checked (some g) ∧ AtIndex (rows i) (inputs i) g ∧
+        ∀ j, j ≠ i → PriorOrUnchosen (rows j) g.row.assignment then
+      return ⟨d, inputs, original, entry, some (i, g), rows, ok.2.1, ok.1, ok.2.2⟩
   throw "inconsistent placement decisions"
 
 /-- Factor out a shared stretch of the original enrollment without depending
@@ -248,12 +265,12 @@ private structure ObservationDiagnostic where
   grantMismatch : Bool
   deriving Lean.FromJson
 
-/-- Decode a raw `statement` reply into per-placement views.
+/-- Decode one generation header and the comparisons in placement order.
 Distinguishes a fresh unenrolled child (valid pending/unassigned state during
 a READ COMMITTED race between `bindings` and `proposal_enrollment`) from
 missing, partial, or corrupt enrollment and pin mismatches. -/
 public def parseReply (w : HeldPage.Window) (inputs : Fin r.placements.size → Input) (text : String) :
-    IO (Fin r.placements.size → Decision.View) := do
+    IO ((Authorized.Entry × Option Decision.Grant) × (Fin r.placements.size → Decision.Comparison)) := do
   if text.trimAscii.isEmpty then
     throw (IO.userError "managed observation invariant failure: empty database reply (bytes=0)")
   let invalid := fun message => IO.userError s!"managed observation invariant failure: {message} (bytes={text.utf8ByteSize})"
@@ -275,12 +292,13 @@ public def parseReply (w : HeldPage.Window) (inputs : Fin r.placements.size → 
       | throw (invalid "invalid comparison array")
     let missing := IO.userError "missing comparison"
     let first ← if h : 0 < r.placements.size then pure (inputs ⟨0, h⟩) else throw missing
-    let decode ← Decision.parseHeader w first.call.key status current
-    let views ← rows.mapIdxM fun i (idx, receipt, original) => do
+    let header ← Decision.parseHeader w first.call.key status current
+    let comparisons ← rows.mapIdxM fun i (idx, receipt, original) => do
       unless idx == i do throw (IO.userError "changed comparison order")
-      if h : i < r.placements.size then decode (inputs ⟨i, h⟩).call receipt original
+      if h : i < r.placements.size then
+        Decision.parseComparison w first.call.key (inputs ⟨i, h⟩).call receipt original
       else throw (IO.userError "unexpected comparison")
-    if h : views.size = r.placements.size then return fun i => views[i.val]'(h.symm ▸ i.isLt)
+    if h : comparisons.size = r.placements.size then return (header, fun i => comparisons[i.val]'(h.symm ▸ i.isLt))
     throw missing
   | _ => throw (invalid "unexpected JSON reply type")
 
@@ -305,8 +323,8 @@ public def observe (read : String → IO String) (c : Identity.Config) (history 
   let s := Identity.scope tx tx c .managedWarm
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
   let sql ← statement c s w history scope expected k (Array.ofFn inputs) fleetClaimants
-  let views ← parseReply (r := rule) w inputs (← read sql)
-  IO.ofExcept (classify d inputs h views)
+  let reply ← parseReply (r := rule) w inputs (← read sql)
+  IO.ofExcept (classify d inputs h reply)
 
 /-- The exact dispatch that indexes the decoded result is the winning
 assignment, including after unused retirement and replanning. -/

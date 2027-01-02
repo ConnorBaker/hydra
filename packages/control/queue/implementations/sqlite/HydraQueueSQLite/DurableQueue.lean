@@ -112,33 +112,26 @@ public abbrev LiveComparison :=
   Option Hydra.Completion.LedgerLineage → String → Planner →
     Planning.OfferedRefinement UInt64 UInt64 String
 
-private def compareForecast (clock : IO Nat) (file : System.FilePath) (planner : Planner)
-    (snapshot : Snapshot) (incumbent : Snapshot.Plan) :
-    OptionT IO (Hydra.Scheduler.PhaseAdvice.Advice snapshot incumbent) := do
-  let (applicability, forecast) ← OptionT.mk (readForecast file snapshot)
-  match prepared : Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
-  | .error _ => failure
-  | .ok comparison =>
-    let projected ← OptionT.mk (pure comparison.projection)
-    let sample : IO (Option Nat) :=
-      if applicability.validUntilMs.isNone then pure none else Except.toOption <$> clock.toBaseIO
-    let before ← OptionT.lift sample
-    guard (applicability.acceptsAt? snapshot.id before)
-    let reply ← OptionT.lift (planner projected).toBaseIO
-    let after ← OptionT.lift sample
-    guard (applicability.acceptsAt? snapshot.id after)
-    if let some start := before then guard (after.any (start ≤ ·))
-    return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
-
 /-- Check the file against the hard parent snapshot. For an expiring
 forecast, require nondecreasing UTC milliseconds inside the validity
 interval on both sides of the comparison. Read the file afresh for
 every batch. Forecasts without expiry need no wall clock. -/
-public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (planner : Planner) :
-    Planning.Refinement := fun snapshot incumbent => do
+public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (planner : Planner)
+    (snapshot : Snapshot) : Planning.Refinement snapshot := fun incumbent => do
   let some file := path | return .disabled
-  if incumbent.selected.isEmpty then return .disabled
-  return (← (compareForecast clock file planner snapshot incumbent).run).getD .unavailable
+  if incumbent.val.selected.isEmpty then return .disabled
+  let some (applicability, forecast) ← readForecast file snapshot | return .unavailable
+  let ⟨comparison, prepared⟩ := incumbent.prepare forecast
+  let some projected := comparison.projection | return .unavailable
+  let sample : IO (Option Nat) :=
+    if applicability.validUntilMs.isNone then pure none else Except.toOption <$> clock.toBaseIO
+  let before ← sample
+  unless applicability.acceptsAt? snapshot.id before do return .unavailable
+  let reply ← (planner projected).toBaseIO
+  let after ← sample
+  unless applicability.acceptsAt? snapshot.id after do return .unavailable
+  if let some start := before then unless after.any (start ≤ ·) do return .unavailable
+  return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
 
 private def clockMs : IO Nat := do
   let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
@@ -150,19 +143,15 @@ canonical named evaluation grant. The manifest binds the machine and call. -/
 public abbrev evaluationInputCost : Planning.LocalityFile.InputReader :=
   RemoteEvaluationWork.NamedCapacity.inputCost
 
-/-- Compare placements for a checked, nonempty incumbent. Only explicit
-expiry requires a wall clock. An origin alone retains offline semantics. -/
-public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
-  refineForecastAt clockMs path planner
-
 /-- Run the chosen planner on hard capacity first. Optional phase estimates
 can change the placement of that same ordered work. A failed comparison
 leaves the checked first answer available, including for a remote planner. -/
 public def withForecast (path : Option System.FilePath) (planner : Planner) : Planner := fun snapshot => do
   let original ← planner snapshot
   let .ok incumbent := original | return original
-  if let .error reason := snapshot.validate incumbent then return .error reason
-  return .ok (← refineForecast path planner snapshot incumbent).result.1
+  match valid : snapshot.validate incumbent with
+  | .error reason => return .error reason
+  | .ok () => return .ok (← refineForecastAt clockMs path planner snapshot ⟨incumbent, valid⟩).result.1
 
 private def inlinePlanner : Planner := fun snapshot => pure snapshot.plan
 
@@ -414,8 +403,8 @@ public def run (config : Config) (once : Bool)
   -- validation, so the same page advances once even on comparison failure.
   let refine (lineage : Option Hydra.Completion.LedgerLineage) : Planning.OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
     let advice ← match live with
-      | none => refineForecast config.forecast planner offers.snapshot incumbent
-      | some compare => if incumbent.selected.isEmpty then pure .disabled else pure ((← (compare lineage config.pool planner offers incumbent).toBaseIO).toOption.getD .unavailable)
+      | none => refineForecastAt clockMs config.forecast planner offers.snapshot incumbent
+      | some compare => if incumbent.val.selected.isEmpty then pure .disabled else pure ((← (compare lineage config.pool planner offers incumbent).toBaseIO).toOption.getD .unavailable)
     if let some p ← page.get then
       unless ← pageAdvanced.get do advancePage p offers.snapshot remote.isSome (← reportedEnd.get); pageAdvanced.set true
     return advice

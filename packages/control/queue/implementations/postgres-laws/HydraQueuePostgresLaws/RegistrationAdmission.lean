@@ -301,12 +301,12 @@ public theorem Target.granted {target : Target} {source writer c limit}
 -- attaching the fleet-wide store and reading its resource vector.
 
 /-- The protected point read and the live group check precede each grant. -/
-public theorem Group.granted {g : Group} {call : Decision.Call} {limit a b result}
+public theorem Group.granted {g : Group} {call : Decision.Call} {limit lanes a b result}
     {store : ReservedStore (Decision := Evidenced.Decision ByteArray)}
-    (ok : (((g.port limit).admission (g.eligibility none)).guardedUsing store).grant
+    (ok : (((g.port limit).admission (g.eligibility lanes)).guardedUsing store).grant
         call.key call.operation call.request a = .ok result b) :
     ∃ u v, (g.port limit).check call a = .ok true u ∧
-      g.eligible call none u = .ok true v ∧
+      g.eligible call lanes u = .ok true v ∧
       store.grant call.key call.operation call.request v = .ok result b :=
   RegistrationAdmission.Port.grantedEligible (call := call) ok
 
@@ -339,39 +339,18 @@ any winning assignment (including replacement assignments after unused retiremen
       ∀ j, (o.inputs j).call.operation = row.call.operation ↔ j = i
 
 private theorem winner (ok : g.current row none s = .ok () t) : Winner g row s t := by
-  have hwin : ∃ item lane id' worker' u v,
-      ∃ o : ManagedObservation.Observation lane.rule g.config.limits item row.call.key,
-      ∃ i : Fin lane.rule.placements.size, ∃ view,
-      Enrollment.recover (Identity.ledger g.writer (Identity.scope g.writer g.writer g.config .managedWarm))
-        (Identity.scope g.writer g.writer g.config .managedWarm) (ManagedObservation.originalCall row.call) s =
-        .ok (some ⟨.realization item, id', worker'⟩) u ∧
-      selectLane g.lanes item = .ok lane ∧ lane.authenticate item row.call.key u = .ok () v ∧
-      ManagedObservation.observe (g.writer · true) g.config g.history g.scope lane.rule
-        item row.call.key none v = .ok o t ∧
-      o.views i = view ∧ view.winner = some ⟨row, true⟩ ∧
-      Fin.find? (n := lane.rule.placements.size)
-        (fun i => decide ((o.inputs i).call.operation = row.call.operation)) = some i ∧
-      id' = (o.inputs i).id ∧ worker' = (o.inputs i).worker := by
-    apply Triple.of_ok ok; unfold current comparison resolveLane; dsimp only; vcgen; subst_vars
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
-    rename_i expected item hexp _ _ _ _ _ _ _ _ _ h1 h2
-    rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp
-    exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-      rfl, h2.2, by assumption, h1.1.symm, h1.2.symm⟩
-  rcases hwin with ⟨item, lane, id', worker', u, v, o, i, view,
-    recovered, hlane, authenticated, grouped, hview, hwon, found, hid, hworker⟩
-  have wEq : o.winner.map Prod.snd = some ⟨row, true⟩ := by
-    have hc := (o.coherent i).2.1; rw [hview, hwon] at hc; exact hc.symm
-  cases selected : o.winner with
-  | none => rw [selected] at wEq; contradiction
-  | some result =>
-    obtain ⟨j, grant⟩ := result; rw [selected] at wEq
-    obtain rfl : grant = ⟨row, true⟩ := Option.some.inj wEq
-    obtain ⟨callAtEq, _, intent, _, _, _, unique⟩ := o.unique selected
-    have eq := (unique i).mp (of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1)
-    subst j; rw [hid, hworker] at recovered
-    exact ⟨item, lane, u, v, o, i, recovered, hlane, authenticated,
-      ManagedObservation.observedGroup grouped, selected, intent, callAtEq, unique⟩
+  apply Triple.of_ok ok; unfold current comparison snapshot resolveLane; dsimp only; vcgen; subst_vars
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
+  rename_i expected item he _ _ _ _ o _ _ i recovered found same held
+  obtain ⟨⟨j, grant⟩, selected, eq⟩ := Option.map_eq_some_iff.mp
+    (((o.coherent i).2.1).symm.trans held.2)
+  dsimp only at eq; subst grant
+  obtain ⟨callAtEq, _, intent, _, _, _, unique⟩ := o.unique selected
+  have which := (unique i).mp (of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1)
+  subst j
+  refine ⟨item, lane, _, _, o, i, ?_, ‹_›, ‹_›, ManagedObservation.observedGroup ‹_›,
+    selected, intent, callAtEq, unique⟩
+  rw [same.1, same.2, ← he]; exact recovered
 
 open NamedEvaluationMaterialization.Postgres in
 /-- Specialize the authentication callback to the installed scheduled

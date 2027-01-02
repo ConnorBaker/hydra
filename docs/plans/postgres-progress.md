@@ -6,6 +6,8 @@ Track a **wait edge**, not just a screenshot. PostgreSQL detects a database lock
 
 Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and L4–L6 observations recorded in [`3474ff389`][first-fix]; L8–L10 against [`c5bde5aaa`][second-parent], changes in [`08e063336`][second-fix]. L11–L13 against `dc3f39c40` are process-local. PostgreSQL 18.7 except for explicitly identified non-PostgreSQL cases. Keep IDs stable; record any issue, submission, reviewed commit, backport, and rerun here.
 
+**2027-01-01 follow-up, parent `56441ee33`:** L5 and L6 operator and recovery controls; L14 claim confirmation. The five legacy patches are unchanged, still addressed to their stated upstream base.
+
 | ID | Owner / target | Observation | Status and next check |
 |---|---|---|---|
 | R1 | Upstream runner + web | Finished counter vs cancellation | Counter and reverse-order bulk cycles reproduced. Drafts [01][p1] + [05][p5]; upgrade both peers. |
@@ -19,8 +21,8 @@ Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and
 | L2 | Lean grouped queue | Enrollment vs expansion | `40P01` reproduced outside the writer fence; bounded cursor refusal and resumable retry in this branch. |
 | L3 | Lean SQL clients | Reader assigned to a busy client | Missed deadline reproduced; admission repaired. Not SQL deadlock. |
 | L4 | Lean worker | Singleton held by another writer | Ordinary wait demonstrated. Monitor; no general write deadline. |
-| L5 | Lean worker | Claim reply lost before local task creation | Retained capacity reproduced. Open: physical exclusion and recovery. |
-| L6 | Lean evaluator | Interrupted input staging after Begin | Occupied attempt reproduced with simulated provider. Open: supervision and fencing. |
+| L5 | Lean worker | Claim reply lost before local task creation | Protected same-actor prevention and settlement supported. No automatic inference of death. |
+| L6 | Lean evaluator | Interrupted input staging after Begin | Permanent occupied, refusal, command failure and replacement tests. Supervision and fencing still open. |
 | L7 | Lean grouped queue | Pre-expansion ticket cannot finish | Cutover and stale-plan controls repaired. Cross-database correspondence remains open. |
 | L8 | Lean PostgreSQL unit pools | Speculative replay read vs maintenance | `40P01` in **rejected prototypes**. Pool-first. Only eligible `READ COMMITTED` writers skip the generation write/lock on a recorded tag. |
 | L9 | Lean SQLite queue | Drained worker after last-unit refusal | Recurrent pending call without a SQL blocker. Explicit, pinned retirement now supported; not automatic failover. |
@@ -28,6 +30,7 @@ Lean: L1–L7 investigated against [`6a0612919`][before], L1–L3/L7 repairs and
 | L11 | Lean process-local gateway | Split jobset edits, pause or restart across replacement | One state transition per edit; bind registration to current pause and retained owner. No SQL involved. |
 | L12 | Lean process-local gateway | Repeat cancellation reports a second affected build | Count the actual local status transition. Not physical termination; separate from R7. |
 | L13 | Lean local queue view | Pause and priorities sampled before a machine callback, builds afterwards | Sample machines outside the lock, then project all local fields from one state. |
+| L14 | Lean launch writers | Wrong occurrence accepted on an injected insertion | Reject substituted or suppressed tuples inside the transaction. Not a stock deadlock. |
 
 ## Capture before intervention
 
@@ -106,7 +109,7 @@ Keep the historical [evaluation retry][eval-retry], [shorter current-flag transa
 
 ## Lean / fork patch and regression register
 
-These are different adapters and schemas. See [Verification](../manual/HydraDocs/Verification.lean) for the aggregate check. In `checks.aarch64-linux.lean-laws.shards`, use [postgres-core](../../lean-tests/default.nix#L697) for L1–L5 and L7, [postgres-named](../../lean-tests/default.nix#L241-L243) for launch recovery (L8/L10), [control-sqlite](../../lean-tests/default.nix#L562) for L9 and [core](../../lean-tests/default.nix#L398-L400) for the separate L6 controls. These interleavings do not prove global deadlock freedom.
+These are different adapters and schemas. See [Verification](../manual/HydraDocs/Verification.lean) for the aggregate check. In `checks.aarch64-linux.lean-laws.shards`, use [postgres-core](../../lean-tests/default.nix#L700) for L1–L5 and L7, [postgres-named](../../lean-tests/default.nix#L241-L243) for launch recovery (L8/L10), [control-sqlite](../../lean-tests/default.nix#L565) for L9 and [core](../../lean-tests/default.nix#L398-L404) for L6. L14 checks the [generic launch](../../lean-tests/default.nix#L242-L243), [supervisor](../../lean-tests/default.nix#L916-L917) and [activation reset](../../lean-tests/default.nix#L955) paths. These interleavings do not prove global deadlock freedom.
 
 ### L1 — group budget row before grants DDL
 
@@ -135,9 +138,11 @@ The old ninth pooled reader was assigned to a particular busy connection. An abs
 
 - L5 follow-up, **explicit retirement, same admitted actor and protected filesystem**. The fixture reopens the supervisor and revokes the exact dispatch. Its journal is now retired but settlement stays busy. The boundary permanently prevents that occurrence from entering; only after recording this evidence does the ordinary supervisor return the unit. A separate grant simulates the opposite ordering with two real calls: read permission before revocation, then attempt entry on the file boundary after revocation. This is not a resumed claim or a suspended Nix executor. The supervisor without a local task cannot settle until the whole action joins. In each case another grant can subsequently take the unit, a second settlement at that same worker returns no additional unit and the original generation remains logically pending. This is **not** permission to resume an old claim, infer termination from silence, bypass a terminal-decision policy or assume exclusion across independent filesystems. No automatic recovery is established.
 
+**L5 operator, parent `56441ee33`.** [Exact prevention](../../services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean) is limited to the original, admitted, persistent supervisor. See [operation and exclusions](../manual/HydraDocs/Deployment/Queue.lean#L126). A write can commit without a reply at prevention, retirement, quiescence or release. Replay checks the original actor, entire dispatch, physical decision and original hold, never just a zero update count or the current winner. A stale actor must not spend another supervisor’s authority. After quiet but before release the gate can change: the same-directory admitted supervisor can reconcile the retained evidence. An independent filesystem or a lost decision record is not covered. No automatic inference of death or authorization to kill a running producer.
+
 ### L6 and L7 — recovery cuts
 
-- L6: [evaluation staging][stage] runs **after** a fresh [Begin][capture]. An exploratory local SQLite experiment with a gated fake copy returned a sealed rejection on reported error. Killing capture during copy instead retained an unsealed zero-report attempt. Restart with the original token returned `existing` without a second copy; prelaunch was occupied. This was not an actual Nix transfer or SQL deadlock. The tracked [reported refusal](../../lean-tests/gateways/StagedInput.lean#L159-L194) and [occupied attempt](../../lean-tests/compute/SQLitePrelaunch.lean#L41-L50) controls are separate; they do not replay the combined interruption. Separately, [worker input retention][retention] is preflight, not a transaction spanning the transfer. Inspect the two lifecycles separately. See [operator recovery](../manual/HydraDocs/Deployment/Queue.lean) and `journal-batch-overlap`.
+- L6: [evaluation staging][stage] runs **after** a fresh [Begin][capture]. An exploratory local SQLite experiment with a gated fake copy returned a sealed rejection on reported error. Killing capture during copy instead retained an unsealed zero-report attempt. Restart with the original token returned `existing` without a second copy; prelaunch was occupied. This was not an actual Nix transfer or SQL deadlock. The Linux `core` shard now runs [StagingRecovery](../../lean-tests/gateways/StagingRecovery.lean) with a [gated provider](../../lean-tests/gateways/StagingRecovery.py). A live copy and an interrupted capture have the same protected open prefix. Waiting or replay cannot launch again. Without headroom a distinct replacement is refused; with headroom it can succeed while the old hold remains. A late staging refusal settles only the predecessor. The same exit status from the producer is not a staging refusal and supplies no join. The automatic grouped routing profile separately retains Start refusal as a failover input; ordinary waiting is not a health probe. Separately, [worker input retention][retention] is preflight, not a transaction spanning the transfer. Inspect the two lifecycles separately. See [operator recovery](../manual/HydraDocs/Deployment/Queue.lean) and `journal-batch-overlap`.
 - L7: [EvaluatorOutageProgress](../../lean-tests/gateways/EvaluatorOutageProgress.lean) covers four pending winners across expansion, including an unticketed transfer, an open ticket and an already delivered child. Request 21 becomes terminal **after** expansion; the fixture then withholds migration evidence and tests a changed frontier. Validate every supplied lane before the first mutation. Only an exact source fleet may create a migration; replay requires its exact retained plan. [Repair][repair] checks the live policy, recorded alternatives, frozen prefix and ticket before delivering the original child. [Terminal release](../../packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/Reconcile.lean#L732-L761) follows that check. An accepted ticket survives cancellation. Missing migration evidence or a wrong prefix cannot justify releasing a ticketed winner. Preflight is not a fence or a proof the operator supplied all lanes. Current and historical zero-frontier commands must check the replacement binding. A replayed reservation is not a new launch; a changed operation or token must fail. History lookup stops after 64 completed predecessor edges. Keep the [open recovery contracts](recovery-contracts.md) visible.
 
 ### L8 — a read before the pool lock can invert maintenance order
@@ -175,6 +180,14 @@ PostgreSQL 18.7, 2026-12-30, [parent `c5bde5aaa`](https://github.com/ConnorBaker
 The local `globalQueue` read retained the old pause flag and priorities while waiting for a machine sample. Pause, then force the first run while that sample is pending: the read reported **unpaused with run 1**, although run 1 appeared only after pause. This also reproduced after unifying the jobset directory. A mutex shared by writers does not by itself join two reads.
 
 [Local operations](../../packages/gateways/web/implementations/local/HydraWebLocal/Jobsets.lean) now sample machines without holding the state lock, then read the directory and its administrative state together. The [regression](../../lean-tests/gateways/ScopedJobsetService.lean) suspends the machine callback through an ordinary or forced start and a priority change. It checks one provider call, the resulting entry, priority and pause reason. Worker load remains a separate observation. Neither remote catalog reads nor separate queries acquire a common snapshot.
+
+### L14 — returned actor did not identify the inserted occurrence
+
+**Fault injection, not a stock-schema deadlock or production incident.** On `56441ee33`, a disposable PostgreSQL `BEFORE INSERT` trigger that changed only `occurrence` caused both the [warm writer][claim] and the [generic launch function](../../packages/storage/completion/implementations/postgres/HydraCompletionPostgres/Launch.lean) to return a fresh permission for the requested occurrence while storing another. Reproduced through libpq and psql. The warm UID and generic `FOUND` checks did not distinguish the rows.
+
+The shared insertion now checks `RETURNING` against the approved key, canonical assignment, state, boundary, occurrence, absent quiet evidence and (for warm claims) actor. A mismatch or an eligible suppressed insertion with no retained key aborts before a fresh reply. Preserve pool → generation → slot ordering on the warm path; no transaction spans worker execution. [Warm regression](../../lean-tests/control/ManagedClaimWait.lean), [activation reset](../../lean-tests/control/HostGroupFencedActivation.lean), [status and evidence](../../lean-tests/compute/PostgresLaunchRecovery.lean). A consumed permission remains spent, not reissued. Arbitrary additional or deferred trigger effects are not verified.
+
+Keep writers fenced while upgrading. Replace warm clients together. The generic status and managed named provisioners install the new function when run. Do **not** use the generic installer on a warm fleet. Existing managed evidence pools only check the function signature, not its body; reopening one is **not** an upgrade. Require independent verification of the installed function before relying on the check. Do not modify data to force a fresh claim, upgrade live, or assume custom triggers, restricted columns and filtered histories are equivalent.
 
 ### Fixture lifetime — a separate, unattributed interpreter fault
 
@@ -242,10 +255,10 @@ One instrumented run against `dc3f39c40` found two unfinished listener tasks jus
 [expansion]: ../../packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/GroupExpansion.lean#L331-L591
 [tracker]: ../../packages/substrates/sql/api/HydraSqlApi/SlotTracker.lean#L48-L85
 [read]: ../../packages/substrates/sql/implementations/postgres-ffi/HydraSqlPostgresFfi/Pool.lean#L79-L84
-[start]: ../../packages/compute/worker/core/HydraWorker/ExecutionAuthority/Core.lean#L279-L309
-[claim]: ../../packages/control/elasticity/implementations/postgres/HydraElasticityPostgres/Managed.lean#L172-L240
+[start]: ../../packages/compute/worker/core/HydraWorker/ExecutionAuthority/Core.lean#L277-L314
+[claim]: ../../packages/control/elasticity/implementations/postgres/HydraElasticityPostgres/Managed.lean#L172-L217
 [pool]: ../../packages/control/elasticity/implementations/postgres/HydraElasticityPostgres/WarmPool.lean#L125-L190
-[stage]: ../../packages/compute/evaluation/implementations/nix-cache/HydraEvaluationNixCache/Profiles.lean#L204-L236
+[stage]: ../../packages/compute/evaluation/implementations/nix-cache/HydraEvaluationNixCache/Profiles.lean#L53-L98
 [capture]: ../../packages/compute/evaluation/api/HydraEvaluationApi/Capture.lean#L53-L68
 [retention]: ../../packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/InputRetention/Managed.lean#L61-L84
 [repair]: ../../packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/Reconcile.lean#L539-L606

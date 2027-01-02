@@ -22,61 +22,61 @@ private theorem launchBinding_fst {profile : Profile} {exe : String} {alt : Opti
   repeat split at h <;> try contradiction
   all_goals cases h; rfl
 
-private theorem launchBinding_det {profile : Profile} {exe : String} {alt : Option String} {actual : ByteArray}
-    (h : profile.launchBinding exe = .ok (alt, actual)) :
-    ∃ d, deterministicReports profile.bindingDescriptor = .ok d := by
-  unfold Profile.launchBinding at h
-  cases hd : deterministicReports profile.bindingDescriptor with
-  | error _ => simp [hd, bind, Except.bind, discard, Functor.mapConst, Except.map] at h
-  | ok d => exact ⟨d, rfl⟩
-
-private theorem classify {result : Except Refusal Admission}
+/-- Attributed checks are pure refusals in order. A conflict, like an
+admission, follows selection of the expected bytes and a valid token. -/
+public theorem classifyAttributed {result : Except Refusal Admission}
     (run : service.start request (some binding) (some operation) s = .ok result t) :
-    (∀ a, result = .ok a → service.profileBinding? request.profile = .ok (some binding)) ∧
-    (result = .error .unknownProfile → service.profileBinding? request.profile = .ok none ∧ s = t) ∧
-    (result = .error .bindingMismatch → service.profileBinding? request.profile ≠ .ok (some binding)) := by
-  unfold Service.start at run
-  cases chosen : service.profiles[request.profile]? with
-  | none => simp only [chosen] at run; obtain ⟨rfl, rfl⟩ := EIO.pure_ok run; simp [Service.profileBinding?, chosen]; rfl
-  | some profile =>
-    simp [chosen] at run
-    peel_eio at run
-    obtain ⟨⟨alternate, actual⟩, launchEq, deterministic, _, submit⟩ := run
-    dsimp only at submit; split at submit
+    match result with
+    | .error .unknownProfile => service.profileBinding? request.profile = .ok none ∧ s = t
+    | .error .bindingMismatch => service.profileBinding? request.profile ≠ .ok (some binding) ∧ s = t
+    | .error .invalidOperation =>
+      service.profileBinding? request.profile = .ok (some binding) ∧ ¬validOperation operation ∧ s = t
+    | _ => service.profileBinding? request.profile = .ok (some binding) ∧ validOperation operation := by
+  cases chosen : service.profiles.get? request.profile with
+  | none =>
+    simp only [Service.start, chosen] at run
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok run
+    simp [Service.profileBinding?, chosen]
+  | some prepared =>
+    simp [Service.start, chosen] at run
+    split at run
     case isFalse different =>
-      obtain ⟨rfl, _⟩ := EIO.pure_ok submit; simp [Service.profileBinding?, chosen, launchEq, Ne.symm different]
-    rename_i matched; subst actual
-    refine ⟨fun _ _ => by simp [Service.profileBinding?, chosen, launchEq], ?_⟩
-    split at submit
-    case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok submit; simp
-    cases managed : service.managed[request.profile]? <;> rw [managed] at submit
-    case some =>
-      obtain ⟨a, _, _, returned⟩ := EIO.bind_ok submit; cases a <;> (obtain ⟨rfl, _⟩ := EIO.pure_ok returned; simp)
-    case none =>
-      obtain ⟨_, _, _, h₁⟩ := EIO.bind_ok submit; obtain ⟨_, _, _, h₂⟩ := EIO.bind_ok h₁
-      obtain ⟨_, _, _, h₃⟩ := EIO.bind_ok h₂; obtain ⟨res, _, _, h₄⟩ := EIO.bind_ok h₃
-      cases res with
-      | none => exact (EIO.throw_ok_absurd h₄).elim
-      | some => obtain ⟨a, _, _, returned⟩ := EIO.bind_ok h₄; cases a <;> (obtain ⟨rfl, _⟩ := EIO.pure_ok returned; simp)
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok run
+      simp [Service.profileBinding?, chosen, Ne.symm different]
+    rename_i matched
+    have selected : service.profileBinding? request.profile = .ok (some binding) := by
+      simp [Service.profileBinding?, chosen, matched]
+    split at run
+    case isFalse invalid => obtain ⟨rfl, rfl⟩ := EIO.pure_ok run; exact ⟨selected, invalid, rfl⟩
+    rename_i valid
+    cases h : prepared.producer <;> rw [h] at run <;> peel_eio at run <;>
+      obtain ⟨a, _, rfl⟩ := run <;> cases a <;> exact ⟨selected, valid⟩
 
 /-- Both local and managed attributed admissions require the configured binding.
 An unknown profile is refused before interacting with the journal. -/
 public theorem attributed {result : Except Refusal Admission}
     (run : service.start request (some binding) (some operation) s = .ok result t) :
     (∀ a, result = .ok a → service.profileBinding? request.profile = .ok (some binding)) ∧
-    (result = .error .unknownProfile → service.profileBinding? request.profile = .ok none ∧ s = t) :=
-  ⟨(classify run).1, (classify run).2.1⟩
+    (result = .error .unknownProfile → service.profileBinding? request.profile = .ok none ∧ s = t) := by
+  constructor
+  · rintro _ rfl; exact (classifyAttributed run).1
+  · rintro rfl; exact classifyAttributed run
 
 /-- An attributed mismatch cannot survive an exact profile check against
 the same immutable service. A subsequent conflict has a different cause. -/
 public theorem mismatch
     (run : service.start request (some binding) (some operation) s = .ok (.error .bindingMismatch) t) :
     service.profileBinding? request.profile ≠ .ok (some binding) :=
-  (classify run).2.2 rfl
+  (classifyAttributed run).1
+
+private def managed? (service : Service) (key : String) : Option ManagedStart :=
+  match service.profiles.get? key with
+  | some ⟨_, .managed start ..⟩ => some start
+  | _ => none
 
 /-- A managed callback selected by the configured profile key. -/
 public def Managed (service : Service) (key : String) (start : ManagedStart) : Prop :=
-  service.managed[key]? = some start
+  service.managed? key = some start
 
 /-- Admission records the decision of this particular begin invocation. -/
 @[expose] public def decision : Admission → BeginResult
@@ -84,6 +84,22 @@ public def Managed (service : Service) (key : String) (start : ManagedStart) : P
   | .existing => .replayed
 
 variable {start : ManagedStart} {answer : Admission}
+
+/-- Valid attributed Start is the configured callback followed by admission interpretation. -/
+private theorem managed_call (configured : service.Managed request.profile start)
+    (selected : service.profileBinding? request.profile = .ok (some binding)) (valid : validOperation operation) :
+    ∃ (p : Profile) (exe : String), p.key = request.profile ∧ p.binding exe = binding ∧
+      service.start request (some binding) (some operation) =
+        classifyBegin <$> start request.attempt p exe operation := by
+  simp only [Managed, managed?] at configured
+  split at configured
+  · rename_i actual callback profile exe named checked chosen
+    cases configured
+    obtain ⟨base, alt, launch, rfl⟩ := checked
+    simp [Service.profileBinding?, chosen] at selected
+    subst actual
+    exact ⟨profile, alt.getD base, named, launchBinding_fst launch, by simp [Service.start, chosen, valid]⟩
+  · contradiction
 
 /-- The actual service passed the configured profile, selected executable
 and immutable operation token to its managed handler. -/
@@ -94,21 +110,13 @@ public theorem managed_admission
     ∃ (profile : Profile) (executable : String), profile.binding executable = binding ∧
       start request.attempt profile executable operation s =
       .ok (decision answer) t := by
-  unfold Service.start at ok
-  cases chosen : service.profiles[request.profile]? with
-  | none => simp only [chosen] at ok; cases (EIO.pure_ok ok).1
-  | some profile =>
-    unfold Managed at configured; simp [chosen, configured] at ok
-    peel_eio at ok
-    obtain ⟨⟨alternate, actual⟩, launchEq, _, _, submit⟩ := ok
-    dsimp only at submit; split at submit
-    case isFalse => cases (EIO.pure_ok submit).1
-    subst actual; split at submit
-    case isFalse => cases (EIO.pure_ok submit).1
-    rename_i valid; obtain ⟨a, v, call, returned⟩ := EIO.bind_ok submit
-    refine ⟨valid, by simp [Service.profileBinding?, chosen, launchEq],
-      profile, alternate.getD service.executable, launchBinding_fst launchEq, ?_⟩
-    cases a <;> (obtain ⟨h1, h2⟩ := EIO.pure_ok returned; cases h1) <;> exact h2 ▸ call
+  obtain ⟨selected, valid⟩ := classifyAttributed ok
+  obtain ⟨p, exe, _, bound, ran⟩ := managed_call configured selected valid
+  rw [ran] at ok
+  peel_eio at ok
+  obtain ⟨a, call, h⟩ := ok
+  refine ⟨valid, selected, p, exe, bound, ?_⟩
+  cases a <;> cases h <;> exact call
 
 /-- Once the prechecked profile and token select a managed callback, a
 conflict comes from its decision and a service error from its IO action.
@@ -122,30 +130,19 @@ public theorem managed_failure
         start request.attempt profile executable operation s = .ok .conflict t) ∧
       (∀ cause, service.start request (some binding) (some operation) s = .error cause t →
         start request.attempt profile executable operation s = .error cause t) := by
-  unfold Managed at configured; unfold Service.profileBinding? at selected
-  cases chosen : service.profiles[request.profile]? with
-  | none => simp [chosen] at selected; cases selected
-  | some profile =>
-    cases launch : profile.launchBinding service.executable with
-    | error => simp [chosen, launch] at selected
-    | ok result =>
-      obtain ⟨d, hdet⟩ := launchBinding_det launch
-      obtain ⟨alternate, actual⟩ := result; simp [chosen, launch] at selected; subst actual
-      refine ⟨profile, alternate.getD service.executable, launchBinding_fst launch, ?_⟩
-      simp [Service.start, chosen, configured, launch, hdet, valid, IO.ofExcept_ok_eq]
-      peel_eio
-      constructor
-      · rintro ⟨result, _, call, returned⟩
-        cases result <;> obtain ⟨eq, rfl⟩ := EIO.pure_ok returned <;> cases eq
-        exact call
-      · rintro cause (failed | ⟨result, _, _, done⟩)
-        · exact failed
-        · cases result <;> exact (EIO.pure_error_absurd done).elim
+  obtain ⟨p, exe, _, bound, ran⟩ := managed_call configured selected valid
+  refine ⟨p, exe, bound, ?_⟩
+  rw [ran]
+  peel_eio
+  refine ⟨?_, fun _ h => h⟩
+  rintro ⟨result, call, h⟩
+  cases result <;> cases h
+  exact call
 
 /-- Inspect whether the service selected a managed profile, without
 exposing the raw callback as a launch capability. -/
 public def managedAt (service : Service) (key : String) : Bool :=
-  service.managed[key]?.isSome
+  (service.managed? key).isSome
 
 /-- A managed profile supplies a handler for the observation law. -/
 public theorem managedAt_iff (service : Service) (key : String) :

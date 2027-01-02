@@ -175,13 +175,15 @@ prevents a delayed Start from launching after that attempt has sealed. A
 lost reply supplies no outcome and releases no capacity. -/
 private def beginUsing (interpret : DescriptorInterpreter)
     (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
-    (call : GrantCall) : IO (Except (Error StartFailure) Profiles.Admission) := ExceptT.run do
-  let ⟨_, checked, assignment⟩ ← ExceptT.mk (checkedUsing interpret store endpoint call)
-  let some dispatch ← store.dispatch call.key | throw .notDispatched
-  unless dispatch.operation == call.operation && dispatch.claimant == endpoint.claimant &&
-      dispatch.assignment == assignment && dispatch.descriptor == call.request.descriptor do
-    throw .notDispatched
-  ExceptT.mk (do return (← checked.start).mapError Error.start)
+    (call : GrantCall) : IO (Except (Error StartFailure) Profiles.Admission) := do
+  match ← checkedUsing interpret store endpoint call with
+  | .error cause => return .error cause
+  | .ok ⟨_, checked, assignment⟩ =>
+    let some dispatch ← store.dispatch call.key | return .error .notDispatched
+    unless dispatch.operation == call.operation && dispatch.claimant == endpoint.claimant &&
+        dispatch.assignment == assignment && dispatch.descriptor == call.request.descriptor do
+      return .error .notDispatched
+    return (← checked.start).mapError Error.start
 
 /-- Start work whose grant carries the ordinary evaluator descriptor. -/
 def begin (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
@@ -205,8 +207,11 @@ structure SealOf (Result Join : Type) where
 
 /-- The outcome of one attempt to observe and settle the original grant. -/
 inductive SettlementOf (Result Join : Type) where
-  /-- No terminal observation was obtained. -/
+  /-- Unsettled. In the named supersession check, keep the dispatch retry path. -/
   | open
+  /-- The supersession check observed this very attempt open on its protected
+  journal. Neither another Start nor release follows from that observation. -/
+  | boundOpen
   /-- The marker was verified, but whole-attempt quiescence remains unknown. -/
   | awaitingQuiescence (evidence : SealOf Result Join)
   /-- The accepted policy abstains before either completion or release. -/

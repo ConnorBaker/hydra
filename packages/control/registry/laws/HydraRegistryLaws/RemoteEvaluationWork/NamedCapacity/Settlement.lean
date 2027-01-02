@@ -53,39 +53,31 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
     (decoded : interpret call.request.descriptor = .ok work)
     (ran : beginUsing interpret store (.bound route) call s = .ok (result.mapError Error.start) t) :
     ∃ n answer, Sent store route call work n answer s t ∧ answer.map JournalAuthority.Receipt.value = result := by
-  unfold beginUsing at ran; dsimp only [Except.mapError] at ran
-  set_option experimental.vcgen true in
-  by_cases auth : work.authority = id.val <;> by_cases claim : call.request.claimant = route.claimant
-  · cases result with
-    | ok val =>
-      apply Triple.of_ExceptT_ok (x := _) ran
-      unfold checkedUsing Checked.start; simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
-      vcgen; simp_all; apply Triple.of_ExceptT_ok (α := (w : Descriptor) × Checked e w × Assignment) ‹_›
-      vcgen; simp_all; cases (‹_› : (⟨work, _⟩ : (w : Descriptor) × Checked e w × Assignment) = _)
-      apply Triple.of_ok (α := Except (Error e) Profiles.Admission) ‹_›; vcgen; simp_all [Sent]
-      cases ‹Completion.GrantRecovery.Dispatch UInt64 UInt64 String›
-      cases ‹Except e (JournalAuthority.Receipt id Profiles.Admission)› <;> simp_all [Except.map]
-    | error err =>
-      apply Triple.of_ExceptT_error (x := _) ran
-      unfold checkedUsing Checked.start; simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
-      vcgen; all_goals simp_all
-      · apply Triple.of_ExceptT_ok (α := (w : Descriptor) × Checked e w × Assignment) ‹_›
-        vcgen; simp_all; cases (‹_› : (⟨work, _⟩ : (w : Descriptor) × Checked e w × Assignment) = _)
-        apply Triple.of_ok (α := Except (Error e) Profiles.Admission) ‹_›; vcgen; simp_all [Sent]
-        cases ‹Completion.GrantRecovery.Dispatch UInt64 UInt64 String›
-        cases ‹Except e (JournalAuthority.Receipt id Profiles.Admission)› <;> simp_all [Except.map]
-      · apply Triple.of_ExceptT_error (α := (w : Descriptor) × Checked e w × Assignment) ‹_›; vcgen; simp_all
-  all_goals
-    set_option experimental.vcgen true in
-    cases result with
-    | ok val =>
-      apply Triple.of_ExceptT_ok (x := _) ran
-      unfold checkedUsing Checked.start; simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
-      vcgen; simp_all [EIO.pure_ok_iff]
-    | error err =>
-      apply Triple.of_ExceptT_error (x := _) ran
-      unfold checkedUsing Checked.start; simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
-      vcgen; all_goals simp_all [EIO.pure_ok_iff]
+  unfold beginUsing checkedUsing at ran
+  by_cases same : work.authority = id.val <;> by_cases claimant : call.request.claimant = route.claimant <;>
+    simp only [decoded, pure_bind, Endpoint.check, Endpoint.claimant, Option.pure_def, same, claimant, ↓reduceDIte,
+      beq_self_eq_true, beq_iff_eq, ↓reduceIte, ExceptT.run_bind, ExceptT.run_throw] at ran
+  all_goals try (cases result <;> cases (EIO.pure_ok ran).1)
+  erw [ExceptT.run_lift] at ran
+  simp only [map_eq_pure_bind, bind_assoc, pure_bind] at ran
+  obtain ⟨_, u, lookup, ran⟩ := EIO.bind_ok ran
+  split at ran <;> simp only [ExceptT.run_pure, ExceptT.run_throw, pure_bind] at ran
+  case h_2 => cases result <;> cases (EIO.pure_ok ran).1
+  obtain ⟨_ | ⟨op, who, n, desc⟩, v, current, ran⟩ := EIO.bind_ok ran
+  · cases result <;> cases (EIO.pure_ok ran).1
+  dsimp only at ran
+  split_ifs at ran
+  case neg =>
+    rename_i bad; erw [ite_eq_right bad] at ran
+    cases result <;> cases (EIO.pure_ok ran).1
+  rename_i valid; erw [ite_eq_left valid] at ran
+  simp only [Bool.and_eq_true, beq_iff_eq, ← claimant] at valid
+  simp only [valid.1.1.1, valid.1.1.2, valid.1.2, valid.2] at current
+  simp only [Checked.start, bind_assoc, pure_bind] at ran
+  obtain ⟨answer, _, sent, done⟩ := EIO.bind_ok ran
+  obtain ⟨eq, rfl⟩ := EIO.pure_ok done
+  refine ⟨_, answer, ⟨same, claimant, u, v, lookup, current, sent⟩, ?_⟩
+  cases result <;> cases answer <;> cases eq <;> rfl
 
 /-- A direct protected Start follows an exact grant lookup and dispatch. -/
 public theorem begin_sent {result : Except e Profiles.Admission}
@@ -111,8 +103,9 @@ public theorem begin_sent {pool : Store} {result : Except e Profiles.Admission}
       answer.map JournalAuthority.Receipt.value = result :=
   beginUsing_sent decoded ran
 
-private theorem checkedReceipt {ε : Type} {id : JournalAuthority.Id} {route : Protected ε id}
-    {store : Store} {call : GrantCall} {assignment : Assignment} {work : Descriptor} {s u : Token}
+variable {store : Store} {u v w : Token} {assignment : Assignment}
+
+private theorem checkedReceipt
     (same : work.authority = id.val) (decoded : interpret call.request.descriptor = .ok work)
     (claimant : call.request.claimant = route.claimant)
     (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s =
@@ -125,24 +118,21 @@ private theorem checkedReceipt {ε : Type} {id : JournalAuthority.Id} {route : P
   exact Hydra.WP.ExceptT.bind_ok_iff.mpr
     ⟨some (.recorded (.granted assignment)), u, Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, EIO.pure_eq _ u⟩
 
-private theorem settleSeal_of_ok {ε : Type} {decode : ExecutionDecoder} {store : Store}
-    {q : Seal → IO Bool} {evidence : Seal} {v w : Token} {quiet : Bool}
+private theorem settleSeal_of_ok {decode : ExecutionDecoder} {q : Seal → IO Bool} {evidence : Seal} {quiet : Bool}
     (quiescent : q evidence v = .ok quiet w) :
     (ExceptT.lift (settleSeal (executionAdapter decode).proposal store.authority evidence q)
-      : ExceptT (Error ε) IO Settlement).run v =
+      : ExceptT (Error e) IO Settlement).run v =
       (if quiet then (do
         let decision ← store.authority.resolve evidence.call.key evidence.call.request.claimant
           evidence.assignment ((executionAdapter decode).proposal evidence.terminal.outcome)
         let released ← store.authority.release evidence.call.key evidence.assignment
-        return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement))
+        return .ok (.settled evidence decision released) : IO (Except (Error e) Settlement))
       else .ok (.ok (.awaitingQuiescence evidence))) w := by
   erw [ExceptT.run_lift]; rw [map_eq_pure_bind]; unfold settleSeal; erw [bind_assoc, EIO.bind_of_ok _ quiescent]
   cases quiet <;> simp [EIO.pure_eq]
 
-private theorem settle_after_observe {ε : Type} {id : JournalAuthority.Id} {route : Protected ε id}
-    {decode : ExecutionDecoder} {store : Store} {q : Seal → IO Bool} {call : GrantCall}
-    {assignment : Assignment} {work : Descriptor} {classify : Option (FailurePolicy call assignment)}
-    {fence : Bool} {s u v : Token} {n outcome join}
+private theorem settle_after_observe {decode : ExecutionDecoder} {q : Seal → IO Bool}
+    {classify : Option (FailurePolicy call assignment)} {fence : Bool} {n outcome join}
     (same : work.authority = id.val) (decoded : interpret call.request.descriptor = .ok work)
     (claimant : call.request.claimant = route.claimant)
     (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s =
@@ -158,7 +148,7 @@ private theorem settle_after_observe {ε : Type} {id : JournalAuthority.Id} {rou
           unless ← q evidence do return .awaitingQuiescence evidence
           let .definitive ← f ⟨⟨evidence, code, diagnostic, h⟩, rfl, rfl⟩ | return .withheldDecision evidence
           return ← settleSeal (executionAdapter decode).proposal store.authority evidence (fun _ => pure true)
-          : ExceptT (Error ε) IO Settlement)
+          : ExceptT (Error e) IO Settlement)
         | _ => ExceptT.lift (settleSeal (executionAdapter decode).proposal store.authority evidence q)
       | none => ExceptT.lift (settleSeal (executionAdapter decode).proposal store.authority evidence q)).run v := by
   unfold settleSupersededWithPolicy
@@ -188,8 +178,7 @@ input and execution times. Receipt recovery alone does not establish either. -/
 end OneShotPolicy
 
 open Hydra.WP Std.WP
-variable {store : Store} {u v w : Token}
-  {assignment : Assignment} {answer : Except e (JournalAuthority.Receipt id Profiles.Admission)}
+variable {answer : Except e (JournalAuthority.Receipt id Profiles.Admission)}
   {profile : Lean.Json} {n : Nat} {outcome : IetsJournal.TerminalOutcome} {join : Option IetsJournal.ExecutionJoin}
 
 private theorem observed (same : work.authority = id.val)
@@ -395,22 +384,32 @@ public theorem retired {decision evidence direct released}
         Hydra.WP.ExceptT.lift_ok_iff.mp hrel, initial, final, events, link, trace,
         fun _ covered => (confirmed_fences_start trace excludes covered).2⟩
 
-/-- An already occupied but unsealed attempt stops at the read, even
-after a supersession. Neither the quiescence callback nor the retirement
-operation can convert this observation into a release. -/
-public theorem Sent.pending (sent : Sent store route call work assignment answer s t)
+/-- The exact receipt and a protected open binding suffice even if the
+original Start reply was lost. No failure policy or fence is needed. -/
+public theorem boundOpen {decode : ExecutionDecoder}
+    (same : work.authority = id.val) (decoded : interpret call.request.descriptor = .ok work)
+    (claimant : call.request.claimant = route.claimant)
+    (again : store.authority.lookupGrantReceipt call.key call.operation call.request u =
+      .ok (some (.recorded (.granted assignment))) v)
+    (pending : observeSeal decode (.bound route same) call assignment v = .ok (.ok none) w)
+    (q : Seal → IO Bool) (fence : Bool) (policy : Option (FailurePolicy call assignment)) :
+    settleSupersededWithPolicy decode store (.bound route) call assignment q fence policy u =
+      .ok (.ok .boundOpen) w := by
+  unfold settleSupersededWithPolicy
+  rw [ExceptT.run_bind]; erw [EIO.bind_of_ok _ (checkedReceipt same decoded claimant again)]
+  dsimp only; simp only [beq_self_eq_true, ↓reduceIte]; rw [ExceptT.run_bind]; erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind, bind_assoc, EIO.bind_of_ok _ pending, pure_bind]; exact EIO.pure_eq _ w
+
+/-- After a Start, even a superseded attempt stops at this same read.
+Neither quiescence nor prelaunch can turn it into a release. -/
+public theorem Sent.pending {decode : ExecutionDecoder} (sent : Sent store route call work assignment answer s t)
     (decoded : interpret call.request.descriptor = .ok work)
     (again : store.authority.lookupGrantReceipt call.key call.operation call.request u =
       .ok (some (.recorded (.granted assignment))) v)
-    (pending : observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) call assignment v =
-      .ok (.ok none) w)
+    (pending : observeSeal decode (.bound route sent.1) call assignment v = .ok (.ok none) w)
     (quiescent : Seal → IO Bool) (fence : Bool) :
-    settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
-      call assignment quiescent fence u = .ok (.ok .open) w := by
-  unfold settleSuperseded settleSupersededWithPolicy
-  rw [ExceptT.run_bind]; erw [EIO.bind_of_ok _ (checkedReceipt sent.1 decoded sent.2.1 again)]
-  dsimp only; simp only [beq_self_eq_true, ↓reduceIte]; rw [ExceptT.run_bind]; erw [ExceptT.run_lift]
-  rw [map_eq_pure_bind, bind_assoc, EIO.bind_of_ok _ pending]; simp [EIO.pure_eq]
+    settleSuperseded decode store (.bound route) call assignment quiescent fence u = .ok (.ok .boundOpen) w :=
+  boundOpen sent.1 decoded sent.2.1 again pending quiescent fence none
 
 end NamedCapacity
 end Hydra.Controller.RemoteEvaluationWork

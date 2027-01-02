@@ -801,7 +801,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
             "wrong source or premature report"
           IO.FS.writeFile (dir / "proceed") ""
           awaitFile (dir / "exited")
-          let .ok .open ← settle | throw (IO.userError "child exit released the charge")
+          let .ok .boundOpen ← settle | throw (IO.userError "child exit released the charge")
           checkCharges false
         finally
           IO.FS.writeFile (dir / "proceed") ""
@@ -855,7 +855,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       else
         let (_, .ok (.unsealed 0 (.error (.processFailed _)))) ← ManagedIets.Detached.execute file.path.toString
           | throw (IO.userError "expected uncertain command submission after begin")
-        let .ok .open ← settle | throw (IO.userError "unsealed attempt was released")
+        let .ok .boundOpen ← settle | throw (IO.userError "unsealed attempt was released")
         let .occupied ← Prelaunch.apply handle.prelaunch request | throw (IO.userError "retired a consumed grant")
       let .replayed ← start work.attempt profile job work.operation | throw (IO.userError "restart lost binding")
       let held ← ledger.authority.held
@@ -894,7 +894,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     let expected := meteredReport ++ "\n"
     expect (← claim.reportSample handle 0 expected.toUTF8 seg samples snap).isNone
       "sample without a joined report"
-    let .ok .open ← settle | throw (IO.userError "command exit supplied a premature seal")
+    let .ok .boundOpen ← settle | throw (IO.userError "command exit supplied a premature seal")
     expect ((← ledger.authority.held).size == 2) "sampling released a hold"
     IO.FS.writeFile (dir / "release") ""
     awaitCapture dir

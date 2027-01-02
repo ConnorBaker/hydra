@@ -84,7 +84,7 @@ end
 variable {clock : IO Nat} {config : Config} {policy : Policy} {observe : Observe}
   {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Snapshot.Plan)} {offers : Capture}
-  {incumbent result : Snapshot.Plan} {s t : World}
+  {incumbent : PhaseAdvice.Incumbent offers.snapshot} {s t : World}
 
 /-- Every estimate hit refers to a successful observation of that exact
 hard offer. The comparison covers even alternatives in neither plan. -/
@@ -132,7 +132,6 @@ private theorem compared {authority : LedgerLineage}
       .ok advice t)
     (kept : ∀ batch estimate after deadline proposal u,
       decide batch estimate after deadline proposal u = .ok advice t → advice = proposal)
-    (valid : offers.snapshot.validate incumbent = .ok ())
     (changed : advice.result.1 ≠ incumbent) :
     ∃ u, Compared clock config policy observe authority planner offers incumbent advice.result.1 s u ∧
       ∃ start batch estimate after a,
@@ -155,10 +154,10 @@ private theorem compared {authority : LedgerLineage}
   case isFalse => exact absurd PhaseAdvice.Advice.unavailable_plan changed
   rename_i window
   let estimate := ‹Locality.Estimate›
-  have prepared := ‹PhaseAdvice.prepare offers.snapshot incumbent _ = .ok _›
+  have prepared := (PhaseAdvice.Incumbent.prepare incumbent ‹PhaseAdvice.Forecast›).property
   obtain ⟨plan, rfl, admissible, _⟩ :=
     PhaseAdvice.Advice.compared_changed prepared ‹_› (Locality.prefer_changed changed)
-  obtain ⟨same, hard, costs⟩ := Locality.prefer_spec _ (.compared _ ⟨_, prepared⟩ (some plan)) valid
+  obtain ⟨same, hard, costs⟩ := Locality.prefer_spec _ (.compared _ ⟨_, prepared⟩ (some plan)) incumbent.property
   obtain ⟨old, new, was, now, less⟩ := costs changed
   obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
   obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
@@ -170,7 +169,7 @@ private theorem compared {authority : LedgerLineage}
       fun _ => Locality.coverage ‹_› prepared ‹_›, same, hard, xs, ys, prior, next, less⟩
   obtain ⟨early, ordered, late⟩ := window
   exact ⟨_, ⟨start, _, _, _, _, _, _, before, plan, after, _, _, _, _, _, _,
-      ‹clock s = EST.Out.ok start _›, by assumption, by assumption, by assumption, by assumption,
+      ‹clock s = EST.Out.ok start _›, by assumption, by assumption, by assumption, prepared,
       by assumption, ‹clock _ = EST.Out.ok before _›, by assumption, by assumption,
       ‹clock _ = EST.Out.ok after _›, early, by grind, ordered, late, admissible, rfl, improvement⟩,
     start, _, _, after, _, ‹clock s = EST.Out.ok start _›, Nat.le_trans early ordered, late, by assumption,
@@ -179,9 +178,7 @@ private theorem compared {authority : LedgerLineage}
 /-- A changed `attempt` result necessarily had a lineage authority and ran `compare`. -/
 public theorem attempt_changed {config : Config} {policy : Policy}
     {lineage : Option LedgerLineage}
-    {compare : LedgerLineage → (offers : Capture) → (incumbent : Snapshot.Plan) →
-      IO (PhaseAdvice.Advice offers.snapshot incumbent)}
-    {offers : Capture} {incumbent : Snapshot.Plan}
+    {compare : LedgerLineage → OfferedRefinement UInt64 UInt64 String}
     {advice : PhaseAdvice.Advice offers.snapshot incumbent} {s t : World}
     (ok : attempt config policy lineage compare offers incumbent s = .ok advice t)
     (changed : advice.result.1 ≠ incumbent) :
@@ -197,14 +194,13 @@ second solve. An exception cannot supply this evidence. -/
 public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incumbent}
     (ok : refine clock config policy observe lineage pool planner offers incumbent s =
       .ok advice t)
-    (valid : offers.snapshot.validate incumbent = .ok ())
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
   obtain ⟨authority, pin, run⟩ := attempt_changed ok changed
   obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
     compared (decide := fun _ _ _ _ a => pure a) run
-      (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) valid changed
+      (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) changed
   rw [EIO.pure_eq] at endAt; cases endAt
   exact ⟨authority, pin, trace⟩
 
@@ -233,7 +229,7 @@ public theorem candidates_trace {watch : Option (Observer UInt64 UInt64 String S
   rw [← samePlan]
   by_cases same : advice.result.1 = incumbent
   · exact .inl same
-  obtain ⟨authority, pin, trace⟩ := refine_changed compared valid same
+  obtain ⟨authority, pin, trace⟩ := refine_changed compared same
   exact .inr ⟨authority, _, pin, trace⟩
 
 end Hydra.Controller.Planning.WorkerLocality

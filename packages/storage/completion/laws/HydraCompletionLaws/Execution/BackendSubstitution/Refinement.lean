@@ -106,23 +106,25 @@ public theorem Match.terminal (m : Match impl spec R)
 
 /-- On an infinite run require recurring concrete service opportunities
 if no answer arrives. A miss cannot increase the rank, and at such an
-opportunity it must decrease. No bound on the intervening steps is needed. -/
+opportunity it must decrease. Return the very specification execution
+used to measure rank. No bound on the intervening steps is needed. -/
 public theorem Match.recurring (m : Match impl spec R)
     {pending rank opportunity answer} (progress : Response impl spec R pending rank opportunity answer)
     {xs : ωSequence A} {labels : ωSequence (Option Event)} {y : B}
     (start : R (xs 0) y) (waiting : pending y) (run : impl.OmegaExecution xs labels)
     (fair : (∀ i, ¬ ∃ a, labels i = some a ∧ answer a) →
       ∀ n, ∃ i ≥ n, opportunity (xs i) (labels i) (xs (i+1))) :
-    ∃ i a, labels i = some a ∧ answer a := by
-  classical
-  obtain ⟨ys, rfl, steps, related⟩ := m.omega start run; by_contra absent
+    (∃ ys, ys 0 = y ∧ spec.OmegaExecution ys labels ∧ ∀ i, R (xs i) (ys i)) ∧
+      ∃ i a, labels i = some a ∧ answer a := by
+  obtain ⟨ys, rfl, steps, related⟩ := m.omega start run
+  refine ⟨⟨ys, rfl, steps, related⟩, ?_⟩
+  by_contra absent
   have misses : ∀ i, ¬ ∃ a, labels i = some a ∧ answer a := fun i h => absent ⟨i, h⟩
   have held (i : Nat) : pending (ys i) := by induction i with | zero => exact waiting | succ i ih => exact (progress.miss (related i) ih (run i) (steps i) (related _) (misses i)).1
   have bound := fun i => (progress.miss (related i) (held i) (run i) (steps i) (related _) (misses i)).2
   have anti : Antitone (fun i => rank (ys i)) := antitone_nat_of_succ_le fun i => (bound i).1
-  have existsRank : ∃ r, ∃ i, rank (ys i) = r := ⟨_, 0, rfl⟩
-  obtain ⟨n, least⟩ := Nat.find_spec existsRank; obtain ⟨i, later, chance⟩ := fair misses n
-  exact Nat.find_min existsRank (((bound i).2 chance).trans_le ((anti later).trans_eq least)) ⟨i+1, rfl⟩
+  obtain ⟨i, later, chance⟩ := fair misses (Function.argmin fun i => rank (ys i))
+  exact Function.not_lt_argmin (fun j => rank (ys j)) (i+1) (((bound i).2 chance).trans_le (anti later))
 
 /-- Terminal reflection is needed only to conclude maximality on the
 contract side. Joint finite observations alone require a prefix. -/

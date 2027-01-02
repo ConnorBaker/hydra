@@ -94,6 +94,15 @@ private theorem observed_of_retire (ok : dir.retire h s = .ok (some q) t) :
         (by first | (simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩)
                   | (simp only [‹¬ Option.isNone _ = true›]; exact EIO.pure_eq _ _)),
         ‹_›, .inr ⟨admission_of_join ‹_›, ⟨res, _, ‹_›⟩, rfl⟩⟩)
+/-- Only the pre-entry branch can discharge this supervisor check, even if
+there was a previous journal record. The file provider must preserve the
+same occupied decision through any delayed handoff (`DecisionFence`). -/
+public theorem observed_prevention {claim : ManagedPermission} {receipt : BoundQuiet h claim.identity}
+    (ok : dir.preventEntry h claim s = .ok receipt t) :
+    Observed dir h receipt.val.2 ∧ receipt.val.2.evidence = "prevented-before-launch" := by
+  apply Triple.of_ok ok; unfold Boundary.preventEntry; vcgen
+  all_goals subst_vars; first | rfl | exact observed_of_retire ‹_›
+
 /-- The callback actually installed by the Linux worker consults the
 reopened directory at this binding. This holds in either retention mode. -/
 private theorem observed_of_open {config : Configuration} {resolve : String → IO NixSelection}

@@ -76,55 +76,72 @@ open Hydra.Completion Hydra.Evaluator RemoteEvaluationWork Hydra.WP
 
 variable {id : JournalAuthority.Id} {route : Protected ε id} {call : GrantCall}
   {work : Descriptor} {store : ResourceReservation.Store} {assignment : Authorized.Assignment}
-  {decode : ExecutionDecoder} {quiet : Seal → IO Bool} {a b u v w t : World}
+  {decode : ExecutionDecoder} {quiet : Seal → IO Bool} {a u v w t : World}
 
-/-- The actual first-assignment consumer has reached an open journal. No
-assumption about delivery of Start, the Begin reply or launch. -/
+/-- In the absence of a failover probe, the attributed open observation
+completes the visit at the read's world. No second receipt, dispatch,
+Start or independent settlement is required, even after a lost reply. -/
+public theorem advance_boundOpen
+    (same : work.authority = id.val) (decoded : NamedCapacity.interpret call.request.descriptor = .ok work)
+    (claimant : call.request.claimant = route.claimant)
+    (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request a =
+      .ok (some (.recorded (.granted assignment))) v)
+    (pending : observeSeal decode (.bound route same) call assignment v = .ok (.ok none) w)
+    (quiet : Seal → IO Bool) (fence : Bool) (policy : Option (FailurePolicy call assignment)) :
+    advanceWithPolicy decode store (.bound route) call assignment quiet fence policy false a = .ok () w := by
+  unfold advanceWithPolicy
+  erw [EIO.bind_of_ok _ (NamedCapacity.boundOpen same decoded claimant receipt pending quiet fence policy)]
+  exact EIO.pure_eq _ w
+
+/-- The actual consumer reached the dispatch retry path, not a protected
+open binding. No assumption about Start delivery, Begin reply or launch. -/
 @[expose] public def Opportunity (decode : ExecutionDecoder) (store : ResourceReservation.Store)
     (route : Protected ε id) (call : GrantCall) (work : Descriptor) (assignment : Authorized.Assignment)
-    (quiet : Seal → IO Bool) (a w : World) : Prop :=
+    (quiet : Seal → IO Bool) (a w : World) (fence := false) : Prop :=
   NamedCapacity.interpret call.request.descriptor = .ok work ∧ work.authority = id.val ∧
   call.request.claimant = route.claimant ∧ ∃ u v,
-    NamedCapacity.settleSupersededWithPolicy decode store (.bound route) call assignment quiet false none a =
+    NamedCapacity.settleSupersededWithPolicy decode store (.bound route) call assignment quiet fence none a =
       .ok (.ok .open) u ∧
     store.authority.lookupGrantReceipt call.key call.operation call.request u =
       .ok (some (.recorded (.granted assignment))) v ∧
     store.authority.dispatch call.key v =
       .ok (some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩) w
 
+/-- Result of the consumer after a typed response. A typed Start failure
+reaches the caller as a task failure, even though the call was made. -/
+@[expose] public def finish (reply : Except e Profiles.Admission) : IO Unit :=
+  match reply with
+  | .ok _ => pure ()
+  | .error _ => throw (IO.userError "could not obtain the original evaluator Start observation")
+
 /-- With the exact dispatch still current, the callback really sends the
 attributed Start. The consumer observes failure on a lost reply, even if
 the producer began. An existing binding is not a new launch. -/
-public theorem Opportunity.start
-    (ready : Opportunity decode store route call work assignment quiet a w)
+public theorem Opportunity.start {fence : Bool}
+    (ready : Opportunity decode store route call work assignment quiet a w fence)
     {answer : Except ε (JournalAuthority.Receipt id Profiles.Admission)}
     (response : route.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w =
       .ok answer t) :
-    ∃ u, NamedCapacity.settleSupersededWithPolicy decode store (.bound route) call assignment quiet false none a =
+    ∃ u, NamedCapacity.settleSupersededWithPolicy decode store (.bound route) call assignment quiet fence none a =
       .ok (.ok .open) u ∧ NamedCapacity.Sent store route call work assignment answer u t ∧
       NamedCapacity.begin store (.bound route) call u =
         .ok ((answer.map JournalAuthority.Receipt.value).mapError Error.start) t ∧
-      advanceWithPolicy decode store (.bound route) call assignment quiet false none a =
-        match answer with
-        | .ok _ => .ok () t
-        | .error _ => .error (IO.userError "could not obtain the original evaluator Start observation") t := by
+      advanceWithPolicy decode store (.bound route) call assignment quiet fence none false a =
+        finish (answer.map JournalAuthority.Receipt.value) t := by
   obtain ⟨decoded, same, claimant, u, v, opened, receipt, dispatch⟩ := ready
   have sent : NamedCapacity.begin store (.bound route) call u =
       .ok ((answer.map JournalAuthority.Receipt.value).mapError Error.start) t := by
     unfold NamedCapacity.begin beginUsing
-    rw [ExceptT.run_bind]
-    erw [EIO.bind_of_ok _ (NamedCapacity.checkedReceipt same decoded claimant receipt)]
-    dsimp only [ExceptT.bindCont]; rw [ExceptT.run_bind]; erw [ExceptT.run_lift]
-    rw [map_eq_pure_bind, bind_assoc]
-    erw [EIO.bind_of_ok _ dispatch]
-    simp [Endpoint.claimant, claimant, Checked.start]
-    exact EIO.map_ok_iff.mpr ⟨_, response, rfl⟩
+    rw [EIO.bind_of_ok _ (NamedCapacity.checkedReceipt same decoded claimant receipt)]
+    dsimp only; rw [EIO.bind_of_ok _ dispatch]
+    simp only [Endpoint.claimant, claimant, Checked.start, beq_self_eq_true, Bool.true_and, ↓reduceIte, bind_assoc, pure_bind]
+    rw [EIO.bind_of_ok _ response, EIO.pure_eq]
   refine ⟨u, opened, ⟨same, claimant, _, _, receipt, dispatch, response⟩, sent, ?_⟩
   unfold advanceWithPolicy; erw [EIO.bind_of_ok _ opened]; dsimp only; erw [EIO.bind_of_ok _ sent]
-  cases answer <;> simp [Except.mapError, Except.map, EIO.pure_eq, EIO.throw_eq]
+  cases answer <;> rfl
 
 /-- A successful held callback need not contain a Start: a concurrent
-change of dispatch suffices even for the original open journal. -/
+change of dispatch suffices even when the journal did not know this attempt. -/
 public theorem changed_dispatch
     (decoded : NamedCapacity.interpret call.request.descriptor = .ok work)
     (same : work.authority = id.val) (claimant : call.request.claimant = route.claimant)
@@ -134,13 +151,11 @@ public theorem changed_dispatch
       .ok (some (.recorded (.granted assignment))) v)
     (gone : store.authority.dispatch call.key v = .ok none w) :
     NamedCapacity.begin store (.bound route) call u = .ok (.error .notDispatched) w ∧
-    advanceWithPolicy decode store (.bound route) call assignment quiet false none a = .ok () w := by
+    advanceWithPolicy decode store (.bound route) call assignment quiet false none false a = .ok () w := by
   have stopped : NamedCapacity.begin store (.bound route) call u = .ok (.error .notDispatched) w := by
-    unfold NamedCapacity.begin beginUsing; rw [ExceptT.run_bind]
-    erw [EIO.bind_of_ok _ (NamedCapacity.checkedReceipt same decoded claimant receipt)]
-    dsimp only [ExceptT.bindCont]; rw [ExceptT.run_bind]; erw [ExceptT.run_lift]
-    rw [map_eq_pure_bind, bind_assoc]; erw [EIO.bind_of_ok _ gone]
-    simp [ExceptT.run_throw, EIO.pure_eq]
+    unfold NamedCapacity.begin beginUsing
+    rw [EIO.bind_of_ok _ (NamedCapacity.checkedReceipt same decoded claimant receipt)]
+    dsimp only; rw [EIO.bind_of_ok _ gone]; exact EIO.pure_eq _ w
   refine ⟨stopped, ?_⟩
   unfold advanceWithPolicy; erw [EIO.bind_of_ok _ opened]; dsimp only; erw [EIO.bind_of_ok _ stopped]
   exact EIO.pure_eq _ w
@@ -161,15 +176,13 @@ public theorem start_within (old fresh : Sweep Nat) (key : Nat)
       work.operation w = .ok reply t) :
     ∃ i ≤ Hydra.CausalAdmission.Held.budget key old fresh, ∃ u reply t,
       NamedCapacity.Sent store route call work assignment reply u t ∧
-      advanceWithPolicy decode store (.bound route) call assignment quiet false none (step i) =
-        match reply with
-        | .ok _ => .ok () t
-        | .error _ => .error (IO.userError "could not obtain the original evaluator Start observation") t := by
+      advanceWithPolicy decode store (.bound route) call assignment quiet false none false (step i) =
+        finish (reply.map JournalAuthority.Receipt.value) t := by
   obtain ⟨n, m, empty, prior, prefixPages, hit, bound⟩ := old.held_revisit fresh key low visible
   obtain ⟨w, ready⟩ := service n empty prior m prefixPages hit
   obtain ⟨reply, t, response⟩ := responds w
   obtain ⟨u, _, sent, _, done⟩ := ready.start response
-  refine ⟨_, bound, u, reply, t, sent, ?_⟩; cases reply <;> exact done
+  exact ⟨_, bound, u, reply, t, sent, done⟩
 
 end Hydra.Controller.NamedEvaluationConsumer
 

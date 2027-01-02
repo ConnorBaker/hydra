@@ -7,24 +7,22 @@ import HydraQueueNix.NamedPlacement.Offer
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraTestSupport.Assertions
+import HydraTestSupport.Net
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
-open Hydra.Evaluator Std.Async Std.Net
+open Hydra.Evaluator
 open NamedEvaluationMaterialization.Postgres
-open Hydra.TestSupport (check)
+open Hydra.TestSupport (check withLoopbackListener freeLoopbackPort)
 
 private structure Producer where
   file : System.FilePath
   authority : JournalAuthority.Id
   port : UInt16
 
+private def Producer.address (p : Producer) : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", p.port, 5000⟩
+
 private def provision (evaluator psql producer : String) (dir : System.FilePath)
-    (target : Sql.Postgres.ServiceTarget) (profile : Profiles.Profile) : IO Producer := do
-  let socket ← TCP.Socket.Server.mk
-  let port ← try
-    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    pure (← socket.getSockName).port
-  finally socket.close
+    (target : Sql.Postgres.ServiceTarget) (profile : Profiles.Profile) (port : UInt16) : IO Producer := do
   let file := dir / (target.service ++ ".json")
   let settings := Json.mkObj [("profiles", toJson #[profile]), ("iets", toJson producer),
     ("psql", toJson psql), ("postgresJournal", (toJson target).setObjVal! "epoch" (toJson 0))]
@@ -34,15 +32,14 @@ private def provision (evaluator psql producer : String) (dir : System.FilePath)
   IO.FS.writeFile file (settings.setObjVal! "prelaunchAuthority" (toJson authority.val)).compress
   return ⟨file, authority, port⟩
 
-private def withProducer (evaluator : String) (p : Producer) (use : IO Unit) : IO Unit := do
-  let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", p.port, 5000⟩
+private def withProducer (evaluator : String) (p : Producer) (use : IO α) : IO α := do
   let child ← IO.Process.spawn {
     cmd := evaluator,
     args := #["--serve-postgres", p.file.toString, s!"127.0.0.1:{p.port}"]}
   try
     for _ in [:100] do
       if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
-      if (← Hydra.Evaluator.Grpc.readPageAtAuthority address p.authority ⟨101, 0⟩ 0 1).isOk then
+      if (← Hydra.Evaluator.Grpc.readPageAtAuthority p.address p.authority ⟨101, 0⟩ 0 1).isOk then
         return ← use
       IO.sleep 40
     throw (IO.userError "evaluator readiness timeout")
@@ -65,8 +62,10 @@ def main (args : List String) : IO Unit := do
   let sql := fun name query => ((service name).connection psql).transaction query true
   let release := directory / "release.nix"
   let profile : Profiles.Profile := {key := "source", source := release.toString}
-  let old ← provision evaluator psql producer directory (service "original") profile
-  let next ← provision evaluator psql producer directory (service "successor") profile
+  -- Both listeners run concurrently in the drain control.
+  let (first, second) ← withLoopbackListener 1 fun _ port => do return (port, ← freeLoopbackPort)
+  let old ← provision evaluator psql producer directory (service "original") profile first
+  let next ← provision evaluator psql producer directory (service "successor") profile second
   let cpu : ResourceReservation.Charge := ⟨"cpu", 1⟩
   let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[cpu]⟩
   let rule : NamedEvaluationMaterialization.Rule :=
@@ -88,8 +87,9 @@ def main (args : List String) : IO Unit := do
   let endpoint := Json.mkObj [("authority", toJson next.authority.val), ("host", "127.0.0.1"),
     ("port", toJson next.port.toNat), ("maxConcurrent", toJson 1)]
   let operator := ordinary.setObjVal! "managedSuccessor" endpoint
-  let policy := operator.setObjVal! "managedSuccessorPolicy"
-    (Json.mkObj [("repair", toJson true), ("autoSelect", toJson false), ("autoSettle", toJson false)])
+  let polling (autoSelect : Bool) := operator.setObjVal! "managedSuccessorPolicy"
+    (Json.mkObj [("repair", toJson true), ("autoSelect", toJson autoSelect), ("autoSettle", toJson false)])
+  let policy := polling false
   let path := (directory / "operator.json").toString
   let roster := (directory / "poll.json").toString
   let crossed := (directory / "crossed.json").toString
@@ -132,8 +132,11 @@ def main (args : List String) : IO Unit := do
             historyEpoch := some (← Hydra.Web.Jobsets.freshEpoch true)}
   let registered := service.withField "evaluationPlacement" (toJson placement) fun json =>
     discard (EvaluationEnrollment.Schedule.decode json)
-  let .accepted trigger false ← registered.register ("demo", "ci") "ready" false
-    | throw (IO.userError "registration failed")
+  let register (name : String) := do
+    let .accepted run false ← registered.register ("demo", "ci") name false
+      | throw (IO.userError s!"{name}: registration failed")
+    return run
+  let trigger ← register "ready"
   let invocation := trigger.attempt.invocation
   let entry := Json.mkObj [("trigger", "ready"), ("request", toJson invocation), ("generation", "0"),
     ("frontier", toJson 1), ("nextAttempt", "1"), ("nextOperation", "9"),
@@ -145,8 +148,9 @@ def main (args : List String) : IO Unit := do
     ("entries", toJson #[entry])]
   let request := directory / "request.json"
   IO.FS.writeFile request manifest.compress
-  let held := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
-      WHERE request_id = {invocation} AND held"
+  let heldFor := fun (key : UInt64) => sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
+      WHERE request_id = {key} AND held"
+  let held := heldFor invocation
   let children := sql "managed" "SELECT count(*) FROM hydra_realization_registration.bindings"
   let attempts := sql "successor" "SELECT count(*) FROM hydra_evaluation_journal.attempts"
   let tickets := sql "ledger" "SELECT count(*) FROM hydra_resource_reserved.successor_selection"
@@ -208,8 +212,7 @@ def main (args : List String) : IO Unit := do
     check (!saved.isEmpty && (← scan).endsWith "transferred\n" && (← delivery) == saved &&
         (← holds) == "0:true,1:true")
       "completed ticket changed on replay"
-    let .accepted other false ← registered.register ("demo", "ci") "ordinary" false
-      | throw (IO.userError "second registration failed")
+    let other ← register "ordinary"
     withProducer evaluator old do
       let mut observed := false
       -- Even with the two prior holds occupying the old held_cursor window,
@@ -223,43 +226,41 @@ def main (args : List String) : IO Unit := do
       check (observed && (← children) == "2" && (← held) == "2" && (← attempts) == "1" &&
         (← tickets) == "1" && (← delivery) == saved)
         "ordinary visit lost progress or touched the transferred holds"
-    -- Item #5B: Automatic in-flight Iets successor routing ("auto-select-group")!
-    -- Install an auto-select-group roster while the original evaluator is still healthy,
-    -- let a new trigger commit its prefix report (frontier = 1), then kill the original
-    -- evaluator and verify the reconciler automatically reserves, verifies, and delivers
-    -- the successor onto the surviving authority without any manual request file.
+    -- Auto-route only after the original commits an unselected prefix.
     let autoRoster := (directory / "auto-roster.json").toString
-    let rosterJson ← IO.ofExcept (Json.parse (← IO.FS.readFile roster))
-    IO.FS.writeFile autoRoster
-      (rosterJson.setObjVal! "managedSuccessorPolicy"
-        (Json.mkObj [("repair", toJson true), ("autoSelect", toJson true), ("autoSettle", toJson false)])).compress
+    IO.FS.writeFile autoRoster (polling true).compress
     let autoScan := command #["--visit-roster", autoRoster]
-    IO.FS.removeFile (directory / "release.nix.successor")
-    withProducer evaluator old do
-      let .accepted autoTrig false ← registered.register ("demo", "ci") "auto" false
-        | throw (IO.userError "third registration failed")
-      let autoInv := autoTrig.attempt.invocation
-      let autoCheckpoint := sql "ledger"
-        s!"SELECT count(*) FROM hydra_resource_reserved.report_cursor WHERE request_id = {autoInv} AND frontier = 1"
-      for _ in [:8] do
+    let continuation := directory / "release.nix.successor"
+    let checkpoint (inv : UInt64) := sql "ledger"
+      s!"SELECT count(*) FROM hydra_resource_reserved.report_cursor WHERE request_id = {inv} AND frontier = 1
+        AND total IS NULL AND pending IS NULL AND outcome IS NULL"
+    let awaitPrefix (inv : UInt64) (expected turns : Nat) := do
+      for _ in [:turns] do
         discard <| autoScan
-        if (← autoCheckpoint) == "1" then break
-      check ((← autoCheckpoint) == "1" && (← children) == "2")
+        if (← checkpoint inv) == "1" then break
+      check ((← checkpoint inv) == "1" && (← children) == toString expected && (← heldFor inv) == "1")
         "missing in-flight prefix report on original evaluator for auto-route trigger"
-    -- Original evaluator is now DEAD (host + disk lost mid-evaluation!).
-    -- Without any manual request.json or --reserve-managed-successors, auto-select-group
-    -- automatically derives the deterministic assignment-1 successor on `next`, verifies
-    -- the retained prefix, accepts the selection, and enrolls child #3!
-    IO.FS.writeFile (directory / "release.nix.successor") "ready"
-    withProducer evaluator next do
-      let mut delivered := false
+    let route (inv : UInt64) (expected transfers : Nat) (draining : Bool) : IO Unit := do
+      let mut refused := false
       for _ in [:10] do
         let res ← invoke #["--visit-roster", autoRoster]
-        if res.exitCode == 0 && res.stdout.endsWith "transferred\n" && (← children) == "3" then
-          delivered := true
-          break
-      check (delivered && (← children) == "3" && (← attempts) == "2" && (← tickets) == "2")
-        "auto-select-group did not automatically route in-flight evaluation to surviving successor"
+        if !res.stdout.startsWith s!"invocation {inv} advanced\n" then continue
+        if res.stderr.contains s!"held evaluation {inv}:0:{placement.operation}: could not obtain the original evaluator Start observation" then
+          refused := true
+        if res.exitCode == 0 && res.stdout.endsWith "transferred\n" && (← children) == toString expected then
+          check ((!draining || refused) && (← attempts) == toString transfers &&
+            (← tickets) == toString transfers && (← heldFor inv) == "2") "wrong successor, missing refusal or lost hold"
+          return
+      throw (IO.userError "auto-select-group did not automatically route in-flight evaluation to surviving successor")
+    IO.FS.removeFile continuation
+    let autoInv ← withProducer evaluator old do
+      let run ← register "auto"
+      awaitPrefix run.attempt.invocation 2 8
+      return run.attempt.invocation
+    -- The original listener is offline; no manual reservation.
+    IO.FS.writeFile continuation "ready"
+    withProducer evaluator next do
+      route autoInv 3 2 false
       -- Re-invoking --auto-route-successor is strictly idempotent ("existing").
       let idem ← command #["--auto-route-successor", path, "auto"]
       check (idem.trimAscii.toString == "existing")
@@ -308,8 +309,7 @@ def main (args : List String) : IO Unit := do
     -- 5. H8 pre-Start regression under autoSelect=true while both `auto` holds remain in place:
     --    a newly submitted trigger must defer cleanly (exit 0, no P0001) before its first Start.
     --    Run before registering `pending0` so `autoFollow` claims the 6th CPU slot directly.
-    let .accepted autoFollow false ← registered.register ("demo", "ci") "auto-follow" false
-      | throw (IO.userError "fourth registration failed")
+    let autoFollow ← register "auto-follow"
     withProducer evaluator old do
       let mut observed := false
       for _ in [:10] do
@@ -321,8 +321,7 @@ def main (args : List String) : IO Unit := do
       check (observed && (← children) == "4")
         "autoSelect pre-Start trigger did not advance cleanly while prior transfer holds remained"
     -- 6. Negative counterexamples fail closed.
-    let .accepted _ false ← registered.register ("demo", "ci") "pending0" false
-      | throw (IO.userError "fifth registration failed")
+    let pending ← register "pending0"
     check ((← Successor.Observation.inspectAnyGroup link render scope "pending0".toUTF8
         c.evaluationPlacement old.authority).isNone)
       "expected none for unreserved grouped trigger"
@@ -337,8 +336,7 @@ def main (args : List String) : IO Unit := do
     -- 1. Negative control: --retire-grouped-predecessor --predecessor-quiescent against
     --    an offline/unreachable predecessor MUST refuse and leave holds intact.
     let savedDeliveries ← delivery
-    let autoHeld := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
-      WHERE request_id = {itemAuto.origin.attempt.invocation} AND held"
+    let autoHeld := heldFor itemAuto.origin.attempt.invocation
     check ((← autoHeld) == "2") "expected 2 held grants on auto trigger before H8 settlement"
     refuse #["--retire-grouped-predecessor", path, "auto", "--predecessor-quiescent"]
     check ((← autoHeld) == "2") "unreachable predecessor retirement released a hold"
@@ -374,8 +372,7 @@ def main (args : List String) : IO Unit := do
     check ((← children) == "4" && (← tickets) == "2" && (← delivery) == savedDeliveries)
       "H8 settlement/retirement altered ticket, child count, or delivery"
     -- 4. Returning sealed predecessor on "ready" retires cleanly via --predecessor-quiescent.
-    let readyHeld := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
-      WHERE request_id = {itemReady.origin.attempt.invocation} AND held"
+    let readyHeld := heldFor itemReady.origin.attempt.invocation
     withProducer evaluator next do
       let sReady ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "ready"]))
       check ((sReady.getObjValAs? String "status").toOption == some "settled" &&
@@ -388,7 +385,44 @@ def main (args : List String) : IO Unit := do
           (rReady.getObjValAs? String "mode").toOption == some "journal-quiescent")
         s!"unexpected journal-quiescent retirement reply: {rReady.compress}"
     check ((← readyHeld) == "0") "expected ready holds released after settlement + journal-quiescent retirement"
+    -- A live, draining listener serves the exact open attempt but refuses Start.
+    let key := pending.attempt.invocation
+    IO.FS.removeFile continuation
+    withProducer evaluator old do
+      -- Three turns of the five-row roster allow a realization page first,
+      -- an evaluation grant, then a report committed after its Start reply.
+      awaitPrefix key 4 15
+      let .ok state ← Hydra.Evaluator.Grpc.Start.inspectListenerOn old.address (some old.authority.val) (some 0)
+        | throw (IO.userError "missing original listener")
+      let .ok drained ← Hydra.Evaluator.Grpc.Start.drainListenerOn old.address (some old.authority.val) (some 0)
+          (some state.listenerInstance) | throw (IO.userError "could not drain the original listener")
+      check (drained.draining && drained.activeAttempts.contains pending.attempt) "drain lost the active producer"
+      let original := pending.binding.producer
+      let some op := original.operation | throw (IO.userError "missing original operation")
+      let .error (.status status) ← Hydra.Evaluator.Grpc.Start.startAtAuthorityOn old.address old.authority
+          ⟨pending.attempt, original.profile⟩ original.journalSource op | throw (IO.userError "drain accepted Start")
+      check (status.code == .unavailable && status.message == "evaluator listener is draining") "unexpected refusal"
+      let readable := do
+        let .page page ← (Hydra.Evaluator.Grpc.readerAtAuthority old.address old.authority).reader.readPage pending.attempt 0 2
+          | throw (IO.userError "missing open binding while draining")
+        check (page.attempt == pending.attempt && page.source == original.reportSource && page.start == 0 &&
+          page.reports.size == 1 && page.terminal.isNone) "expected the original open prefix"
+      readable
+      -- Five registrations; passive and automatic scans share the installed roster.
+      -- An unselected prefix alone is not a failover signal.
+      let mut waited := false
+      for _ in [:5] do
+        if (← scan) == s!"invocation {key} advanced\npending\n" then
+          waited := true
+          break
+      check (waited && (← checkpoint key) == "1" && (← heldFor key) == "1" && (← tickets) == "2")
+        "passive visit replaced or failed the producer"
+      IO.FS.writeFile continuation "ready"
+      withProducer evaluator next do
+        route key 5 3 true
+        readable
+        discard <| checkTransfer "pending0" 1 next.authority.val
   finally
     IO.FS.writeFile release "done"
-  IO.println "Grouped roster repaired an accepted transfer offline, served the next original trigger, auto-routed an in-flight failure to its successor, and settled/retired both H8 holds"
+  IO.println "Grouped roster repaired offline, served new work, settled both H8 holds and auto-routed offline and draining listeners"
 

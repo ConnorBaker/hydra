@@ -237,7 +237,7 @@ Successful grouped registration exposes the original binding and the ordered wri
 :::
 
 :::definition "open-producer-holds" (parent := "recovery-evaluation") (uses := "grouped-child-binding") (tags := "open-obligation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.BeforeReport, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.OpenRetention, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.PriorHolds, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.FirstDelivery")
-*Open.* Do not infer death from silence after Start, Begin or first selection. Check the exact old holds while new work progresses under available capacity. A child may succeed while the original producer still requires a charge.
+*Open.* Do not infer death from silence after Start, Begin or first selection. An ordinary, non-probing visit to an open, bound attempt does not issue Start. Check the exact old holds while new work progresses under available capacity. A child may succeed while the original producer still requires a charge.
 :::
 
 :::theorem "transfer-prefix-disposition" (parent := "recovery-evaluation") (uses := "pinned-transfer-recovery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Settlement.takeoverPrefix, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Settlement.evidenceRequired, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Settlement.dispositionRequired, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Settlement.emptySuffixAllowed")
@@ -306,11 +306,19 @@ In the positive standby control an advancing grant count requires a designated c
 *Open.* For a fresh grant require some active actor for the chosen claimant at the writer. For a fresh Start require the actual claiming actor at the opening and the exact pending held dispatch. Require activation-specific refusal even for a direct SQL grant. A deferred missing-slot error is not that refusal. Refuse fresh entry after reset without discarding the old held receipt.
 :::
 
-:::theorem "handoff-replay-exclusion" (parent := "recovery-workforce") (uses := "worker-control-exchange, opening-token-replay") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.admitted, Hydra.Agent.ExecutionAuthority.WorkerHandoff.replay_excluded, Hydra.Agent.ExecutionAuthority.WorkerHandoff.RecoveryLift.settled, Hydra.Agent.ExecutionAuthority.WorkerHandoff.stale_retirement")
-Under supervisor wiring and independent insertion history, a consumed claim excludes another fresh Start. Relate the caller’s own settlement to its evidence and debit. A completed phase exchange alone can still describe a stale retirement with capacity held.
+:::definition "scoped-supervisor-wiring" (parent := "recovery-workforce") (uses := "worker-cache-start") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.SupervisorWiring")
+Relate the supervisor returned by opening a scoped pool to its exact admission port, supplied actor and physical boundary. Equal history strings alone would not identify that port.
 :::
 
-:::definition "managed-worker-effects" (parent := "recovery-workforce") (uses := "handoff-replay-exclusion") (tags := "open-obligation") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.SupervisorWiring, Hydra.Agent.ExecutionAuthority.WorkerHandoff.ClaimLift, Hydra.Agent.ExecutionAuthority.WorkerHandoff.RecoveryLift, Hydra.Agent.ExecutionAuthority.WorkerHandoff.ReleaseLift")
+:::theorem "supervisor-claim-port" (parent := "recovery-workforce") (uses := "scoped-supervisor-wiring") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.supervisor_wiring, Hydra.Controller.WarmPool.Postgres.Managed.claimAt_receipt")
+Opening the PostgreSQL supervisor installs that route’s wire history and its actor-indexed claim port, not merely an equal history string. A different claimant is refused locally. A fresh result from the reopened pool requires this actor’s encoded receipt under the fleet guard. Neither equation authenticates the caller or proves that PostgreSQL committed the requested row.
+:::
+
+:::theorem "handoff-replay-exclusion" (parent := "recovery-workforce") (uses := "worker-control-exchange, opening-token-replay, supervisor-claim-port") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.admitted, Hydra.Agent.ExecutionAuthority.WorkerHandoff.replay_excluded, Hydra.Agent.ExecutionAuthority.WorkerHandoff.RecoveryLift.settled, Hydra.Agent.ExecutionAuthority.WorkerHandoff.stale_retirement")
+The opened supervisor supplies the wiring for `admitted`. Given independent insertion history and its correspondence to calls, a consumed claim excludes another fresh Start. Relate the caller’s own settlement to its evidence and debit. A completed phase exchange alone can still describe a stale retirement with capacity held.
+:::
+
+:::definition "managed-worker-effects" (parent := "recovery-workforce") (uses := "handoff-replay-exclusion") (tags := "open-obligation") (lean := "Hydra.Agent.ExecutionAuthority.WorkerHandoff.ClaimHistory, Hydra.Agent.ExecutionAuthority.WorkerHandoff.ClaimLift, Hydra.Agent.ExecutionAuthority.WorkerHandoff.RecoveryLift, Hydra.Agent.ExecutionAuthority.WorkerHandoff.ReleaseLift")
 *Open.* The worker deployment must authenticate the actor and relate insertion, task submission, physical entry, discharge and accounting by invocation. Count effects even when the initiating process cannot return. An unrelated settler’s debit cannot discharge this one.
 :::
 
@@ -382,12 +390,16 @@ With independent cache evidence, the actual publisher and reader are distinct, b
 Which writer may act after promotion?
 :::
 
-:::theorem "stopped-writer-tail" (parent := "recovery-promotion") (uses := "database-failover-refinement") (lean := "Hydra.Persistence.Failover.unanswered_suffix, Hydra.Persistence.Failover.Transfer.retry_at_stop, Hydra.Completion.Promotion.SharedWriter.split_commit, Hydra.Execution.DeployedConformance.CompleteActivation.keeps_commits")
+:::theorem "checked-restart-prefix" (parent := "recovery-promotion") (uses := "database-failover-refinement") (lean := "Hydra.Persistence.Failover.replay_eq, Hydra.Persistence.Failover.Transfer.checkStopped_eq")
+Folding SQL reply and state pairs gives the same history as folding the logical transitions. Carrying the audited prefix through the gate gives exactly the decision of separate prefix, gate and full transfer checks, including on rejection. Keep the stopped writer and the activated image distinct: an unanswered commit can lie beyond the gate. This is an offline checker, not a proof of replication or exclusion.
+:::
+
+:::theorem "stopped-writer-tail" (parent := "recovery-promotion") (uses := "checked-restart-prefix") (lean := "Hydra.Persistence.Failover.unanswered_suffix, Hydra.Persistence.Failover.Transfer.retry_at_stop, Hydra.Completion.Promotion.SharedWriter.split_commit, Hydra.Execution.DeployedConformance.CompleteActivation.keeps_commits")
 A reply gate frozen at 10 can precede a committed but unanswered resolution at 12 and activation at 20. Preserve both images. Matching final per-route observations can still lose transaction grouping. Require the common stopped history before projecting services.
 :::
 
 :::theorem "confirmed-writer-retry" (parent := "recovery-promotion") (uses := "stopped-writer-tail") (lean := "Hydra.Execution.DeployedConformance.Confirmed.original, Hydra.Execution.DeployedConformance.confirmed_refresh, Hydra.Execution.DeployedConformance.recovered_retry, Hydra.Execution.DeployedConformance.no_historical_release")
-Retain the original standby authorization and consumed decision. Fresh confirmation as writer need not reproduce a standby observation. Retry against the recovered history, not a new authorization from an old receipt.
+Retain the original standby authorization and consumed decision. Fresh confirmation as writer need not reproduce a standby observation. The draining source protects the gate prefix even if its writer already observed the full pre-stop history. Retry against the recovered successor, not a new authorization from an old receipt.
 :::
 
 :::theorem "late-publication-effects" (parent := "recovery-promotion") (uses := "destination-publication-authority") (lean := "Hydra.Execution.DeployedConformance.GuardedWrites.no_phantom, Hydra.Execution.DeployedConformance.GuardedWrites.recorded_on_unlock_error, Hydra.Execution.DeployedConformance.old_rename_excluded, Hydra.Execution.DeployedConformance.crossing_unlock_failure")

@@ -2,7 +2,7 @@ import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.JournalAuthority.Wire
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraQueue.NamedEvaluationConsumer
 import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.Journal
 import HydraTestSupport.Assertions
@@ -192,10 +192,21 @@ private def startFirst (c : Case) : IO Unit := do
   grant c.store c.old 0
   let .ok .admitted ← NamedCapacity.begin c.store c.endpoint c.old
     | throw (IO.userError "the control producer was not admitted")
+  -- When still current, even a successful duplicate Start would be a bug.
+  let calls ← IO.mkRef 0
+  let watch := { c.store with
+    authority.lookupGrantReceipt := fun key op request => do
+      calls.modify (· + 1)
+      c.store.authority.lookupGrantReceipt key op request
+    authority.dispatch := fun _ => throw (IO.userError "rechecked dispatch on an open binding") }
+  let route := inject (noFence c.endpoint) fun live => { live with
+    start := fun _ _ _ => throw (IO.userError "replayed Start on an open binding") }
+  NamedEvaluationConsumer.advance executionDecoder watch route c.old 0 noProof true
+  check ((← calls.get) == 1) "expected only the original grant check"
   c.replace
   let some fence := c.endpoint.prelaunch | throw (IO.userError "prelaunch endpoint unavailable")
   let .ok .occupied ← fence c.original | throw (IO.userError "prelaunch erased an actual Start")
-  let .ok .open ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 noProof
+  let .ok .boundOpen ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 noProof
     | throw (IO.userError "an open producer with zero reports allowed settlement")
   let .page page ← c.endpoint.reader.readPage c.original.attempt 0 1
     | throw (IO.userError "the producer binding disappeared")

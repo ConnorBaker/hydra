@@ -31,7 +31,7 @@ public theorem accepted {q : Request} (r : Accepted q) :
 
 section CaptureObservation
 
-variable {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
+variable {config : Config} {policy : Policy} {offers : Capture} {inc : PhaseAdvice.Incumbent offers.snapshot}
   {invocation cut : String} {q : Request}
 
 /-- Preserve every captured coordinate including the resolved grant,
@@ -44,7 +44,7 @@ public theorem captured (made : request? config policy offers inc invocation cut
         (row.item.grant.request.claimant, row.item.root) := by
   obtain ⟨order, scope⟩ := accepted r
   simp [request?, Option.bind_eq_some_iff] at made
-  obtain ⟨_, _, _, batch, _, _, rfl⟩ := made
+  obtain ⟨_, _, batch, _, _, rfl⟩ := made
   refine ⟨rfl, ?_⟩
   intro row hr
   have mem : row.item ∈ batch.map item := by
@@ -67,6 +67,18 @@ variable {q : Request} (rows : Accepted q)
 The surrounding window may still refuse the result. -/
 public def selectPlan (inc : Snapshot.Plan) (limit budget : Nat) : Option Snapshot.Plan := do
   let groups ← choices q.scope.snapshot inc limit budget
-  choose rows groups inc
+  chooseWith rows groups inc fun p => (q.scope.snapshot.validate p).isOk
+
+/-- Using one schema check inside pricing has the same result as testing
+all assignments against the full snapshot, even on malformed input. -/
+private theorem choose_eq (groups : List (List Snapshot.Selection)) (inc : Snapshot.Plan) :
+    choose rows groups inc = chooseWith rows groups inc (fun p => (q.scope.snapshot.validate p).isOk) := by
+  unfold choose; dsimp only
+  split <;> rename_i h <;> apply congrArg (chooseWith rows groups inc) <;> funext candidate <;>
+    rw [Snapshot.validate_eq_fast] <;> unfold validateFast <;> split <;> rename_i g
+  all_goals cases g.symm.trans h
+  · rfl
+  cases id : candidate.snapshotId == q.scope.snapshot.id <;> simp [bne, id] <;>
+    first | rfl | (split <;> simp_all <;> rfl)
 
 end Hydra.Controller.Planning.WorkerLocality.Roster

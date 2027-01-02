@@ -22,10 +22,9 @@ public def item {offers : Capture} {policy : Policy} (t : Target offers policy) 
 Use one profile at each receiver. A missing or unsupported comparison
 leaves the checked incumbent in force. -/
 public def request? (config : Config) (policy : Policy) (offers : Capture)
-    (incumbent : Snapshot.Plan) (invocation cut : String) : Option Request := do
+    (incumbent : PhaseAdvice.Incumbent offers.snapshot) (invocation cut : String) : Option Request := do
   guard (config.validate policy).isOk
   guard (Grouped.validate policy).isOk
-  guard (offers.snapshot.validate incumbent).isOk
   let batch ← targets config policy offers incumbent
   let q : Request := ⟨⟨offers.snapshot, invocation, cut⟩, batch.map item⟩
   guard q.valid

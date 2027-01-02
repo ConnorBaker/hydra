@@ -85,8 +85,8 @@ public structure Config where
   group : Roster.Group.Config
   /-- The sole replacement journal on this traversal. -/
   target : JournalAuthority.Id
-  /-- Automatically reserve an in-flight assignment-1 successor when the
-  original evaluator is unreachable after committing prefix reports. -/
+  /-- Probe the original Start route even after a successful open read.
+  A refusal can trigger automatic reservation on an eligible prefix. -/
   autoRoute : Bool := false
   /-- Automatically settle a delivered assignment-1 successor once it seals
   and is quiescent, independently of assignment-0 predecessor retirement. -/
@@ -129,7 +129,7 @@ private def isOriginalUnreachable (err : IO.Error) : Bool :=
 
 private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
     (route : Protected ε id) (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
-    (sawUnreachable : IO.Ref Bool) : IO Unit := do
+    (autoRoute : Bool) (sawUnreachable : IO.Ref Bool) : IO Unit := do
   let e := l.evaluator
   let c := e.config
   let routes := #[Endpoint.bound route]
@@ -144,16 +144,17 @@ private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
     unless row.assignment == 0 do throw (IO.userError "unsupported grouped evaluator assignment")
     if (← hint l row.call).isSome then return
     try
-      NamedEvaluationConsumer.Postgres.visit e.source e.writer c routes decode quiescent store row
+      -- A draining listener can still serve the prefix but refuse the exact Start.
+      NamedEvaluationConsumer.Postgres.visitWithPolicy e.source e.writer c routes decode quiescent store row
+        .legacy (probeBoundOpen := autoRoute)
     catch err =>
       if isOriginalUnreachable err then sawUnreachable.set true
       throw err) verify true
 
-/-- Visit one token from the authenticated window. No replacement is
-reserved here unless `autoRoute` is enabled and the original evaluator
-transport is unreachable. An accepted selection can be recovered with both
-producers offline, including after an intervening terminal decision. With
-`autoSettle` disabled, this repair leaves both evaluator holds alone. -/
+/-- Visit one token from the authenticated window. Only `autoRoute` can
+reserve on an original route failure, including a Start refusal. An accepted
+selection can be recovered with both producers offline, even after a terminal
+decision. With `autoSettle` disabled, repair leaves both holds alone. -/
 public def runOnce (c : Config) (render : Render) {original target : JournalAuthority.Id}
     (source : Protected ε original) (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
@@ -186,7 +187,7 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
       repair := fun d => discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
       afterDelivery := afterDelivery }
     let runReconcile := Reconciliation.poll actions <| Reconcile.visitOriginal l render g.scope token g.placement source
-      (originals l source decode quiescent sawUnreachable) mkRender groupBudget groupService
+      (originals l source decode quiescent c.autoRoute sawUnreachable) mkRender groupBudget groupService
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)

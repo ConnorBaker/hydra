@@ -505,7 +505,7 @@ private def forecastGuards (directory : System.FilePath) : IO Unit := do
   let id := Planning.requestId key
   let hard : Hydra.Scheduler.Snapshot := ⟨"present", #[⟨"slots", 1, 0⟩],
     #[⟨id, .evaluation, #[⟨"a", "A", #[1]⟩, ⟨"b", "B", #[1]⟩]⟩]⟩
-  let incumbent ← IO.ofExcept hard.plan
+  let incumbent ← IO.ofExcept (Hydra.Scheduler.PhaseAdvice.firstFit hard)
   let shifted : Hydra.Scheduler.Snapshot.Plan := ⟨hard.id, #[⟨id, .evaluation, ⟨"b", "B", #[1]⟩⟩]⟩
   let data := Json.mkObj [("resources", toJson #[dimension "cpu" 7]),
     ("offers", toJson #[evaluationCharge key "a" #[2], evaluationCharge key "b" #[1]])]
@@ -532,7 +532,7 @@ private def forecastGuards (directory : System.FilePath) : IO Unit := do
     if calls == 1 && !(input.getObjVal? "validUntilMs").isOk then
       expect (!(← readClock.get)) "static forecast consulted the clock"
     let expected := if change then (shifted, some Hydra.Scheduler.PhaseAdvice.Effect.changed)
-      else (incumbent, some .unavailable)
+      else (incumbent.val, some .unavailable)
     expect ((← seen.get) == calls && advice.result == expected)
       s!"unexpected guard result at {repr before} → {repr after} for {input.compress}"
   -- Without an expiry, origin is metadata for offline projection.

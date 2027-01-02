@@ -13,6 +13,8 @@ adopts explicit [pinned SQLite retirement](../manual/HydraDocs/Deployment/Queue.
 and the locked-tag PostgreSQL replay variant. The [wait register](postgres-progress.md) distinguishes rejected
 optimizations from the reproduced launch-store reopen cycle (L10). Neither route loss nor a read-only proposal observation authorizes withdrawal.
 
+The [L5](postgres-progress.md#l4-and-l5--waiting-for-a-writer-versus-losing-its-reply), [L6](postgres-progress.md#l6-and-l7--recovery-cuts) and [L14](postgres-progress.md#l14--returned-actor-did-not-identify-the-inserted-occurrence) entries distinguish a consumed execution claim, an interrupted copy and a changed insertion. The [operator procedure](../manual/HydraDocs/Deployment/Queue.lean#L126) requires the original admitted supervisor and protected boundary. [Restart evidence](../manual/HydraDocs/Deployment.lean#L287) now ties recovery and progress to one successor. Forecast comparisons validate the full projected reply before extracting the hard prefix. A grouped PostgreSQL observation shares one generation header; an earlier assignment retains its own charge.
+
 ## Horizontal reductions since Campaign 30
 
 Follow the observation across its producers, adapters, consumers and laws. Compare the cost of the whole
@@ -27,10 +29,10 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
 - [Reservation and completion](../manual/HydraDocs/Implementation/Completion.lean#L85): retirement and
   comparison are alternatives for one immutable operation binding. A row before commit is insufficient.
   Check the native commit result or the adapter's final confirmation; recover uncertain effects by identity.
-- [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L111):
+- [Journal ranges and resource dimensions](../manual/HydraDocs/Implementation/Evaluation.lean#L116):
   the request determines the response type. Validate the wire kind, position and byte bounds separately.
   Reindex charges by name without equating absence to an explicit zero.
-- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L168): an acquisition must refer to
+- [Worker recovery](../manual/HydraDocs/Implementation/Workers.lean#L173): an acquisition must refer to
   the held winner and exact occurrence. It does not establish physical entry, exit or release.
 
 - [Registry ownership](../manual/HydraDocs/Recovery.lean#L115): check the ordered assignment per shared
@@ -45,15 +47,15 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
 
 - [Nix documents](../manual/HydraDocs/Implementation/Stores.lean#L85): preserve duplicates when indexing. The CLI reads the first;
   checked evidence requires exactly one. Keep the original work and document together through terminal replay.
-- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L132):
+- [Wire interpretation](../manual/HydraDocs/Implementation/Transports.lean#L67) and [authority replies](../manual/HydraDocs/Implementation/Workers.lean#L133):
   interpret checked fields once. A command fixes the reply type, not the peer, invocation or commitment.
-- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L136): share a winner only inside one generation snapshot.
+- [Grouped placement](../manual/HydraDocs/Implementation/Workers.lean#L137): share a winner only inside one generation snapshot.
   Keep each comparison and hold, and check the later success receipt independently.
 
 - [Direct first fit](../manual/HydraDocs/Implementation/Placement.lean#L98) and [ordered worker requests](../manual/HydraDocs/Implementation/Stores.lean#L89):
   share the checked ordered observation, not a matrix of mostly zero charges or a repeated set conversion.
   Keep advisory prices, malformed-input behavior, and independent destination checks.
-- [Serial capture and raw journal batching](../manual/HydraDocs/Implementation/Evaluation.lean#L103): a stream callback
+- [Serial capture and raw journal batching](../manual/HydraDocs/Implementation/Evaluation.lean#L104): a stream callback
   needs its own receipt. The overlap law is about final state and contents at one history, not isolation.
 - [PostgreSQL waits and transfer recovery](../manual/HydraDocs/Deployment/Queue.lean#L109): distinguish a detected
   cycle, a waiter, a stale progress report and a committed but interrupted producer. Expansion remains fenced.
@@ -67,7 +69,7 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   not an independent interpretation of the event. Keep segmented names and sibling outputs distinct in
   task, priority, attempt and subscriber maps. Serialized durable keys and historical assessments remain
   separate compatibility boundaries.
-- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L114): a successful
+- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L116-L126): a successful
   live batch returns exact first calls from its own capture. Reuse that fact for fresh decisions on a full
   inventory. Recover pending calls against the complete binding; pages need an independent point read even
   for fresh work. The grant must still check its own authority. A missing receipt is not retirement.

@@ -152,6 +152,21 @@ private def sameMachine : Except String PhaseAdvice.Effect := do
 
 #guard sameMachine = .ok .changed
 
+-- No hard dimensions: truncating first would hide a forged forecast.
+private def suffixOnly (units : Nat) : Except String PhaseAdvice.Effect := do
+  let only := { evaluate with charges := #[] }
+  let snapshot : Snapshot := ⟨hard.id, #[], #[⟨"evaluate", .evaluation, #[only]⟩]⟩
+  let comparison ← PhaseAdvice.prepare snapshot (← snapshot.plan)
+    ⟨hard.id, #[⟨"predicted", 2, 0⟩], fun _ _ => some #[1]⟩
+  let some projected := comparison.projection | throw "missing single forecast dimension"
+  let reply := { only with charges := #[units] }
+  return (PhaseAdvice.finishObserved comparison (some ⟨projected.id, #[⟨"evaluate", .evaluation, reply⟩]⟩)).2
+
+#guard suffixOnly 1 = .ok .preserved
+#guard suffixOnly 0 = .ok .declined
+#guard !({ hard with requests := #[⟨"evaluate", .evaluation,
+  #[evaluate, { evaluate with charges := #[0, 1] }]⟩] } : Snapshot).check.isOk
+
 -- Both jobs require a common path and a private path of equal size.
 -- Both stores lack either the common path or the two private paths.
 -- Only job two needs an extra 128 bytes already registered on B.

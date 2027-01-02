@@ -7,7 +7,8 @@ public import HydraEvaluation.IetsInventoryProfile
 public import HydraEvaluationNixCache.IetsInventoryLive
 import HydraEvaluationNixCache.IetsBackend
 import HydraEvaluationNixCache.NixEvalJobs
-import Std.Data.ExtTreeMap
+import HydraFoundation.Distinct
+import Std.Data.ExtDTreeMap
 import Std.Sync.Mutex
 
 /-! Static evaluation profiles for a trusted worker. A request selects a named
@@ -44,9 +45,58 @@ public abbrev CaptureResult := Except Capture.Error (Capture.Result (Except Iets
 Only that owner can return a fresh begin and continue into the producer. -/
 public abbrev ManagedStart := Attempt → Profile → String → ByteArray → IO BeginResult
 
-private structure MixedProfile where
-  mode : IetsInventoryProfile.Mode
-  command : IetsInventoryLive.Command mode.geometry
+private abbrev LocalCapture := Writer ByteArray ByteArray ByteArray → Attempt → ByteArray → BaseIO CaptureResult
+
+/-- Only a detached owner needs the original profile. Each local producer
+closes over the checked command, never a journal, attempt or operation. -/
+private inductive Producer (key : String) (binding : ByteArray) where
+  | managed (start : ManagedStart) (profile : Profile) (executable : String)
+      (named : profile.key = key) (checked : ∃ base alt,
+        profile.launchBinding base = .ok (alt, binding) ∧ alt.getD base = executable)
+  | direct (attributed : Bool) (capture : LocalCapture) (checked : ∃ (p : Profile), ∃ base alt,
+      p.key = key ∧ p.launchBinding base = .ok (alt, binding))
+
+private structure Prepared (key : String) where
+  binding : ByteArray
+  producer : Producer key binding
+
+private def Profile.prepare (profile : Profile) (executable : String) (scratch : Option System.FilePath)
+    (managedIets : Option ManagedStart) (route : Option InputStaging.Route) : Except String (Prepared profile.key) := do
+  let stage ← profile.prepareInput route
+  let ⟨(alternate, binding), checked⟩ ← MonadAttach.attach (profile.launchBinding executable)
+  let direct (attributed : Bool) (capture : LocalCapture) : Prepared profile.key :=
+    ⟨binding, .direct attributed capture ⟨profile, executable, alternate, rfl, checked⟩⟩
+  let enabled ← ManagedIets.enabled profile.bindingDescriptor
+  let managed := if enabled then managedIets else none
+  if enabled && managed.isNone then throw "managed evaluator profile requires managedIets"
+  let mut controlled := none
+  if alternate.isNone then
+    controlled ← IetsContext.fromDescriptor profile.bindingDescriptor profile.source
+      executable profile.evaluationArgs scratch
+    if controlled.isSome && managed.isSome then
+      throw "managed local evaluator profile requires a local-store input"
+    if let some mode ← IetsInventoryProfile.ofDescriptor profile.bindingDescriptor then
+      let command ← IetsInventoryLive.prepareCommand mode.chunk ⟨executable⟩ (.file profile.source)
+        profile.evaluationArgs controlled
+      return direct true fun journal attempt source =>
+        command.capture journal (mode.invocation attempt source).producer mode.rowLimit
+    if profile.evaluationArgs.any (fun arg => arg == "--emit-branch-inventory" ||
+        arg.startsWith "--emit-branch-inventory=") then
+      throw "Iets branch inventory requires a bound profile descriptor"
+  if let some start := managed then
+    return ⟨binding, .managed start profile (alternate.getD executable) rfl ⟨executable, alternate, checked, rfl⟩⟩
+  let arguments := profile.evaluationArgs.push profile.source
+  let backend := match alternate with
+    | some path => NixEvalJobs.backend path arguments
+    | none => Iets.backend executable arguments (controlled := controlled)
+  let deterministic ← deterministicReports profile.bindingDescriptor
+  let encoder := if deterministic then IetsJournal.encodeDeterministicReport else IetsJournal.encodeReport
+  -- Only the fresh branch of Capture.run enters this action. Detached owners stage independently.
+  let backend := if route.isNone then backend else { backend with run := fun emit => do
+    try stage catch cause => return .error (.prelaunchRejected cause)
+    backend.run emit }
+  return direct (controlled.isSome || route.isSome) fun journal attempt source =>
+    Capture.run journal attempt source backend encoder IetsJournal.observeTerminal
 
 /-- Snapshot of a single evaluator listener's admission fence and local
 in-process producer state. -/
@@ -74,21 +124,10 @@ private structure LifecycleState where
   pendingStarts : Nat := 0
   active : Array (Attempt × Task Unit) := #[]
 
-private def pruneActive (entries : Array (Attempt × Task Unit)) : IO (Array (Attempt × Task Unit)) :=
-  entries.filterM fun (_, task) => return !(← IO.hasFinished task)
-
-private def observeLifecycle (st : LifecycleState) : ListenerObservation :=
-  ⟨st.draining, st.pendingStarts, st.active.map Prod.fst⟩
-
 /-- The fixed profile inventory and its local capture tasks. -/
 public structure Service where
   private mk ::
-  private profiles : Std.ExtTreeMap String Profile compare
-  private controlled : Std.ExtTreeMap String IetsContext.Launch compare
-  private managed : Std.ExtTreeMap String ManagedStart compare
-  private staging : Std.ExtTreeMap String (IO Unit) compare
-  private mixed : Std.ExtTreeMap String MixedProfile compare
-  private executable : String
+  private profiles : Std.ExtDTreeMap String Prepared compare
   private journal : Writer ByteArray ByteArray ByteArray
   private lifecycle : Std.Mutex LifecycleState
   private observeCapture : Attempt → CaptureResult → BaseIO Unit
@@ -103,40 +142,23 @@ public def prepareService (executable : String)
     (inputStaging : Array InputStaging.Route := #[]) : IO (Writer ByteArray ByteArray ByteArray → IO Service) := do
   unless (System.FilePath.mk executable).isAbsolute do
     throw (IO.userError "evaluation profile worker requires an absolute Iets executable path")
-  let mut byKey : Std.ExtTreeMap String Profile compare := {}
-  let mut controlled : Std.ExtTreeMap String IetsContext.Launch compare := {}
-  let mut managed : Std.ExtTreeMap String ManagedStart compare := {}
-  let mut staging : Std.ExtTreeMap String (IO Unit) compare := {}
-  let mut mixed : Std.ExtTreeMap String MixedProfile compare := {}
+  -- First occurrence wins during profile validation. Count matched *profiles*,
+  -- not route keys, to reject duplicates or unknowns only after this pass.
+  let routes := inputStaging.lookupByKey InputStaging.Route.profile profiles.size
+  let mut byKey : Std.ExtDTreeMap String Prepared compare := {}
+  let mut staged := 0
   for profile in profiles do
     unless validKey profile.key && !profile.source.trimAscii.isEmpty && !profile.source.startsWith "-" do
       throw (IO.userError "invalid evaluation profile key or source")
     if byKey.contains profile.key then
       throw (IO.userError s!"duplicate evaluation profile {repr profile.key}")
-    byKey := byKey.insert profile.key profile
-    let route := inputStaging.find? (·.profile == profile.key)
-    let prepare ← IO.ofExcept (profile.prepareInput route)
-    if route.isSome then staging := staging.insert profile.key prepare
-    let (alternate, _) ← IO.ofExcept (profile.launchBinding executable)
-    if ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) then
-      let some start := managedIets | throw (IO.userError "managed evaluator profile requires managedIets")
-      managed := managed.insert profile.key start
-    if alternate.isSome then continue
-    if let some launch ← IO.ofExcept (IetsContext.fromDescriptor profile.bindingDescriptor profile.source
-        executable profile.evaluationArgs controlledScratch) then
-      controlled := controlled.insert profile.key launch
-      if managed.contains profile.key then
-        throw (IO.userError "managed local evaluator profile requires a local-store input")
-    if let some mode ← IO.ofExcept (IetsInventoryProfile.ofDescriptor profile.bindingDescriptor) then
-      let command ← IO.ofExcept (IetsInventoryLive.prepareCommand mode.chunk ⟨executable⟩
-        (.file profile.source) profile.evaluationArgs controlled[profile.key]?)
-      mixed := mixed.insert profile.key ⟨mode, command⟩
-    else if profile.evaluationArgs.any (fun arg => arg == "--emit-branch-inventory" ||
-        arg.startsWith "--emit-branch-inventory=") then
-      throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
-  unless staging.size == inputStaging.size do throw (IO.userError "unknown or duplicate input staging route")
+    let route := routes.get profile.key
+    let prepared ← IO.ofExcept (profile.prepare executable controlledScratch managedIets route)
+    byKey := byKey.insert profile.key prepared
+    if route.isSome then staged := staged + 1
+  unless staged == inputStaging.size do throw (IO.userError "unknown or duplicate input staging route")
   return fun journal => do
-    return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new {}, observeCapture⟩
+    return ⟨byKey, journal, ← Std.Mutex.new {}, observeCapture⟩
 
 /-- Build a worker with one immutable profile per key. The observer receives
 capture outcomes separately from the begin observation. -/
@@ -149,32 +171,56 @@ public def openService (journal : Writer ByteArray ByteArray ByteArray) (executa
   let build ← prepareService executable profiles observeCapture controlledScratch managedIets inputStaging
   build journal
 
+/-- Prune finished tasks and apply one lifecycle transition under the same fence. -/
+@[inline] private def Service.transition {α : Type} (service : Service) (step : LifecycleState → α × LifecycleState) : IO α :=
+  service.lifecycle.atomically do
+    let cur ← get
+    let active ← cur.active.filterM fun (_, task) => return !(← IO.hasFinished task)
+    let (answer, next) := step { cur with active }
+    set next
+    return answer
+
+private def LifecycleState.observe (st : LifecycleState) : ListenerObservation :=
+  ⟨st.draining, st.pendingStarts, st.active.map Prod.fst⟩
+
 /-- Read this listener's current drain flag, pending Start count, and active
 local producer attempts without changing the fence. -/
 public def Service.inspectLifecycle (service : Service) : IO ListenerObservation :=
-  service.lifecycle.atomically do
-    let cur ← get
-    let still ← pruneActive cur.active
-    let next := { cur with active := still }
-    set next
-    return observeLifecycle next
+  service.transition fun st => (st.observe, st)
 
 /-- Atomically fence this listener against all new Start requests (including
 requests arriving on existing HTTP/2 connections) and return its current
 lifecycle observation. Idempotent on retry. -/
 public def Service.beginDrain (service : Service) : IO ListenerObservation :=
-  service.lifecycle.atomically do
-    let cur ← get
-    let still ← pruneActive cur.active
-    let next := { cur with draining := true, active := still }
-    set next
-    return observeLifecycle next
+  service.transition fun st =>
+    let next := { st with draining := true }
+    (next.observe, next)
 
 /-- Look up the same immutable bytes checked by Start without beginning a
 capture. A missing profile cannot authorize a new journal operation. -/
-public def Service.profileBinding? (service : Service) (key : String) : Except String (Option ByteArray) := do
-  let some profile := service.profiles[key]? | return none
-  return some (← profile.launchBinding service.executable).2
+public def Service.profileBinding? (service : Service) (key : String) : Except String (Option ByteArray) :=
+  .ok ((service.profiles.get? key).map (·.binding))
+
+private def Service.capture (service : Service) (run : LocalCapture) (attempt : Attempt)
+    (binding : ByteArray) : IO BeginResult := do
+  let began ← IO.Promise.new (α := Except IO.Error BeginResult)
+  let journal := { service.journal with begin := fun attempt binding => do
+    let result ← (service.journal.begin attempt binding).toBaseIO
+    began.resolve result
+    EIO.ofExcept result }
+  let task ← BaseIO.asTask (prio := .dedicated) do
+    service.observeCapture attempt (← run journal attempt binding)
+  -- Register the producer BEFORE waiting on `began` or returning so any
+  -- concurrent drain observes either `pendingStarts > 0` or this attempt.
+  service.transition fun st => ((), { st with active := st.active.push (attempt, task) })
+  let some result ← IO.wait began.result?
+    | throw (IO.userError "evaluation capture ended before reporting begin")
+  EIO.ofExcept result
+
+private def classifyBegin : BeginResult → Except Refusal Admission
+  | .created => .ok .admitted
+  | .replayed => .ok .existing
+  | .conflict => .error .bindingConflict
 
 /-- Check any expected binding against the configured profile before touching
 the journal, then confirm a local or independently owned begin. Capture starts
@@ -184,77 +230,29 @@ begin uncertain. A new attempt identity is required to replace an abandoned run.
 public def Service.start (service : Service) (request : Request)
     (expectedBinding : Option ByteArray := none) (operation : Option ByteArray := none) :
     IO (Except Refusal Admission) := do
-  let some profile := service.profiles[request.profile]? | return .error .unknownProfile
-  let controlled := service.controlled[request.profile]?
-  let managed := service.managed[request.profile]?
-  let mixed := service.mixed[request.profile]?
-  let prepare := service.staging[request.profile]?
-  if (controlled.isSome || managed.isSome || mixed.isSome || prepare.isSome) && operation.isNone then
-    return .error .invalidOperation
-  let (nixEvalJobs, profileBinding) ← IO.ofExcept (profile.launchBinding service.executable)
-  let deterministic ← IO.ofExcept (deterministicReports profile.bindingDescriptor)
-  if expectedBinding.any (· != profileBinding) then return .error .bindingMismatch
+  let some prepared := service.profiles.get? request.profile | return .error .unknownProfile
+  if operation.isNone then
+    let .direct false .. := prepared.producer | return .error .invalidOperation
+  if expectedBinding.any (· != prepared.binding) then return .error .bindingMismatch
   if let some token := operation then
     unless expectedBinding.isSome && validOperation token do return .error .invalidOperation
-    if let some start := managed then
-      match ← start request.attempt profile (nixEvalJobs.getD service.executable) token with
-      | .created => return .ok .admitted
-      | .replayed => return .ok .existing
-      | .conflict => return .error .bindingConflict
-  let binding := journalBinding profileBinding operation
-  let began ← IO.Promise.new (α := Except IO.Error BeginResult)
-  let journal := { service.journal with begin := fun attempt binding => do
-    let result ← (service.journal.begin attempt binding).toBaseIO
-    began.resolve result
-    EIO.ofExcept result }
-  let task ← BaseIO.asTask (prio := .dedicated) do
-    let result ← match mixed with
-      | some profile =>
-        let invocation := profile.mode.invocation request.attempt binding
-        profile.command.capture journal invocation.producer profile.mode.rowLimit
-      | none =>
-        let arguments := profile.evaluationArgs.push profile.source
-        let backend := match nixEvalJobs with
-          | some executable => NixEvalJobs.backend executable arguments
-          | none => Iets.backend service.executable arguments (controlled := controlled)
-        let encoder := if deterministic then IetsJournal.encodeDeterministicReport else IetsJournal.encodeReport
-        Capture.run journal request.attempt binding { backend with run := fun emit => do
-          if let some stage := prepare then
-            try stage catch cause => return .error (.prelaunchRejected cause)
-          backend.run emit } encoder IetsJournal.observeTerminal
-    service.observeCapture request.attempt result
-  -- Register the producer BEFORE waiting on `began` or returning so any
-  -- concurrent drain observes either `pendingStarts > 0` or this attempt.
-  service.lifecycle.atomically do
-    let cur ← get
-    let still ← pruneActive cur.active
-    set { cur with active := still.push (request.attempt, task) }
-  let some result ← IO.wait began.result?
-    | throw (IO.userError "evaluation capture ended before reporting begin")
-  match ← EIO.ofExcept result with
-  | .created => return .ok .admitted
-  | .replayed => return .ok .existing
-  | .conflict => return .error .bindingConflict
+  let result ← match prepared.producer with
+    | .managed start profile executable _ _ => do
+      let some token := operation | return .error .invalidOperation
+      start request.attempt profile executable token
+    | .direct _ run _ => service.capture run request.attempt (journalBinding prepared.binding operation)
+  return classifyBegin result
 
 /-- Run `action` under an admitted Start slot, or return `none` immediately if
 this listener has begun draining. -/
 public def Service.withStartSlot {α : Type} (service : Service) (action : IO α) :
     IO (Option α) := do
-  let entered ← service.lifecycle.atomically do
-    let cur ← get
-    let still ← pruneActive cur.active
-    if cur.draining then
-      set { cur with active := still }
-      return false
-    set { cur with active := still, pendingStarts := cur.pendingStarts + 1 }
-    return true
+  let entered ← service.transition fun st =>
+    if st.draining then (false, st) else (true, { st with pendingStarts := st.pendingStarts + 1 })
   unless entered do return none
   try
     return some (← action)
   finally
-    service.lifecycle.atomically do
-      let cur ← get
-      let still ← pruneActive cur.active
-      set { cur with active := still, pendingStarts := cur.pendingStarts - 1 }
+    service.transition fun st => ((), { st with pendingStarts := st.pendingStarts - 1 })
 
 end Hydra.Evaluator.Profiles

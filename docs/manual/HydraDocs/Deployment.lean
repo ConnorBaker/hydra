@@ -284,8 +284,8 @@ Shared-writer activation freezes the scope inventory and installs the verified s
 Partition fence checks bind off-writer acknowledgement cuts and exclusive supervisor stops to the exact writer incarnation, excluding old commits and fencing closed cuts against delayed replies.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, sql-completion-refinement, fenced-route-refinement") (lean := "Hydra.Persistence.Failover.Transfer.writers, Hydra.Persistence.Failover.Transfer.history, Hydra.Persistence.Failover.Transfer.resolution_retry_cases")
-Checked full-copy failover transfers preserve distinct writer identity, serialize cuts across reopening, maintain a legal real-time history across reserve/resolve/read, and classify interrupted resolution retries without reverting exposed decisions to pending.
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, sql-completion-refinement, fenced-route-refinement") (lean := "Hydra.Persistence.Failover.Transfer.writersAt, Hydra.Persistence.Failover.Transfer.historyAt, Hydra.Persistence.Failover.Transfer.Recovered.resolutions")
+A checked transfer fixes the original and replacement writers. Given the independent invocation cuts, their disjointness and order, and a complete draining source, one recovered successor explains both cohorts of reserve, resolve and read. Its protected log accounts for all their effects and classifies retries without reverting exposed decisions to pending. Its physical writer may have a longer history. Equality of final images alone does not supply the cuts.
 :::
 
 :::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "promotion-route-authority, fenced-route-refinement, sqlite-promotion-route-refinement") (lean := "Hydra.Completion.PromotionRoute.Decoded.postgres_handoff, Hydra.Completion.PromotionRoute.Postgres.completed_retry, Hydra.Completion.Postgres.Promotion.fencedPromotionAdmissible_eq_true_iff")
@@ -305,8 +305,8 @@ A fresh grant installs pending dispatch at commit, without requiring a send. Exa
 One destination stores a monotonically advancing authorized epoch and visible value; guarding name, history, installed epoch, incumbent, and strict rank increase ensures delayed writes never regress the visible release.
 :::
 
-:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, recover-committed-completion, destination-publication-authority") (lean := "Hydra.Controller.Replicated.safety_refinement, Hydra.Controller.Replicated.progress_under_failover")
-Under the stated scope, authority, destination-fencing, and failover premises, replicated controllers refine legal request histories and destination observations (`safety_refinement`) and progress across failover under fair retry (`progress_under_failover`).
+:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, recover-committed-completion, destination-publication-authority, database-failover-refinement, backend-response") (lean := "Hydra.Controller.Replicated.safety_refinement, Hydra.Controller.Replicated.progress_under_failover")
+Under the scope, authority and destination-fencing premises, replicated controllers refine legal request histories and destination observations (`safety_refinement`). Given a matching controller execution from the recovered state and a related specification start, `progress_under_failover` gives a matching infinite execution and an answer for the initially pending obligation on those same labels. It requires the response laws and recurring opportunities in the absence of an answer.
 :::
 
 # Hosted and on-premises examples

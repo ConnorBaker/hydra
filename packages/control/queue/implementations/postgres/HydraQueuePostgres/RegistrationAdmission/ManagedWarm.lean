@@ -228,20 +228,32 @@ public def resolveLane (g : Group)
   | [] => throw (IO.userError "realization belongs to an unconfigured jobset lane")
   | _ => throw (IO.userError "ambiguous jobset lane policy")
 
+-- Resolve and authenticate the same effective roster for point and batch reads.
+@[inline] private def snapshot (g : Group) (laneMeta : Option (Array (ByteArray × (String → IO String))))
+    (item : SelectedIntent) (key : Key) : IO (Σ r, ManagedObservation.Observation r g.config.limits item key) := do
+  let (lane, r) ← g.resolveLane laneMeta item
+  lane.authenticate item key
+  return ⟨r, ← ManagedObservation.observe (g.writer · true) g.config g.history g.scope r item key
+    (laneMeta.map fun _ => g.claimants)⟩
+
 private def comparison (g : Group) (call : Decision.Call)
-    (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) :
-    IO (Option Decision.View) := do
-  let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
+    (laneMeta : Option (Array (ByteArray × (String → IO String)))) : IO (Option Decision.View) := do
+  let s := Identity.scope g.writer g.writer g.config .managedWarm
   let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call) | return none
   let .realization item := expected.entry | throw (IO.userError "expected a realization")
-  let (lane, effRule) ← g.resolveLane laneMeta item
-  lane.authenticate item call.key
-  let roster := laneMeta.map (fun _ => g.claimants)
-  let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope effRule item call.key roster
-  let some i := Fin.find? (n := effRule.placements.size) (fun i => decide ((o.inputs i).call.operation = call.operation))
+  let ⟨r, o⟩ ← g.snapshot laneMeta item call.key
+  let some i := Fin.find? (n := r.placements.size) (fun i => decide ((o.inputs i).call.operation = call.operation))
     | throw (IO.userError "unknown placement")
   unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do throw (IO.userError "changed managed alternative")
   return some (o.views i)
+
+private def probe (g : Group) (owner : Consumer) : IO Bool :=
+  match g.admissible with | none => owner.challenge | some check => check owner.claimant
+
+@[inline] private def supported (g : Group) (call : Decision.Call) (ready : Consumer → IO Bool) : IO Bool := do
+  let owner ← g.ownerFor call
+  let .ok (_, work) := LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
+  if owner.supports work then ready owner else return false
 
 /-- Repeated for the selected call, including pending retry and after reserve.
 Durable replies are acknowledged before the loop checks eligibility. -/
@@ -250,10 +262,7 @@ public def eligible (g : Group) (call : Decision.Call)
   if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
   let some view ← g.comparison call laneMeta | return false
   unless view.winner.isNone && view.receipt.isNone do return false
-  let owner ← g.ownerFor call
-  let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
-  unless owner.supports work do return false
-  match g.admissible with | none => owner.challenge | some check => check owner.claimant
+  g.supported call g.probe
 
 /-- Batch-local offer filter: probes route readiness concurrently across all
 `g.owners` once per planning batch, runs `Enrollment.recover` per call, and
@@ -263,19 +272,14 @@ I/O. -/
 public def eligibleOffers (g : Group)
     (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) :
     IO (Decision.Call → IO Bool) := do
-  let probeTasks ← g.owners.mapM fun owner =>
-    IO.asTask (prio := .dedicated) do
-      match g.admissible with
-      | none => owner.challenge
-      | some check => check owner.claimant
-  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
+  let probes ← g.owners.mapM fun owner => IO.asTask (prio := .dedicated) (g.probe owner)
   let mut routeReady : Std.ExtTreeMap UInt64 (Except IO.Error Bool) compare := {}
-  for owner in g.owners, result in probeResults do
-    routeReady := routeReady.insert owner.claimant result
+  for owner in g.owners, task in probes do
+    routeReady := routeReady.insert owner.claimant (← IO.wait task)
   let cache ← Std.Mutex.new ({} : Std.ExtTreeMap (UInt64 × UInt64)
-    (Task (Except IO.Error (Hydra.Controller.RealizationHandoff.SelectedIntent ×
-      Std.ExtTreeMap UInt64 (PlacementSet.Discovery.Input × Decision.View) compare))) lexOrd.compare)
-  let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
+    (Task (Except IO.Error (SelectedIntent ×
+      Std.ExtTreeMap UInt64 (PlacementSet.Discovery.Input × Bool) compare))) lexOrd.compare)
+  let s := Identity.scope g.writer g.writer g.config .managedWarm
   return fun call => do
     if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
     let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
@@ -284,34 +288,22 @@ public def eligibleOffers (g : Group)
     let keyPair := (call.key.request, call.key.generation)
     let task ← cache.atomically do
       let map ← get
-      if let some existing := map[keyPair]? then
-        return existing
+      if let some existing := map[keyPair]? then return existing
       let spawned ← IO.asTask (prio := .dedicated) do
-        let (lane, effRule) ← g.resolveLane laneMeta callItem
-        lane.authenticate callItem call.key
-        let roster := laneMeta.map (fun _ => g.claimants)
-        let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope effRule callItem call.key roster
-        let mut byOp : Std.ExtTreeMap UInt64 (PlacementSet.Discovery.Input × Decision.View) compare := {}
-        for i in List.finRange effRule.placements.size do
+        let ⟨r, o⟩ ← g.snapshot laneMeta callItem call.key
+        let unassigned := o.winner.isNone
+        return (callItem, Fin.foldl r.placements.size (fun byOp i =>
           let inp := o.inputs i
-          byOp := byOp.insert inp.call.operation (inp, o.views i)
-        return (callItem, byOp)
+          byOp.insert inp.call.operation (inp, unassigned && (o.comparisons i).receipt.isNone)) {})
       set (map.insert keyPair spawned)
       return spawned
     let (item, byOp) ← IO.ofExcept (← IO.wait task)
     unless callItem == item do throw (IO.userError "changed managed realization")
-    let some (inp, view) := byOp[call.operation]?
-      | throw (IO.userError "unknown placement")
+    let some (inp, fresh) := byOp[call.operation]? | throw (IO.userError "unknown placement")
     if ManagedObservation.originalCall call != inp.call then return false
     unless inp.id == expected.id && inp.worker == expected.worker do throw (IO.userError "changed managed alternative")
-    unless view.winner.isNone && view.receipt.isNone do return false
-    let owner ← g.ownerFor call
-    let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
-    unless owner.supports work do return false
-    match routeReady[owner.claimant]? with
-    | some (.ok ready) => return ready
-    | some (.error err) => throw err
-    | none => return false
+    unless fresh do return false
+    g.supported call fun owner => EIO.ofExcept (routeReady[owner.claimant]?.getD (.ok false))
 
 public def eligibility (g : Group)
     (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) :

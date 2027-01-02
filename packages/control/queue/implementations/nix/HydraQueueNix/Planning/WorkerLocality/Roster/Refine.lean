@@ -67,25 +67,34 @@ private def price (rows : Array.KeyLookup (String × String) Reply) (plan : Snap
         seen := seen.insert key
   return total
 
-private def choose {q : Request} (rows : Accepted q) (groups : Choices)
-    (inc : Snapshot.Plan) : Option Snapshot.Plan := do
+private def chooseWith {q : Request} (rows : Accepted q) (groups : Choices)
+    (inc : Snapshot.Plan) (fits : Snapshot.Plan → Bool) : Option Snapshot.Plan := do
   let rows := rows.val.lookupByKey (fun row => (requestId row.item.grant.key, row.item.alternative)) rows.val.size
   let mut best := inc
   let mut cost ← price rows inc
   let assignments : List (List Snapshot.Selection) := groups.mapM id
   for xs in assignments do
     let candidate : Snapshot.Plan := ⟨q.scope.snapshot.id, xs.toArray⟩
-    if (q.scope.snapshot.validate candidate).isOk then
+    if fits candidate then
       let bytes ← price rows candidate
       if bytes < cost then
         best := candidate
         cost := bytes
   return best
 
+-- The captured schema is common to all assignments. Keep its index local
+-- to pricing, after the provider read. Each assignment must still fit.
+private def choose {q : Request} (rows : Accepted q) (groups : Choices)
+    (inc : Snapshot.Plan) : Option Snapshot.Plan :=
+  let s := q.scope.snapshot
+  match h : s.checkIndex with
+  | .error _ => chooseWith rows groups inc (fun _ => false)
+  | .ok _ => chooseWith rows groups inc (fun p => p.snapshotId == s.id && s.fitsChecked p h)
+
 -- Keep the last checked clock reading with the selected plan. The window
 -- remains open until the provider has rechecked the observation pin.
 private def priceWindow (clock : IO Nat) (config : Config) (policy : Policy)
-    (offers : Capture) (incumbent : Snapshot.Plan) (groups : Choices)
+    (offers : Capture) (incumbent : PhaseAdvice.Incumbent offers.snapshot) (groups : Choices)
     (window : Window) (opened deadline : Nat) : IO (Option (Snapshot.Plan × Nat)) := do
   let some q := request? config policy offers incumbent window.invocation window.cut | return none
   let some (rows, measured) ← readTimed clock window.provider q opened deadline | return none
@@ -102,12 +111,12 @@ public def Window.use {α : Type} (window : Window) (compare : IO α) : IO α :=
 
 private def compareWindow (clock : IO Nat) (config : Config) (policy : Policy)
     (budget : Nat) (acquire : Acquire) (authority : LedgerLineage)
-    (offers : Capture) (incumbent : Snapshot.Plan) :
+    (offers : Capture) (incumbent : PhaseAdvice.Incumbent offers.snapshot) :
     IO (PhaseAdvice.Advice offers.snapshot incumbent) := do
   let start ← clock
   let deadline := start + config.timeoutMs
   authority.verify
-  unless incumbent.selected.size ≤ config.maxOffers do return .unavailable
+  unless incumbent.val.selected.size ≤ config.maxOffers do return .unavailable
   let some groups := choices offers.snapshot incumbent config.maxOffers budget | return .unavailable
   let opened ← clock
   unless start ≤ opened && opened < deadline do return .unavailable

@@ -4,6 +4,7 @@ import HydraSqlApi.Contention
 import HydraSqlPostgres.Service
 import HydraTestSupport.Assertions
 import HydraWorker.WorkerDispatch.Grant
+import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraWorkerFilesystem.ExecutionBoundary
 
 /- Disposable PG18 database only. No listener, remote executor, or Nix action. -/
@@ -69,7 +70,145 @@ private def claimed (pool : Managed.Pool) (fleet : Config) (actor : WorkerInstan
     (← read id).isSome && (← read {id with occurrence := "different"}).isNone)
     "wrong occurrence, actor or launch state"
 
-private def probe (svc : Service) (dir : System.FilePath) : IO Unit := do
+-- A successful command or the right actor alone does not prove that the
+-- intended claim was inserted. Malformed insertion must roll back in the
+-- writer, before any launch or durable permission can be observed.
+private def damagedClaims (tx : Transaction) (start unchanged : IO Unit) : IO Unit := do
+  for mutation in ["NEW.occurrence := 'wrong'", "NEW.boundary := 'other'", "NEW.instance := 'peer'",
+      "NEW.state := 'retired-claimed'; NEW.quiet_evidence := 'done'", "RETURN NULL"] do
+    discard <| tx s!"CREATE FUNCTION hydra_resource_reserved.alter_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN {mutation}; RETURN NEW; END; $$;
+      CREATE TRIGGER alter_claim BEFORE INSERT ON hydra_resource_reserved.launches
+        FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.alter_claim(); SELECT 1" false
+    try
+      rejectWith start (fun e => Hydra.Sql.extractSqlState e.toString == some "P0001" &&
+        e.toString.contains (if mutation == "RETURN NULL" then "missing launch claim" else "incorrect launch claim"))
+        "substituted or suppressed launch claim"
+      unchanged
+    finally discard <| tx "DROP FUNCTION hydra_resource_reserved.alter_claim() CASCADE; SELECT 1" false
+
+open Lean (Json toJson)
+
+-- A callback returning the same physical cursor for a different operation
+-- cannot be passed directly to the retirement action.
+example (_dir : ExecutionBoundary.Boundary) (_d _sibling : DispatchHandle)
+    (_p : Hydra.Agent.Recovery.ManagedPermission) : True := by
+  fail_if_success
+    have : IO (ExecutionAuthority.BoundQuiet _d _p.identity) := _dir.preventEntry _sibling _p
+  trivial
+
+-- A numeric occurrence, a wire history or a claim by the same actor is
+-- insufficient. Exercise the actual one-shot command, never the listener.
+private def operator (exe : String) (svc : Service) (dir : System.FilePath) (fleet : Config)
+    (actor : WorkerInstance) (boundary : ExecutionBoundary.Boundary) (pool : Managed.Pool)
+    (h : DispatchHandle) : IO Unit := do
+  let id := boundary.identity h
+  let cfg := dir / "config.json"
+  let file := dir / "request.json"
+  let config := Json.mkObj [
+    ("postgres", toJson (⟨svc.name, svc.serviceFile⟩ : Hydra.Sql.Postgres.ServiceTarget)),
+    ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+    ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits), ("claimants", toJson fleet.claimants),
+    ("claimant", toJson h.claimant), ("host", "127.0.0.1"), ("port", toJson 5019), ("directory", toJson dir),
+    ("launchScopes", .arr #[.mkObj [("key", "fixture"), ("systems", toJson #["aarch64-linux"])]])]
+  IO.FS.writeFile cfg config.compress
+  -- Check the documented wire types independently of the derived encoder.
+  let coords ← IO.ofExcept (Json.parse
+    r#"{"request":"108","generation":"0","operation":"8","claimant":"19","assignment":0}"#)
+  let literal := coords.setObjVal! "descriptor" (toJson h.descriptor)
+  require (literal == toJson h) "incorrect operator wire coordinates"
+  let request := literal.mergeObj (.mkObj [
+    ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+    ("workerInstance", toJson actor.text), ("boundary", toJson id.boundary), ("occurrence", toJson id.occurrence)])
+  let invoke (mode : Array String) (r : Json) (expect : String) := do
+    IO.FS.writeFile file r.compress
+    let unused := "/not-an-executable"
+    let reply ← IO.Process.output {
+      cmd := exe
+      args := mode ++ #[svc.psql.toString, unused, unused, unused, unused, cfg.toString,
+        "--retire-unentered", file.toString]
+      env := #[("HYDRA_WORKER_INSTANCE", some actor.text)] }
+    if expect.isEmpty then
+      require (reply.exitCode == 0 && reply.stdout == "entry prevented; release confirmed\n" &&
+        reply.stderr.contains "input release unconfirmed") s!"unconfirmed prevention: {reply.stderr}"
+    else
+      require (reply.exitCode != 0 && reply.stdout.isEmpty && reply.stderr.contains expect)
+        s!"expected {expect}, got {reply.exitCode} {reply.stderr}"
+  let action := dir / s!"{h.occurrence}.decision"
+  let ledger := dir / "ledger.json"
+  let ledgerPin ← IO.FS.readBinFile ledger
+  IO.FS.removeFile ledger
+  try
+    invoke #[] request "ledger.json"
+    require (!(← ledger.pathExists)) "recovery provisioned a pin"
+  finally IO.FS.writeBinFile ledger ledgerPin
+  let some log := pool.journal.managed | throw (IO.userError "missing managed journal")
+  let retained := do
+    claimed pool fleet actor h id
+    require (!(← action.pathExists)) "a refused recovery fenced an occurrence"
+  for key in ["history", "wireHistory", "scope", "workerInstance", "extra"] do
+    invoke #[] (request.setObjVal! key (toJson "unrelated")) "unmatched managed retirement"
+  for key in ["boundary", "occurrence"] do
+    invoke #[] (request.setObjVal! key (toJson "other")) "unmatched execution boundary"
+  invoke #[] (request.setObjVal! "request" (toJson (108 : Nat))) "Retirement.request: String expected"
+  invoke #[] (request.setObjVal! "operation" (toJson (h.operation+1))) "missing managed claim"
+  invoke #["--pod"] request "Usage:"
+  IO.FS.withFile (dir / "supervisor.lock") .append fun lock => do
+    lock.lock
+    try invoke #[] request "already has a supervisor" finally lock.unlock
+  retained
+  IO.FS.writeFile action "not a decision"
+  try invoke #[] request "execution entry was not prevented" finally IO.FS.removeFile action
+  retained
+  -- A zero affected count is not evidence of a prior release.
+  let tx := svc.primaryTransaction
+  discard <| tx "CREATE FUNCTION hydra_resource_reserved.suppress_release() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RETURN NULL; END; $$;
+    CREATE TRIGGER suppress_release BEFORE UPDATE OF held ON hydra_resource_reserved.slot_grants
+      FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.suppress_release(); SELECT 1" false
+  try
+    invoke #[] request "unconfirmed managed release"
+    held pool h
+    require ((← log.read h).any (·.quiescence == some "prevented-before-launch"))
+      "suppressed release lost prevention"
+  finally discard <| tx "DROP FUNCTION hydra_resource_reserved.suppress_release() CASCADE; SELECT 1" false
+  invoke #[] request ""
+  invoke #["--scoped"] request ""
+  require ((← pool.store.held).isEmpty && (← pool.store.read h.key) == .pending &&
+    (← log.read h).any (fun p => p.identity == id && p.quiescence == some "prevented-before-launch") &&
+    (← boundary.run h (throw (IO.userError "delayed action ran") : IO Unit)).isNone)
+    "settlement reopened the handoff or decided the work"
+  let saved ← IO.FS.readBinFile action
+  IO.FS.removeFile action
+  try
+    invoke #[] request "missing recorded execution prevention"
+    require (!(← action.pathExists)) "recreated lost physical prevention"
+  finally IO.FS.writeBinFile action saved
+  let .grant (.recorded (.granted 1)) ← pool.store.grant h.key 10 ⟨19, some 0, h.descriptor⟩
+    | throw (IO.userError "missing replacement grant")
+  let sibling : DispatchHandle := ⟨h.key, 10, 19, 1, h.descriptor⟩
+  let next := (request.setObjVal! "occurrence" (toJson sibling.occurrence))
+    |>.setObjVal! "operation" (toJson sibling.operation) |>.setObjVal! "assignment" (toJson sibling.assignment)
+  let nextId := boundary.identity sibling
+  invoke #[] next "missing managed claim"
+  require ((← pool.claimAt (fleet.route 19) actor sibling nextId) == .acquired) "missing sibling claim"
+  invoke #[] request ""
+  claimed pool fleet actor sibling nextId
+  let some () ← boundary.run sibling (invoke #[] next "execution entry was not prevented")
+    | throw (IO.userError "sibling lost its own entry")
+  invoke #[] next "already has a join record"
+  claimed pool fleet actor sibling nextId
+  let gate ← Managed.openLedger svc.primaryTransaction fleet
+  let .claimed ← pool.journal.retire sibling | throw (IO.userError "failed sibling retirement")
+  let some joined ← boundary.retire sibling | throw (IO.userError "missing join")
+  require (← log.recordQuiet sibling joined) "lost joined result"
+  invoke #[] next "different managed claim or quiescence"
+  gate.reopen 19 (← IO.ofExcept (WorkerInstance.parse "next"))
+  invoke #[] request "supervisor not admitted"
+  held pool sibling
+  IO.println "operator: wrong pins/claim/actor, conflict, occupied, joined and lost record refused; replay preserved sibling"
+
+private def probe (exe : String) (svc : Service) (dir : System.FilePath) : IO Unit := do
   require (← Hydra.Sql.Postgres.useFfiClient svc.psql) "expected stock psql and libpq FFI"
   let tx := svc.primaryTransaction
   require ((← tx "SELECT to_regnamespace('hydra_resource_reserved') IS NULL" true) == "t")
@@ -82,7 +221,10 @@ private def probe (svc : Service) (dir : System.FilePath) : IO Unit := do
   let actor ← IO.ofExcept (WorkerInstance.parse "original")
   (← Managed.openLedger tx fleet).reopen 19 actor
   let pool ← Managed.reopen tx fleet 19
-  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"work", #[⟨"cpu", 1⟩]⟩)
+  let work ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"fixture", "/nix/store/11111111111111111111111111111111-selected.drv", "out", none,
+      some "/nix/store", some "local", some "local"⟩)
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 1⟩]⟩)
   let proposal (n : UInt64) : Hydra.GrantProposal.Call UInt64 UInt64 String :=
     ⟨⟨n, 0⟩, 8, ⟨19, none, descriptor⟩⟩
   let submit (n : UInt64) := do
@@ -110,6 +252,8 @@ private def probe (svc : Service) (dir : System.FilePath) : IO Unit := do
       !(← physical.observesUnjoinedAdmission h)) "premature claim or entry"
   rejectWith (worker.start h) (·.toString == "unanswered claim") "pre-send cut"
   unchanged
+  cut.set .normal
+  damagedClaims tx (discard <| worker.start h) unchanged
   let join ← IO.mkRef (pure () : IO Unit)
   let blocked := svc.session.withWrite fun blocker => do
     let some pid := (← blocker.queryScalar "SELECT pg_backend_pid() FROM
@@ -240,8 +384,87 @@ private def probe (svc : Service) (dir : System.FilePath) : IO Unit := do
   require ((← boundary.run victim (run victim)).isNone && (← launched) == #[h, delayed]) "late reentry"
   IO.println "explicit retirement: prevented / delayed then joined, one release each, still pending, peer admitted"
 
+  -- The same operator intention across four cuts. The filesystem decision
+  -- precedes the first retirement write. Repeating an already completed
+  -- settlement must still check *this* assignment, not a new winner.
+  let replyLoss (sqlPart : String) : Transaction := fun sql ro => do
+    let reply ← tx sql ro
+    if !ro && sql.contains sqlPart then throw (IO.userError "masked retirement reply")
+    return reply
+  let retireOnly (writer : Transaction) (d : DispatchHandle) :=
+    discard <| Managed.retireUnentered writer fleet actor d boundary.preventEntry
+  let failAfter (sqlPart : String) := rejectWith (retireOnly (replyLoss sqlPart) other)
+    (·.toString == "masked retirement reply") "missing retirement cut"
+  let permission := fresh.claimAt (fleet.route 19) actor other (boundary.identity other)
+  Hydra.TestSupport.reject (retireOnly tx other) "absent claim was prevented"
+  require ((← permission) == .acquired && !(← (dir / s!"{other.occurrence}.decision").pathExists))
+    "pre-send loss supplied permission to retire"
+  rejectWith (Managed.retireUnentered tx fleet actor other (fun grant seen => do
+      discard <| boundary.preventEntry grant seen; throw (IO.userError "lost prevention")))
+    (·.toString == "lost prevention") "missing prevention cut"
+  claimed fresh fleet actor other (boundary.identity other)
+  require ((← physical.run other (run other)).isNone) "delayed physical entry bypassed prevention"
+  failAfter "INSERT INTO hydra_resource_reserved.launches AS l"
+  held fresh other
+  require ((← fresh.journal.read other) == .retiredClaimed &&
+    (← journal.read other).any (·.quiescence.isNone)) "retirement also recorded closure"
+  failAfter "SET quiet_evidence"
+  held fresh other
+  require ((← journal.read other).any (·.quiescence == some "prevented-before-launch")) "missing prevention"
+  -- A lost quiet reply permits changing the gate *before* the old charge
+  -- has been debited. Neither a new actor nor a new directory acquires the
+  -- old actor's permission. The admitted same-directory sweep can settle.
+  let gate ← Managed.openLedger tx fleet
+  let incoming ← IO.ofExcept (WorkerInstance.parse "replacement")
+  gate.reopen 19 incoming
+  Hydra.TestSupport.reject (retireOnly tx other) "stale supervisor debited after replacement"
+  Hydra.TestSupport.reject (Managed.retireUnentered tx fleet incoming other boundary.preventEntry)
+    "new actor posed as original"
+  held fresh other
+  let resume ← (← Managed.reopenScoped tx fleet 19).openWorker incoming (boundary.managed run)
+  let (none, #[(paid, .ok (.settled true))]) ← resume.worker.reconcileManagedPage none 8
+    | throw (IO.userError "same-boundary reconciliation did not settle the old actor")
+  require (paid == other && (← fresh.store.held).isEmpty) "debit not attributed to the old assignment"
+  gate.reopen 19 actor
+  let masked ← grant 107
+  require ((← fresh.claimAt (fleet.route 19) actor masked (boundary.identity masked)) == .acquired)
+    "lost-release test has no claim"
+  rejectWith (retireOnly (replyLoss "SET held = false") masked)
+    (·.toString == "masked retirement reply") "missing release cut"
+  require ((← fresh.store.held).isEmpty && (← fresh.store.read masked.key) == .pending) "lost release"
+  retireOnly tx masked
+  let .grant (.recorded (.granted 1)) ← fresh.store.grant other.key 9 ⟨19, some 0, descriptor⟩
+    | throw (IO.userError "could not replace prevented winner")
+  retireOnly tx other
+  held fresh ⟨other.key, 9, 19, 1, descriptor⟩
+  require ((← launched) == #[h, delayed]) "recovery submitted an action"
+  IO.println "prevention, retirement, evidence, release cuts: exact replay preserved successor and pending outcome"
+
+  let replacement : DispatchHandle := ⟨other.key, 9, 19, 1, descriptor⟩
+  require ((← pool.claimAt (fleet.route 19) actor replacement (boundary.identity replacement)) == .acquired)
+    "missing replacement claim"
+  -- Use a separate generation for the packaged command.
+  retireOnly tx replacement
+  let external ← grant 109
+  let eid := boundary.identity external
+  require ((← pool.claimAt (fleet.route 19) actor external eid) == .acquired &&
+    (← pool.journal.retire external) == .claimed && (← journal.recordQuiet external ⟨eid, "external"⟩))
+    "could not retain independent quiet evidence"
+  Hydra.TestSupport.reject (retireOnly tx external) "external evidence accepted as prevention"
+  held pool external
+  require (!(← (dir / s!"{external.occurrence}.decision").pathExists) &&
+    (← pool.store.release external.key external.assignment)) "external recovery disposition changed"
+  let finalGrant ← grant 108
+  cut.set .after
+  let lost := supervisor.worker.withLaunchCheck (fun actual => pure (actual == finalGrant))
+  require ((← lost.bind finalGrant) == .bound) "missing final binding"
+  rejectWith (lost.start finalGrant) (·.toString == "unanswered claim") "operator claim loss"
+  cut.set .normal
+  operator exe svc dir fleet actor boundary pool finalGrant
+  require ((← launched) == #[h, delayed]) "the operator posted a local action"
+
 def main (args : List String) : IO Unit := do
-  let [psql, services, directory] := args | throw (IO.userError "expected psql services directory")
+  let [psql, services, directory, exe] := args | throw (IO.userError "expected psql services directory worker")
   let svc := (⟨"probe", services⟩ : Hydra.Sql.Postgres.ServiceTarget).connection psql
-  try probe svc (System.FilePath.mk directory / "worker-boundary")
+  try probe exe svc (System.FilePath.mk directory / "worker-boundary")
   finally Hydra.Sql.Postgres.closePool

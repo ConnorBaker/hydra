@@ -12,7 +12,7 @@ namespace Hydra.Controller.Planning
 open Hydra.Completion (Key)
 open Hydra.GrantProposal (Call)
 open Hydra.Scheduler (Snapshot)
-open Hydra.Scheduler.PhaseAdvice (Advice Effect)
+open Hydra.Scheduler.PhaseAdvice (Advice Effect Incumbent)
 
 /-- The planner-facing identity of a request generation in the local authority. -/
 public def requestId (key : Key) : String := s!"{key.request}/{key.generation}"
@@ -108,28 +108,28 @@ public abbrev Observer (OperationId Claimant Descriptor PlannerError : Type) :=
 /-- Optional placement comparison for a validated first reply. The callback
 can supply a second answer for this snapshot and incumbent. The comparison
 determines both the final plan and its reported effect. -/
-public abbrev Refinement :=
-  (snapshot : Snapshot) → (incumbent : Snapshot.Plan) → IO (Advice snapshot incumbent)
+public abbrev Refinement (snapshot : Snapshot) :=
+  (incumbent : Incumbent snapshot) → IO (Advice snapshot incumbent)
 
 /-- Compare the checked first plan using the exact calls captured with this
 batch. Equal snapshots alone need not have the same local bindings. -/
 public abbrev OfferedRefinement (OperationId Claimant Descriptor : Type) :=
-  (offers : Offers OperationId Claimant Descriptor) → (incumbent : Snapshot.Plan) →
-    IO (Advice offers.snapshot incumbent)
+  (offers : Offers OperationId Claimant Descriptor) → Refinement offers.snapshot
 
 private def invoke {OperationId Claimant Descriptor PlannerError : Type}
     (offers : Offers OperationId Claimant Descriptor)
     (request : Snapshot → IO (Except PlannerError Snapshot.Plan))
     (refine : Option (OfferedRefinement OperationId Claimant Descriptor)) :
-    IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := ExceptT.run do
-  let incumbent ← match ← ExceptT.lift (request offers.snapshot) with
-    | .error cause => throw (.plannerRejected cause)
-    | .ok incumbent => pure incumbent
-  if let .error reason := offers.snapshot.validate incumbent then throw (.invalidPlan reason)
-  -- Advice.result_refines carries hard validation through every comparison.
-  match refine with
-  | none => return (incumbent, none)
-  | some compare => return (← compare offers incumbent).result
+    IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := do
+  match ← request offers.snapshot with
+  | .error cause => return .error (.plannerRejected cause)
+  | .ok plan =>
+    match valid : offers.snapshot.validate plan with
+    | .error reason => return .error (.invalidPlan reason)
+    | .ok () =>
+      match refine with
+      | none => return .ok (plan, none)
+      | some compare => return .ok (← compare offers ⟨plan, valid⟩).result
 
 private def bindSelection {OperationId Claimant Descriptor PlannerError : Type}
     (offers : Offers OperationId Claimant Descriptor) (choice : Snapshot.Selection) :

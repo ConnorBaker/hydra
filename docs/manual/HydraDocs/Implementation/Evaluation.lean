@@ -2,6 +2,7 @@ import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueue.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationMaterialization
+import HydraQueueLaws.DurableQueue.EvaluationProgress
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.History
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
@@ -104,6 +105,10 @@ Binds each attempt to an explicit input, 32-byte operation token, profile bytes,
 On one bound attempt the actual fallback over the pure single-row store agrees with comparing the overlapping prefixes and appending just the suffix. An empty request succeeds locally even beyond the end. A mismatching row conflicts even after sealing. This is a final receipt and contents law, not atomicity of a serial call sequence or a proof about SQL interleavings. The `DerivationPublication.lean` fixture separately checks serial callbacks: a later oversized row cannot mask the first rejection. A replayed Begin returns `existing` in the very state returned by Begin, without invoking the producer.
 :::
 
+:::theorem "prepared-evaluator-profile" (parent := "journal-evaluator-implementation") (uses := "durable-jobset-evaluator-adapter, journal-batch-overlap") (lean := "Hydra.Evaluator.Profiles.Service.classifyAttributed, Hydra.Evaluator.Profiles.Service.managed_admission, Hydra.Evaluator.Profiles.Service.managed_failure")
+One profile entry retains its checked binding and producer. With both binding and operation supplied, an unknown profile, binding mismatch or invalid token is refused without advancing the service’s IO state. On a configured managed route an admission identifies the actual callback on the named attempt, profile, executable and operation. The callback must still implement the protected Begin and physical ownership protocol.
+:::
+
 :::theorem "managed-start-recovery" (parent := "journal-evaluator-implementation") (uses := "unary-reply-observation, evaluation-start-binding, prelaunch-winner") (lean := "Hydra.Evaluator.Grpc.Start.Authority.accepted, Hydra.Evaluator.Grpc.Start.Authority.transport_refinement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.recovered")
 Authority-qualified `StartAtAuthority` and `Prelaunch` calls enforce isolated sockets, status envelopes, and 32-byte tokens (`transport_refinement`); retrying a lost committed Begin at the same authority replays `existing` (or observes a prelaunch seal), whereas changing the token returns `failedPrecondition`.
 :::
@@ -145,6 +150,10 @@ Remote evaluation admission
 
 :::definition "headless-named-evaluation-consumer" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-prelaunch-race, evaluation-start-binding, postgres-named-capacity-ledger") (lean := "Hydra.Controller.NamedEvaluationConsumer.run, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin, Hydra.Evaluator.ManagedIets.capture")
 Scans charged named-capacity grants over a roster-scoped cursor, verifies winning receipts and dispatches before protected `StartAtAuthority`, supports offline prelaunch readback and explicit replacement, and confines managed producers in transient `systemd-cgroup-v2` units (`ManagedIets.capture`).
+:::
+
+:::theorem "occupied-producer-visit" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, prepared-evaluator-profile") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.boundOpen, Hydra.Controller.NamedEvaluationConsumer.advance_boundOpen")
+Given the exact grant, matching protected route and a successful open poll for that source, an ordinary visit returns at the observation’s final state. It need not retry Start. An unknown attempt, a legacy endpoint and inconclusive prelaunch arbitration retain their separate checks. The `GroupedSuccessorPoll` fixture separately checks the automatic routing probe: a draining listener can answer reads but refuse Start, which can be a replacement signal. Waiting is not an acknowledgement, a producer restart or permission to release capacity.
 :::
 
 :::theorem "admission-call-exclusions" (parent := "evaluation-admission-implementation") (uses := "durable-queue-admission") (lean := "Hydra.Controller.AdmissionLoop.policy_exact, Hydra.Controller.AdmissionLoop.recoverPending_covers")

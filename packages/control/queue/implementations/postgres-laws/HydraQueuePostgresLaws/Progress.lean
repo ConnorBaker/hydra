@@ -423,7 +423,7 @@ public theorem submitted_within {e : ManagedWarm.Ledger} {id : JournalAuthority.
   refine ⟨_, limit, a, u, t, receipt, checked, opened, sent, begin, ?_⟩
   unfold NamedEvaluationConsumer.Postgres.visit NamedEvaluationConsumer.Postgres.visitWithPolicy
   dsimp only; erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨selected, rfl⟩), EIO.bind_of_ok _ checked]
-  exact callback
+  simpa only [NamedEvaluationConsumer.finish, Except.map, EIO.pure_eq] using callback
 
 end NamedEvaluationMaterialization.Postgres.Reconcile
 

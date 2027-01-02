@@ -55,7 +55,7 @@ variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
 /-- The provider returned the complete rows of this capture, in order.
 The last check inside the window succeeds after pricing. -/
 private def Priced (clock : IO Nat) (config : Config) (policy : Policy)
-    (offers : Capture) (inc result : Plan) (budget : Nat) (window : Window)
+    (offers : Capture) (inc : PhaseAdvice.Incumbent offers.snapshot) (result : Plan) (budget : Nat) (window : Window)
     (opened deadline priced : Nat) (s t : World) : Prop :=
   ∃ q, ∃ rows : Accepted q, ∃ before measured a b c d,
     request? config policy offers inc window.invocation window.cut = some q ∧
@@ -64,7 +64,7 @@ private def Priced (clock : IO Nat) (config : Config) (policy : Policy)
     clock c = .ok priced d ∧ window.current d = .ok true t ∧
     opened ≤ before ∧ before ≤ measured ∧ measured ≤ priced ∧ priced < deadline
 
-private theorem priced_ok {groups : Choices} {opened deadline priced : Nat}
+private theorem priced_ok {inc : PhaseAdvice.Incumbent offers.snapshot} {groups : Choices} {opened deadline priced : Nat}
     (built : choices offers.snapshot inc config.maxOffers budget = some groups)
     (done : priceWindow clock config policy offers inc groups window opened deadline s =
       .ok (some (result, priced)) t) :
@@ -82,8 +82,8 @@ private theorem priced_ok {groups : Choices} {opened deadline priced : Nat}
     refine ⟨q, rows, before, measured, a, b, u, c, hMade, first, provided, last, ?_,
       hTick, hCur, lo, order, hFin⟩
     unfold selectPlan
-    rw [show q.scope.snapshot = offers.snapshot from same, built]
-    exact hChosen
+    rw [(congrArg (fun s => choices s inc config.maxOffers budget) same).trans built]
+    exact (choose_eq rows groups _).symm.trans hChosen
 
 /-- A comparison that passed both ledger checks, released its acquired
 window and was still timely at the final clock reading. -/
@@ -96,16 +96,16 @@ public def Compared (clock : IO Nat) (config : Config) (policy : Policy)
     inc.selected.size ≤ config.maxOffers ∧
     preflight offers.snapshot inc config.maxOffers budget ∧
     clock b = .ok opened c ∧ acquire deadline c = .ok (some window) d ∧
-    Priced clock config policy offers inc result budget window opened deadline priced d e ∧
+    (∃ valid, Priced clock config policy offers ⟨inc, valid⟩ result budget window opened deadline priced d e) ∧
     window.release e = .ok () f ∧ authority.verify f = .ok () g ∧ clock g = .ok closed t ∧
     start ≤ opened ∧ priced ≤ closed ∧ closed < deadline
 
-private theorem compared_ok {authority : LedgerLineage}
+private theorem compared_ok {authority : LedgerLineage} {inc : PhaseAdvice.Incumbent offers.snapshot}
     {advice : PhaseAdvice.Advice offers.snapshot inc}
     (ok : compareWindow clock config policy budget acquire authority offers inc s = .ok advice t)
     (changed : advice.result.1 ≠ inc) :
     Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
-  have nonempty : inc.selected.isEmpty = false := by
+  have nonempty : inc.val.selected.isEmpty = false := by
     by_contra! h
     exact changed (by simp [PhaseAdvice.Advice.result, h])
   apply Triple.of_ok ok
@@ -121,13 +121,14 @@ private theorem compared_ok {authority : LedgerLineage}
   split at changed <;> rename_i accepted
   · rw [ite_eq_left accepted]
     exact ⟨start, opened, w, priced', closed, a, b, c, d, e, f, g, hTick, hPin, hLimit,
-      by simp [preflight, hBuilt], hBefore, hAcq, priced_ok hBuilt selected,
+      by simp [preflight, hBuilt], hBefore, hAcq, ⟨inc.property, priced_ok hBuilt selected⟩,
       released, hVer, hLast, hTimely.1, hFin⟩
   · exact False.elim (changed rfl)
 
 /-- Failure of the provider, recheck, cleanup or either ledger verification
 cannot explain a change of the incumbent. -/
-private theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
+private theorem refine_changed {inc : PhaseAdvice.Incumbent offers.snapshot}
+    {advice : PhaseAdvice.Advice offers.snapshot inc}
     (ok : refine clock config policy budget acquire lineage pool planner offers inc s = .ok advice t)
     (changed : advice.result.1 ≠ inc) :
     ∃ authority, lineage = some authority ∧

@@ -67,7 +67,9 @@ def settleSupersededWithPolicy (decode : ExecutionDecoder) (store : Store)
   match ← ExceptT.lift (observeSeal decode checked call assignment) with
   | .error (.journal .unknownAttempt) => pure ()
   | .error cause => throw cause
-  | .ok none => return .open
+  | .ok none => return match checked with
+    | .bound .. => .boundOpen
+    | .legacy .. => .open
   | .ok (some evidence) =>
     unless evidence.terminal.outcome == Prelaunch.outcome do
       if let some classify := policy then

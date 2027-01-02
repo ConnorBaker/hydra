@@ -125,7 +125,7 @@ public def finish {snapshot : Snapshot} {incumbent : Snapshot.Plan}
 private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy)
     (observe : Observe) (authority : LedgerLineage)
     (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (offers : Capture) (incumbent : Snapshot.Plan)
+    (offers : Capture) (incumbent : PhaseAdvice.Incumbent offers.snapshot)
     (decide : Array (Target offers policy) → Locality.Estimate → Nat → Nat →
       PhaseAdvice.Advice offers.snapshot incumbent → IO (PhaseAdvice.Advice offers.snapshot incumbent) :=
       fun _ _ _ _ advice => pure advice) :
@@ -136,24 +136,21 @@ private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy
   let some batch := targets config policy offers incumbent | return .unavailable
   let some (last, estimate) ← probe clock observe deadline start batch.toList | return .unavailable
   let some forecast := Locality.forecast estimate incumbent | return .unavailable
-  match prepared : PhaseAdvice.prepare offers.snapshot incumbent forecast with
-  | .error _ => return .unavailable
-  | .ok comparison =>
-    let some projected := comparison.projection | return .unavailable
-    let before ← clock
-    unless last ≤ before && before < deadline do return .unavailable
-    let reply ← planner projected
-    authority.verify
-    let after ← clock
-    decide batch estimate after deadline <|
-      finish estimate comparison ⟨forecast, prepared⟩ reply.toOption
-        start before after deadline
+  let ⟨comparison, prepared⟩ := incumbent.prepare forecast
+  let some projected := comparison.projection | return .unavailable
+  let before ← clock
+  unless last ≤ before && before < deadline do return .unavailable
+  let reply ← planner projected
+  authority.verify
+  let after ← clock
+  decide batch estimate after deadline <|
+    finish estimate comparison ⟨forecast, prepared⟩ reply.toOption
+      start before after deadline
 
 public def attempt (config : Config) (policy : Policy) (lineage : Option LedgerLineage)
-    (compare : LedgerLineage → (offers : Capture) → (incumbent : Snapshot.Plan) →
-      IO (PhaseAdvice.Advice offers.snapshot incumbent)) :
+    (compare : LedgerLineage → OfferedRefinement UInt64 UInt64 String) :
     OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
-  if incumbent.selected.isEmpty then return .disabled
+  if incumbent.val.selected.isEmpty then return .disabled
   unless (config.validate policy).isOk do return .unavailable
   if offers.snapshot.resources.any (·.name == "transferBytes") then return .unavailable
   let some authority := lineage | return .unavailable

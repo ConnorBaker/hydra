@@ -41,9 +41,17 @@ public theorem publish {closed : AuthorityHandoff.State Call}
   let ⟨next, step, route, _, _, serving, excluded⟩ := p.denotesPublish closed journal fenced same cut coverage
   ⟨next, step, route, serving, excluded⟩
 
+-- Fold the actual SQL result pairs, not functions that can re-run a step on
+-- every lookup. Only the history component is consumed (no reply for []).
+private def run (snapshot : List Call) : Reply × History :=
+  snapshot.foldl (fun acc c => basic .postgres acc.2 c) (Reply.reserved, History.empty)
+
 /-- Replay just the logical transactions in a served snapshot. -/
-public def replay (snapshot : List Call) : History :=
-  snapshot.foldl (fun s c => (step s c).2) History.empty
+public def replay (snapshot : List Call) : History := (run snapshot).2
+
+public theorem replay_eq (snapshot : List Call) :
+    replay snapshot = snapshot.foldl (fun s c => (step s c).2) History.empty := by
+  rw [replay, run, basic_step]; exact (List.foldl_hom Prod.snd (fun _ _ => rfl)).symm
 
 local notation "Calls" => List (Invocation Call Reply)
 
@@ -76,14 +84,15 @@ public theorem history {before closed after : AuthorityHandoff.State Call} {old 
   rw [← List.length_map (f := Invocation.call) (as := order), List.drop_left] at accounted
   rw [← List.length_map (f := Invocation.call) (as := order), List.take_left] at recovered ⊢
   obtain ⟨earlier, _, eq⟩ := basic_history .postgres first original
-  rw [basic_step] at recovered
+  rw [basic_step, replay_eq] at recovered
   obtain ⟨answers, result⟩ := batches_agree recovered
-  have combined := earlier.append (⟨suffix, last.schedule, answers, accounted⟩ :
-      InvocationHistory.Explains step (replay (order.map Invocation.call)) more rest) distinct fun i hi j hj r hr =>
-    (started i hi).trans ((later j (last.schedule.occurrences.2.2 j hj (by simp [show j.reply = some r from hr]))).trans
-      (last.observed j (last.schedule.occurrences.2.2 j hj (by simp [show j.reply = some r from hr])) r hr))
-  exact ⟨by simpa [replay, List.foldl_map] using eq,
-    by rw [← accounted]; simpa [replay, List.foldl_map] using result, combined, retains_of_explains combined⟩
+  have combined := earlier.append (later := more) (suffix := rest)
+    ⟨suffix, last.schedule, answers, accounted⟩ distinct fun i hi j hj r hr =>
+      let mem := last.schedule.occurrences.2.2 j hj (by simp only [show j.reply = some r from hr, Option.isSome_some])
+      (started i hi).trans ((later j mem).trans (last.observed j mem r hr))
+  exact ⟨by simpa only [replay_eq, List.foldl_map, List.foldl_append] using eq,
+    by rw [← accounted]; simpa only [replay_eq, List.foldl_map, List.foldl_append] using result,
+    combined, retains_of_explains combined⟩
 
 private theorem retain {s : History Outcome} {k : Key} {d : Outcome}
     (seen : (k, d) ∈ s.decisions) (rest : List Call) :
@@ -124,17 +133,9 @@ public theorem retry_after_exposure {calls : Calls} {snapshot : List Call} {rows
         (Reply.resolved (if proposed = d then .alreadyCommitted else .conflict), rows) := by
   obtain ⟨order, schedule, agrees, rfl⟩ := explained
   have fixed : rows.read k = .terminal d := by
-    rw [recovered, replay]
+    rw [recovered, replay_eq]
     exact exposed agrees (schedule.occurrences.2.2 i called (by simp [received])) received seen
   exact ⟨fixed, terminal_retry fixed⟩
-
-/-- If the interruption left the reservation pending instead, a retry
-can be the first commit. An absent generation still requires reservation. -/
-private theorem retry_pending {rows : History} {k : Key} (pending : rows.read k = .pending)
-    (proposed : Outcome) :
-    basic .postgres rows (.resolve k proposed) =
-      (Reply.resolved .committed, Function.update rows k (.terminal proposed)) := by
-  rw [basic_step]; simp [step, History.resolve, pending]
 
 /-- Pin an endpoint incarnation independently of the logical route. -/
 public structure Writer where
@@ -165,19 +166,33 @@ private def key : Call → Key
 
 deriving instance DecidableEq for Call, Reply, Invocation, Transaction
 
-/-- Compare both observations and every returned answer with a replay
-starting at the previous protected image. -/
-public def audit (pin : Writer) (rows : History) : List Transaction → Bool
-  | [] => true
+-- Pass the validated state forward without replaying the prefix. A failed
+-- transaction stops the scan before any test at the next cut.
+private def auditTo (pin : Writer) (finish : History → Bool) (rows : History) : List Transaction → Bool
+  | [] => finish rows
   | tx :: rest =>
     let i := tx.invocation
-    let (reply, next) := step rows i.call
+    let (reply, next) := basic .postgres rows i.call
     decide (tx.writer = pin ∧ tx.prior = rows (key i.call) ∧ tx.committed = next (key i.call)) &&
       decide (reply = tx.result) &&
-      (i.reply.all fun r => decide (tx.result = r.2)) && audit pin next rest
+      (i.reply.all fun r => decide (tx.result = r.2)) && auditTo pin finish next rest
+
+/-- Compare both observations and every returned answer with a replay
+starting at the previous protected image. -/
+public def audit (pin : Writer) (rows : History) (xs : List Transaction) : Bool :=
+  auditTo pin (fun _ => true) rows xs
 
 /-- Logical order including reads. -/
 public def Transaction.calls (xs : List Transaction) := (xs.map Transaction.invocation).map Invocation.call
+
+private theorem auditTo_eq (pin : Writer) (finish : History → Bool) (rows : History) (xs : List Transaction) :
+    auditTo pin finish rows xs =
+      (audit pin rows xs && finish ((Transaction.calls xs).foldl (fun h c => (step h c).2) rows)) := by
+  induction xs generalizing rows with
+  | nil => rfl
+  | cons tx xs ih =>
+    simp only [auditTo, basic_step, ih, Transaction.calls, List.map_cons, List.foldl_cons]
+    simp only [audit, auditTo, basic_step, Bool.and_assoc]
 
 -- A single traversal explains the caller-visible batches and the definitive
 -- results, including those whose replies did not escape.
@@ -190,7 +205,7 @@ private theorem audited {pin : Writer} {xs : List Transaction} {rows : History}
   induction xs generalizing rows with
   | nil => exact ⟨by simp, .empty _, by simp⟩
   | cons tx xs ih =>
-    simp only [audit, Bool.and_eq_true, decide_eq_true_eq, Option.all_eq_true] at ok
+    simp only [audit, auditTo, basic_step, Bool.and_eq_true, decide_eq_true_eq, Option.all_eq_true] at ok
     obtain ⟨⟨⟨⟨same, _, _⟩, result⟩, returned⟩, rest⟩ := ok
     obtain ⟨pins, batches, exposes⟩ := ih rest
     refine ⟨List.forall_mem_cons.mpr ⟨same, pins⟩,
@@ -213,22 +228,33 @@ public structure Image where
 public def Image.decode (image : Image) : History :=
   fun k => ((image.rows.find? fun r => decide (k = r.1)).map Prod.snd).getD .unknown
 
+-- Prefer the already audited state. Replay once only when checking an
+-- image independently, and only after the representation checks succeed.
+private def Image.matchesAt (image : Image) (pin : Writer) (position : Position)
+    (calls : List Call) (audited : Option History) : Bool :=
+  decide (image.writer = pin ∧ image.position = position ∧ (image.rows.map Prod.fst).Nodup ∧
+    ∀ row ∈ image.rows, row.2 ≠ .unknown) &&
+  let compare := fun (saved : History) =>
+    calls.all (fun c => decide (image.decode (key c) = saved (key c))) &&
+      image.rows.all fun row => decide (row.2 = saved row.1)
+  match audited with | some saved => compare saved | none => compare (run calls).2
+
 /-- The support of a snapshot is contained in the called and stored keys.
 Read each stored observation directly rather than looking its key up again.
 Duplicate and explicitly unknown rows are not valid representations. -/
 public def Image.check (image : Image) (pin : Writer) (position : Position)
     (calls : List Call) : Bool :=
-  decide (image.writer = pin ∧ image.position = position ∧ (image.rows.map Prod.fst).Nodup ∧
-    ∀ row ∈ image.rows, row.2 ≠ .unknown) &&
-    (let saved := replay calls
-     calls.all (fun c => decide (image.decode (key c) = saved (key c))) &&
-       image.rows.all fun row => decide (row.2 = saved row.1))
+  image.matchesAt pin position calls none
+
+private theorem Image.replayed {im : Image} {pin : Writer} {pos : Position} {cs : List Call} :
+    im.matchesAt pin pos cs (some (cs.foldl (fun h c => (step h c).2) History.empty)) = im.check pin pos cs := by
+  rw [← replay_eq]; rfl
 
 /-- Agreement extends to every key, even one absent on both sides. -/
 public theorem Image.checked {image : Image} {pin : Writer} {position : Position} {calls : List Call}
     (ok : image.check pin position calls) :
     image.writer = pin ∧ image.position = position ∧ image.decode = replay calls := by
-  simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ok
+  simp only [check, matchesAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ok
   refine ⟨ok.1.1, ok.1.2.1, funext fun k => ?_⟩
   by_cases called : k ∈ calls.map key
   · obtain ⟨_, mem, rfl⟩ := List.mem_map.mp called; exact ok.2.1 _ mem
@@ -238,7 +264,7 @@ public theorem Image.checked {image : Image} {pin : Writer} {position : Position
     have same := List.find?_some found
     exact (of_decide_eq_true same) ▸ ok.2.2 row (List.mem_of_find?_eq_some found)
   | none =>
-    symm
+    rw [replay_eq]; symm
     refine calls.foldlRecOn (fun h c => (step h c).2) (b := History.empty)
       (motive := fun rows : History Outcome => rows.read k = .unknown) rfl ?_
     intro rows prior call mem
@@ -263,25 +289,37 @@ public structure Transfer where
   /-- Table recovered after the replacement restarts. -/
   reopened : Image
 
-/-- The pins and the restart watermark are supplied independently of the
-decoded transactions and copied tables. Require an exact copy at activation. -/
-public def Transfer.checkAt (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
-    (stoppedAt protectedAt : Position) : Bool :=
+private def pins (p : VerifiedPromotion) (old fresh : Writer)
+    (protectedAt : Position) : Bool :=
   let request := p.ready.request
   decide (old.scope = request.scope ∧ fresh.scope = request.scope ∧
     old.route = request.expected ∧ fresh.route = request.candidate ∧
     old.incarnation ≠ "" ∧ fresh.incarnation ≠ "" ∧ old.incarnation ≠ fresh.incarnation ∧
-    protectedAt.Covers p.activated.applied ∧
-    (protectedAt = p.activated.applied →
-      x.reopened.check fresh protectedAt (Transaction.calls x.earlier) = true)) &&
-  audit old History.empty x.earlier &&
-  x.closed.check old stoppedAt (Transaction.calls x.earlier) &&
-  x.activated.check fresh p.activated.applied (Transaction.calls x.earlier) &&
-  audit fresh x.activated.decode x.later &&
-  x.reopened.check fresh protectedAt (Transaction.calls x.earlier ++ Transaction.calls x.later)
+    protectedAt.Covers p.activated.applied)
+
+-- Check the remaining source transactions; compare *all* images against
+-- their full logs even when incremental auditing starts at the gate.
+private def Transfer.checkFrom (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
+    (stoppedAt protectedAt : Position) (rows : History) (remaining : List Transaction) : Bool :=
+  pins p old fresh protectedAt &&
+  auditTo old (fun saved =>
+    let calls := Transaction.calls x.earlier
+    -- At an unchanged position the reopened image must also match the
+    -- original cohort. Reuse its audited history, not a second replay.
+    decide (protectedAt = p.activated.applied → x.reopened.matchesAt fresh protectedAt calls (some saved) = true) &&
+    x.closed.matchesAt old stoppedAt calls (some saved) &&
+    x.activated.matchesAt fresh p.activated.applied calls (some saved) &&
+    auditTo fresh (fun current => x.reopened.matchesAt fresh protectedAt
+      (calls ++ Transaction.calls x.later) (some current)) x.activated.decode x.later) rows remaining
+
+/-- The pins and the restart watermark are supplied independently of the
+decoded transactions and copied tables. Require an exact copy at activation. -/
+public def Transfer.checkAt (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
+    (stoppedAt protectedAt : Position) : Bool :=
+  x.checkFrom p old fresh stoppedAt protectedAt History.empty x.earlier
 
 /-- Original one-cut profile: no extra commits after acknowledgement closure. -/
-public def Transfer.check (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
+@[expose] public def Transfer.check (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
     (protectedAt : Position) : Bool :=
   x.checkAt p old fresh p.ready.fence.watermark protectedAt
 
@@ -292,12 +330,55 @@ public def Transfer.checkStopped (x : Transfer) (p : VerifiedPromotion) (old fre
     (stoppedAt protectedAt : Position) (gate : Image) (prior : List Transaction) : Bool :=
   decide (stoppedAt.Covers p.ready.fence.watermark ∧ p.activated.applied.Covers stoppedAt ∧
     prior <+: x.earlier ∧ (stoppedAt = p.ready.fence.watermark → prior = x.earlier)) &&
-  (x.earlier.drop prior.length).all (·.invocation.reply.isNone) &&
-  audit old History.empty prior &&
-  gate.check old p.ready.fence.watermark (Transaction.calls prior) &&
-  x.checkAt p old fresh stoppedAt protectedAt
+  let rest := x.earlier.drop prior.length
+  rest.all (·.invocation.reply.isNone) &&
+  auditTo old (fun rows =>
+    gate.matchesAt old p.ready.fence.watermark (Transaction.calls prior) (some rows) &&
+    x.checkFrom p old fresh stoppedAt protectedAt rows rest) History.empty prior
 
 variable {x : Transfer} {p : VerifiedPromotion} {old fresh : Writer} {protectedAt : Position}
+
+-- Auditing the replacement from the actual activated image recovers the
+-- full replay exactly because that image passed the earlier comparison.
+private theorem Transfer.checkAt_eq (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
+    (stop protectedAt : Position) :
+    x.checkAt p old fresh stop protectedAt =
+      (pins p old fresh protectedAt && audit old History.empty x.earlier &&
+       decide (protectedAt = p.activated.applied → x.reopened.check fresh protectedAt (Transaction.calls x.earlier) = true) &&
+       x.closed.check old stop (Transaction.calls x.earlier) &&
+       x.activated.check fresh p.activated.applied (Transaction.calls x.earlier) &&
+       audit fresh x.activated.decode x.later &&
+       x.reopened.check fresh protectedAt (Transaction.calls x.earlier ++ Transaction.calls x.later)) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [checkAt, checkFrom, auditTo_eq, Image.replayed, Bool.and_eq_true, and_assoc, and_congr_right_iff]
+  intro _ _ _ _ copy _
+  rw [(Image.checked copy).2.2, replay_eq, ← List.foldl_append, Image.replayed]
+
+/-- The stopped audit checks the same evidence as independent audits of
+both the gate prefix and the entire stopped log, including on rejection. -/
+public theorem Transfer.checkStopped_eq (x : Transfer) (p : VerifiedPromotion) (old fresh : Writer)
+    (stoppedAt protectedAt : Position) (gate : Image) (prior : List Transaction) :
+    x.checkStopped p old fresh stoppedAt protectedAt gate prior =
+    (decide (stoppedAt.Covers p.ready.fence.watermark ∧ p.activated.applied.Covers stoppedAt ∧
+       prior <+: x.earlier ∧ (stoppedAt = p.ready.fence.watermark → prior = x.earlier)) &&
+     (x.earlier.drop prior.length).all (·.invocation.reply.isNone) &&
+     audit old History.empty prior &&
+     gate.check old p.ready.fence.watermark (Transaction.calls prior) &&
+     x.checkAt p old fresh stoppedAt protectedAt) := by
+  by_cases pre : prior <+: x.earlier
+  · have append (f : History → Bool) (rows : History) (xs ys : List Transaction) :
+        auditTo old f rows (xs ++ ys) = auditTo old (fun h => auditTo old f h ys) rows xs := by
+      induction xs generalizing rows with
+      | nil => rfl
+      | cons tx xs ih => simp only [List.cons_append, auditTo, ih]
+    simp only [checkStopped, checkAt, checkFrom]
+    have eq := fun f => append f History.empty prior (x.earlier.drop prior.length)
+    rw [List.prefix_iff_eq_append.mp pre] at eq
+    simp only [eq, auditTo_eq, Image.replayed]
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.and_eq_true]
+    tauto
+  · simp only [checkStopped, pre, false_and, and_false, decide_false, Bool.false_and]
 
 /-- The writer observations tied to a single verified transfer. The
 writer stop coincides with the fence only in the simultaneous profile. -/
@@ -316,39 +397,11 @@ writer stop coincides with the fence only in the simultaneous profile. -/
 route, numeric offset or even the complete decoded table. -/
 public theorem Transfer.writersAt {stop : Position} (ok : x.checkAt p old fresh stop protectedAt) :
     x.Writers p old fresh stop protectedAt := by
-  simp only [checkAt, Bool.and_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨⟨⟨⟨a, b, c, d, _, _, e, f, _⟩, prior⟩, closed⟩, copy⟩, later⟩, current⟩ := ok
+  simp only [checkAt_eq, pins, Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨⟨⟨⟨a, b, c, d, _, _, e, f⟩, prior⟩, _⟩, closed⟩, copy⟩, later⟩, current⟩ := ok
   exact ⟨a, b, c, d, e, (audited prior).1, (Image.checked closed).1, (Image.checked closed).2.1,
     (Image.checked copy).1, (Image.checked copy).2.1, (audited later).1,
     (Image.checked current).1, (Image.checked current).2.1, f⟩
-
-/-- Writer pins in the simultaneous-cut case. -/
-public theorem Transfer.writers (ok : x.check p old fresh protectedAt) :
-    x.Writers p old fresh p.ready.fence.watermark protectedAt :=
-  Transfer.writersAt (stop := p.ready.fence.watermark) ok
-
-private theorem switch {before : AuthorityHandoff.State Call} {prior : List Call}
-    (draining : before.admission = .draining)
-    (allowed : before.CanAuthorize old.route.epoch prior)
-    (advance : old.route.epoch < fresh.route.epoch) (more : List Call) :
-    ∃ closed after, (before.authorize old.route.epoch prior allowed).Step closed ∧
-      closed.admission = .fenced ∧ closed.authority.writer.epoch = old.route.epoch ∧
-      Relation.ReflTransGen AuthorityHandoff.State.Step closed after ∧
-      after.admission = .serving ∧ after.CanAuthorize fresh.route.epoch (prior ++ more) := by
-  let saved := before.authorize old.route.epoch prior allowed
-  have cut : saved.authority.CanServe saved.authority.writer.epoch prior := ⟨rfl, List.prefix_rfl, allowed.2.2.2⟩
-  let closed := saved.close prior cut
-  let target : Cell (List Call) := ⟨fresh.route.epoch, prior⟩
-  have eligible : closed.authority.CanPromote target := ⟨lt_of_eq_of_lt allowed.1.2.symm advance, List.prefix_rfl⟩
-  let installed := closed.publish target eligible
-  have useNew : installed.CanUse fresh.route.epoch := ⟨by change AuthorityHandoff.Admission.serving ≠ .fenced; decide, rfl⟩
-  let after := {installed with authority := installed.authority.append fresh.route.epoch more}
-  have appended : after.authority.writer = (⟨fresh.route.epoch, prior ++ more⟩ : Cell (List Call)) := by
-    change target.publish fresh.route.epoch (prior ++ more) = _; simp [Cell.publish, target]
-  exact ⟨closed, after, .close saved draining _ cut, rfl, allowed.1.2.symm,
-    (Relation.ReflTransGen.single (.publish closed rfl target eligible)).tail (.append installed _ more useNew), rfl,
-    ⟨⟨useNew.1, congrArg Cell.epoch appended.symm⟩, congrArg Cell.epoch appended.symm, List.prefix_append prior more, by rw [appended]⟩⟩
-
 
 /-- A serial provider records every admitted invocation independently of
 transaction order. All these calls took effect, even if delivery was lost.
@@ -384,7 +437,7 @@ private theorem aligned_cuts {point : Nat → Nat} {calls : Calls} {xs : List Tr
     fun i hi => (within i hi).2, ordered.imp_of_mem fun _ hj lt =>
       lt.le.trans (within _ hj).1⟩, rfl⟩
 
-/-- Supply exactly the scheduling premises of `Transfer.history`. Physical
+/-- Supply exactly the scheduling premises of `Transfer.historyAt`. Physical
 custody, completeness and the closed authority state are still external. -/
 public theorem Serial.cuts {s : Serial} (ok : s.check x) :
     ∃ (first : Cuts s.earlier (x.earlier.map Transaction.invocation))
@@ -402,18 +455,19 @@ public theorem Serial.cuts {s : Serial} (ok : s.check x) :
   obtain ⟨j, hj, same⟩ := List.mem_map.mp hu
   exact (right j hj).not_ge (same ▸ ((a.2.2.1 i hi).1.trans (left i hi)))
 
-/-- One full log interprets both call cohorts, the restarted image and
-all successor authorizations. The returned state is the protected retry point. -/
-@[expose] public def Transfer.Recovered (x : Transfer) (before : AuthorityHandoff.State Call)
-    (old fresh : Writer) (calls : Calls) : Prop :=
-  let full := Transaction.calls x.earlier ++ Transaction.calls x.later
-  x.closed.decode = x.activated.decode ∧ x.reopened.decode = replay full ∧
-  InvocationHistory.Explains step History.empty calls full ∧ Retains calls ∧
-  ∃ after : AuthorityHandoff.State Call,
-    Relation.ReflTransGen AuthorityHandoff.State.Step before after ∧ after.route = some fresh.route.epoch ∧
-    after.authority.protectedLog = full ∧
-    ∀ future, Relation.ReflTransGen AuthorityHandoff.State.Step after future → ¬ future.CanUse old.route.epoch ∧
-      ∀ epoch snapshot, future.CanAuthorize epoch snapshot → full <+: snapshot
+/-- One protected retry point for both cohorts. Index it by the actual
+successor so a continuation cannot choose another state with the same route.
+The protected log need only be a prefix of the writer's observation. -/
+public structure Transfer.Recovered (x : Transfer) (before : AuthorityHandoff.State Call)
+    (old fresh : Writer) (calls : Calls) (after : AuthorityHandoff.State Call) : Prop where
+  copied : x.closed.decode = x.activated.decode
+  reopened : x.reopened.decode = replay after.authority.protectedLog
+  explained : InvocationHistory.Explains step History.empty calls after.authority.protectedLog
+  steps : Relation.ReflTransGen AuthorityHandoff.State.Step before after
+  route : after.route = some fresh.route.epoch
+  protectedLog : after.authority.protectedLog = Transaction.calls x.earlier ++ Transaction.calls x.later
+  future : ∀ next, Relation.ReflTransGen AuthorityHandoff.State.Step after next → ¬ next.CanUse old.route.epoch ∧
+    ∀ epoch snapshot, next.CanAuthorize epoch snapshot → after.authority.protectedLog <+: snapshot
 
 /-- A verified full copy binds the closed and restarted tables to a
 single legal history. The old calls can receive delayed answers. After
@@ -427,25 +481,44 @@ public theorem Transfer.historyAt {stop : Position} {before : AuthorityHandoff.S
     (later : ∀ i ∈ x.later.map Transaction.invocation, boundary ≤ last.point i.start)
     (draining : before.admission = .draining) (epochAtClose : old.route.epoch = before.authority.writer.epoch)
     (complete : before.authority.writer.observation = Transaction.calls x.earlier) :
-    x.Recovered before old fresh (calls ++ more) := by
-  obtain ⟨_, _, expected, candidate, _⟩ := writersAt ok
+    ∃ after, x.Recovered before old fresh (calls ++ more) after := by
+  simp only [checkAt_eq, pins, Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨⟨⟨⟨_, _, expected, candidate, _⟩, original⟩, _⟩, frozen⟩, copy⟩, tail⟩, current⟩ := ok
   have advance := expected ▸ candidate ▸ Completion.Promotion.Request.epoch_advances p.ready.valid
   have allowed : before.CanAuthorize old.route.epoch (Transaction.calls x.earlier) :=
     ⟨⟨by rw [draining]; decide, epochAtClose⟩, epochAtClose, complete ▸ before.authority.covers, by rw [complete]⟩
-  obtain ⟨closed, next, close, fenced, epoch, steps, serving, served⟩ := switch draining allowed advance (Transaction.calls x.later)
-  simp only [checkAt, Bool.and_eq_true] at ok
-  obtain ⟨⟨⟨⟨⟨_, prior⟩, frozen⟩, copy⟩, tail⟩, current⟩ := ok
-  have same := (Image.checked copy).2.2; rw [same] at tail
+  -- Close the old prefix, publish its copy and append only the replacement cohort.
+  let prior := Transaction.calls x.earlier
+  let moreCalls := Transaction.calls x.later
+  let saved := before.authorize old.route.epoch prior allowed
+  have cut : saved.authority.CanServe saved.authority.writer.epoch prior := ⟨rfl, List.prefix_rfl, allowed.2.2.2⟩
+  let closed := saved.close prior cut
+  have close := AuthorityHandoff.State.Step.close saved draining prior cut
+  let target : Cell (List Call) := ⟨fresh.route.epoch, prior⟩
+  have eligible : closed.authority.CanPromote target := ⟨lt_of_eq_of_lt epochAtClose.symm advance, List.prefix_rfl⟩
+  let installed := closed.publish target eligible
+  have useNew : installed.CanUse fresh.route.epoch := ⟨by change AuthorityHandoff.Admission.serving ≠ .fenced; decide, rfl⟩
+  let next := {installed with authority := installed.authority.append fresh.route.epoch moreCalls}
+  have steps := (Relation.ReflTransGen.single (.publish closed rfl target eligible : closed.Step installed)).tail
+    (.append installed _ moreCalls useNew)
+  have served : next.CanAuthorize fresh.route.epoch (prior ++ moreCalls) := by
+    refine ⟨⟨useNew.1, ?_⟩, ?_, List.prefix_append prior moreCalls, ?_⟩ <;>
+      simp only [next, AuthorityPromotion.State.append, installed, AuthorityHandoff.State.publish,
+        AuthorityPromotion.State.promote, Cell.publish, target, ↓reduceIte, List.prefix_rfl]
+  have same := (Image.checked copy).2.2; rw [same, replay_eq] at tail
   have len : (x.earlier.map Transaction.invocation).length = (Transaction.calls x.earlier).length := (List.length_map ..).symm
-  obtain ⟨_, _, _, _, _, explained, retains⟩ := Failover.history first last distinct
-    (fun i hi => (le_max_left _ _).trans (started i hi)) later (audited prior).2.1 allowed (.single close) fenced steps served
-    (by rw [len, List.drop_left]; rfl) (by rw [len, List.take_left]; exact (audited tail).2.1)
+  obtain ⟨_, _, _, _, _, explained, _⟩ := Failover.history first last distinct
+    (fun i hi => (le_max_left _ _).trans (started i hi)) later (audited original).2.1 allowed (.single close) rfl steps served
+    (by rw [len, List.drop_left]; rfl) (by rw [len, List.take_left, replay_eq]; exact (audited tail).2.1)
+  -- Protect the full log at the same cut used to explain both cohorts.
   have protect := AuthorityHandoff.State.Step.authorize _ _ _ served
-  refine ⟨(Image.checked frozen).2.2.trans same.symm, (Image.checked current).2.2, explained, retains, _,
-    (((Relation.ReflTransGen.single (.authorize _ _ _ allowed)).tail close).trans steps).tail protect, ?_, rfl,
-    fun future continuation => ⟨by rw [← epoch]; exact AuthorityHandoff.State.cached_route_fenced fenced ((steps.tail protect).trans continuation),
+  refine ⟨_, (Image.checked frozen).2.2.trans same.symm, (Image.checked current).2.2, explained,
+    (((Relation.ReflTransGen.single (.authorize _ _ _ allowed)).tail close).trans steps).tail protect,
+    congrArg some served.1.2.symm, rfl,
+    fun future continuation => ⟨by
+      rw [epochAtClose]
+      exact AuthorityHandoff.State.cached_route_fenced (before := closed) rfl ((steps.tail protect).trans continuation),
       fun _ _ auth => AuthorityHandoff.State.authorized_reply_survives served continuation auth⟩⟩
-  change next.route = some fresh.route.epoch; unfold AuthorityHandoff.State.route; simp [serving, served.1.2]
 
 /-- Retrying an exposed decision is a comparison; a pending generation
 can still commit. Both cases use the *same* recovered state. -/
@@ -462,45 +535,21 @@ can still commit. Both cases use the *same* recovered state. -/
       (.resolved .committed, Function.update rows k (.terminal proposed)))
 
 /-- Resolution needs only the explained history at this retry point. -/
-public theorem Transfer.Recovered.resolutions {before old fresh calls}
-    (recovered : x.Recovered before old fresh calls) : ResolutionCases x.reopened.decode calls := by
-  obtain ⟨_, reopened, explained, _⟩ := recovered
-  refine ⟨fun {i} hi {time} {answer} hr {k} {d} seen => ?_, fun pending proposed => retry_pending pending proposed⟩
-  obtain ⟨fixed, retry⟩ := retry_after_exposure explained reopened hi hr seen
-  refine ⟨fixed, ?_, retry⟩
-  intro h; rw [fixed] at h; cases h
-
-section
-variable {before : AuthorityHandoff.State Call} {calls more : Calls} {boundary : Nat}
-    (ok : x.check p old fresh protectedAt)
-    (first : Cuts calls (x.earlier.map Transaction.invocation)) (last : Cuts more (x.later.map Transaction.invocation))
-    (distinct : (calls.map Invocation.start).Disjoint (more.map Invocation.start))
-    (started : ∀ i ∈ calls, max i.start (first.point i.start) ≤ boundary)
-    (later : ∀ i ∈ x.later.map Transaction.invocation, boundary ≤ last.point i.start)
-    (draining : before.admission = .draining) (epochAtClose : old.route.epoch = before.authority.writer.epoch)
-    (complete : before.authority.writer.observation = Transaction.calls x.earlier)
-include ok first last distinct started later draining epochAtClose complete
-
-/-- The original simultaneous-cut handoff. -/
-public theorem Transfer.history :
-    x.Recovered before old fresh (calls ++ more) :=
-  Transfer.historyAt (stop := p.ready.fence.watermark) ok first last distinct started later draining epochAtClose complete
-
-/-- Across a verified failover and restart, no exposed decision can regress to
-pending: an exposed generation reads `.terminal d` on the reopened image, and
-retrying any resolution either confirms an exact match, reports conflict, or
-(when the generation remained pending) performs the first commit. -/
-public theorem Transfer.resolution_retry_cases : ResolutionCases x.reopened.decode (calls ++ more) :=
-  (Transfer.history ok first last distinct started later draining epochAtClose complete).resolutions
-
-end
+public theorem Transfer.Recovered.resolutions {before old fresh calls after}
+    (recovered : x.Recovered before old fresh calls after) : ResolutionCases x.reopened.decode calls := by
+  constructor
+  · intro i hi time answer hr k d seen
+    obtain ⟨fixed, retry⟩ := retry_after_exposure recovered.explained recovered.reopened hi hr seen
+    exact ⟨fixed, (by rw [fixed]; simp only [ne_eq, reduceCtorEq, not_false_eq_true]), retry⟩
+  · intro k pending proposed
+    rw [basic_step]; simp only [step, History.resolve, pending, Prod.map, id_eq]
 
 /-- The acknowledged and stopped images are checked independently. -/
 public theorem Transfer.stopped_images {stop : Position} {gate : Image} {prior : List Transaction}
     (ok : x.checkStopped p old fresh stop protectedAt gate prior) :
     gate.decode = replay (Transaction.calls prior) ∧ prior <+: x.earlier ∧
     x.checkAt p old fresh stop protectedAt := by
-  simp only [checkStopped, Bool.and_eq_true, decide_eq_true_eq] at ok
+  simp only [checkStopped_eq, Bool.and_eq_true, decide_eq_true_eq] at ok
   exact ⟨(Image.checked ok.1.2).2.2, ok.1.1.1.1.2.2.1, ok.2⟩
 
 /-- Stronger than caller exposure: even if no reply escaped and no other
@@ -512,26 +561,17 @@ public theorem Transfer.retry_at_stop {stop : Position} (ok : x.checkAt p old fr
     x.reopened.decode.read k = .terminal d ∧ ∀ proposed,
       basic .postgres x.reopened.decode (.resolve k proposed) =
         (.resolved (if proposed = d then .alreadyCommitted else .conflict), x.reopened.decode) := by
-  simp only [checkAt, Bool.and_eq_true] at ok
-  obtain ⟨⟨⟨⟨⟨_, prior⟩, _⟩, copy⟩, tail⟩, current⟩ := ok
+  simp only [checkAt_eq, Bool.and_eq_true] at ok
+  obtain ⟨⟨⟨⟨⟨⟨_, prior⟩, _⟩, _⟩, copy⟩, tail⟩, current⟩ := ok
   have exactCopy := (Image.checked copy).2.2
   have fixed : x.reopened.decode.read k = .terminal d := by
     change (k, d) ∈ x.reopened.decode.decisions
-    rw [(Image.checked current).2.2, replay, List.foldl_append]
+    rw [(Image.checked current).2.2, replay_eq, List.foldl_append]
     rcases List.mem_append.mp member with early | late
     · exact retain ((audited prior).2.2 _ early seen) (Transaction.calls x.later)
-    · rw [exactCopy] at tail
+    · rw [exactCopy, replay_eq] at tail
       exact (audited tail).2.2 _ late seen
   exact ⟨fixed, terminal_retry fixed⟩
-
-/-- The simultaneous-cut profile is a special case. -/
-public theorem Transfer.committed_retry (ok : x.check p old fresh protectedAt)
-    {tx : Transaction} (member : tx ∈ x.earlier ++ x.later) {k : Key} {d : Outcome}
-    (seen : Exposes tx.invocation.call tx.result k d) :
-    x.reopened.decode.read k = .terminal d ∧ ∀ proposed,
-      basic .postgres x.reopened.decode (.resolve k proposed) =
-        (.resolved (if proposed = d then .alreadyCommitted else .conflict), x.reopened.decode) :=
-  Transfer.retry_at_stop (stop := p.ready.fence.watermark) ok member seen
 
 /-- The stop audit is inhabited even with a *state-changing* unanswered
 commit beyond acknowledgement closure. Using the protected image in place
@@ -564,7 +604,8 @@ public theorem unanswered_suffix :
     Promotion.activate?, ↓reduceDIte, Option.bind_eq_bind, pure, Option.any, cut, next, now,
     and_self, Option.bind]
   have ne : stop ≠ q.watermark := fun e => (by decide : (12 : Nat) ≠ 10) (congrArg (fun p : Position => p.offset) e)
-  simp only [Transfer.checkStopped, Transfer.check, Transfer.checkAt, Image.check, x, frozen, gate, target, ne, false_implies]
+  simp only [Transfer.checkStopped_eq, Transfer.check, Transfer.checkAt_eq, pins,
+    Image.check, Image.matchesAt, x, frozen, gate, target, ne, false_implies]
   rfl
 
 end Hydra.Persistence.Failover

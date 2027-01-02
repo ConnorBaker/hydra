@@ -222,6 +222,23 @@ public def Boundary.retire (boundary : Boundary) (binding : DispatchHandle) :
     return some ⟨boundary.identity binding, joined⟩
   return none
 
+/-- Obtain *prevention*, not just any terminal evidence. If the journal already
+records prevention, require its original decision file too. A stranded join
+record is not a free name. Protect both files throughout recovery. -/
+public def Boundary.preventEntry (boundary : Boundary) (h : DispatchHandle)
+    (claim : Recovery.ManagedPermission) : IO (ExecutionAuthority.BoundQuiet h claim.identity) := do
+  if same : boundary.identity h = claim.identity then
+    let path ← boundary.decisionFile h
+    if (← Hydra.Fs.absentOr (path.withExtension "quiescence").symlinkMetadata).isSome then
+      throw (IO.userError "execution already has a join record")
+    if claim.quiescence.isSome then
+      if (← readIfPresent path).isNone then throw (IO.userError "missing recorded execution prevention")
+    let some quiet ← boundary.retire h | throw (IO.userError "execution entry was not prevented")
+    if exact : quiet = ⟨boundary.identity h, "prevented-before-launch"⟩ then
+      return ⟨(h, quiet), rfl, by simpa only [exact] using same⟩
+    throw (IO.userError "execution entry was not prevented")
+  else throw (IO.userError "wrong managed occurrence")
+
 /-- Connect the file-backed boundary to a managed worker. The action is executed
 under this boundary and returns only after joining the entire occurrence.
 An asynchronous or remote adapter must arrange for its executor to enter

@@ -169,47 +169,51 @@ public def Pool.admission (pool : Pool) : Agent.NamedAuthority.ManagedAdmission 
   claimAt := pool.claimAt
   readLaunchableAt := pool.readLaunchableAt
 
+-- Both grant and claim require the current opening. Claim also binds the
+-- authenticated caller, after taking the generation and slot locks.
+private def activated (claimant : UInt64) (actor := "") := s!"EXISTS (
+    SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
+    JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+    WHERE a.claimant = {claimant}::numeric AND a.activated
+      AND w.instance IS NOT NULL AND a.activated_instance = w.instance{actor})"
+
 private def acquire (execute : Transaction) (actor : WorkerInstance) (d : DispatchHandle)
     (id : ExecutionIdentity) : IO Claim := do
   let exact ← exactGrant d
   let boundary ← encodePart id.boundary
   let occurrence ← encodePart id.occurrence
-  let instanceId := bytes actor.text
   -- execute takes the pool lock before the fleet check. Resolution
   -- also needs the generation lock. Recheck all mutable state after
   -- waiting and return the UID from INSERT, never from a replay.
   let answer ← execute s!"{lockGeneration .named d.key} {lockSlot .named d}
     DO $claim_act_fence$
     DECLARE
-      act_ok boolean := true;
+      wanted_request numeric := {d.request}; wanted_generation numeric := {d.generation};
+      launch_boundary bytea := {boundary}; launch_occurrence bytea := {occurrence};
+      admitted_instance bytea := {bytes actor.text}; act_ok boolean := true;
+      matched_assignment numeric; eligible boolean; matched boolean; answer text;
     BEGIN
       IF to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL THEN
-        EXECUTE 'SELECT EXISTS (
-          SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
-          JOIN hydra_resource_reserved.warm_workers w USING (claimant)
-          WHERE a.claimant = $1 AND a.activated
-            AND w.instance IS NOT NULL AND a.activated_instance = w.instance
-            AND w.instance = $2)'
-          INTO act_ok USING {d.claimant}::numeric, {instanceId};
+        act_ok := {activated d.claimant " AND w.instance = admitted_instance"};
       END IF;
-      PERFORM set_config('hydra.claim_act_ok', CASE WHEN act_ok THEN '1' ELSE '0' END, true);
+      SELECT g.assignment, act_ok AND s.held AND r.state = 'pending'
+        AND r.winning_operation = g.operation AND w.instance = admitted_instance
+      INTO matched_assignment, eligible
+      FROM hydra_resource_reserved.recoverable_grants g
+      LEFT JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation)
+      LEFT JOIN hydra_resource_reserved.recoverable_requests r USING (request_id, generation)
+      LEFT JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+      WHERE {exact};
+      {claimPermission .named (warm := true)}
+      PERFORM set_config('hydra.claim_answer', COALESCE(answer, 'unrecorded'), true);
     END $claim_act_fence$;
-    WITH fresh AS (
-      INSERT INTO hydra_resource_reserved.launches (request_id, generation, assignment, state, boundary, occurrence, instance)
-      SELECT g.request_id, g.generation, g.assignment, 'claimed', {boundary}, {occurrence}, w.instance
-      FROM hydra_resource_reserved.recoverable_grants g {heldSlot .named}
-      JOIN hydra_resource_reserved.recoverable_requests r
-        ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-      JOIN hydra_resource_reserved.warm_workers w ON w.claimant = g.claimant
-      WHERE {exact} AND r.state = 'pending' AND w.instance = {instanceId}
-        AND current_setting('hydra.claim_act_ok', true) = '1'
-      ON CONFLICT (request_id, generation, assignment) DO NOTHING RETURNING instance)
-    SELECT COALESCE((SELECT encode(instance, 'hex') FROM fresh), ({permission .named exact}))" false
+    SELECT current_setting('hydra.claim_answer')" false
   let answer : Admission ← match answer with
     | "claimed" => pure .spent
     | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => pure .refused
-    | uid => pure (.inserted (← (decodeInstance uid).bind fun
-        | some i => pure i | none => throw (IO.userError "missing insertion identity")))
+    | uid => do
+      let some worker ← decodeInstance uid | throw (IO.userError "missing insertion identity")
+      pure (.inserted worker)
   return answer.decideClaim actor
 
 private def requireSupervisor (claimant : UInt64) (actor : WorkerInstance) : String :=
@@ -246,13 +250,7 @@ private def Installation.openPools (i : Installation) (tx : Transaction) (limits
     {
       store := {store with grant := fun key op request => do
         unless b.members.contains request.claimant do throw (IO.userError "worker outside warm fleet")
-        let extraEligibility :=
-          if hasBarrier then
-            s!"EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
-              JOIN hydra_resource_reserved.warm_workers w USING (claimant)
-              WHERE a.claimant = {request.claimant}::numeric AND a.activated
-                AND w.instance IS NOT NULL AND a.activated_instance = w.instance)"
-          else "true"
+        let extraEligibility := if hasBarrier then activated request.claimant else "true"
         ResourceReservedPostgres.grant supervised limits key op request extraEligibility}
       capacity := pool.capacity
       journal := {journal with managed}
@@ -607,6 +605,53 @@ public def ScopedPool.openWorker {route : Route} {Output : Type} (opened : Scope
     | _ => throw (IO.userError "managed launch has not retired")
   let worker ← openManagedWorkerAt (some lineage) (executionFor route pool managed) release journal boundary
   return ⟨worker, pool.store.read, native.verify⟩
+
+-- At this phase no new dispatch is admitted. Check the immutable original
+-- actor as well as the physical occurrence, even on a historical replay.
+private def checkOriginal (pool : Pool) (log : ManagedJournal UInt64 UInt64 String)
+    (actor : WorkerInstance) (h : DispatchHandle) (decision : IO ResourceReservedPostgres.Decision.View) :
+    IO (ManagedPermission × ResourceReservedPostgres.Decision.View) := do
+  let some p ← log.read h | throw (IO.userError "missing managed claim")
+  unless p.quiescence.all (· = "prevented-before-launch") ∧
+      (← pool.readInstance h p.identity) = some actor do
+    throw (IO.userError "different managed claim or quiescence")
+  let view ← decision
+  unless view.receipt = some (.recorded (.granted h.assignment)) do
+    throw (IO.userError "missing original managed grant")
+  return (p, view)
+
+/-- A supervisor may abandon one current exact claim only by winning the
+protected pre-entry decision. Consume that receipt, never a second retirement
+observation that could be a join. No Start, logical decision or fresh grant.
+The provider must arbitrate every entry on the original protected boundary.
+The returned journal is for independent input cleanup after confirmation. -/
+public def retireUnentered (tx : Transaction) (c : Config) (actor : WorkerInstance) (h : DispatchHandle)
+    (prevent : (d : DispatchHandle) → (p : ManagedPermission) → IO (Agent.ExecutionAuthority.BoundQuiet d p.identity)) :
+    IO (Journal UInt64 UInt64 String) := do
+  let pool := (← reopenScoped tx c h.claimant).supervisorPool actor
+  let some ledger := pool.store.lineage | throw (IO.userError "missing managed ledger")
+  let some log := pool.journal.managed | throw (IO.userError "missing managed journal")
+  let expected := match h.assignment with | 0 => none | n + 1 => some n
+  let call : ResourceReservedPostgres.Decision.Call := ⟨h.key, h.operation, h.claimant, expected, h.descriptor⟩
+  let check := checkOriginal pool log actor h
+    (ResourceReservedPostgres.Decision.read tx ledger c.pool c.limits call .managedWarm)
+  let (claim, view) ← check
+  unless claim.quiescence.isSome || (view.charged == some true && view.entry == .pending (some h.assignment)) do
+    throw (IO.userError "not a pending held managed winner")
+  -- Require the same admitted supervisor throughout. Every write repeats
+  -- the gate check under the pool lock; none spans the physical IO.
+  unless (← admitted tx c h.claimant) = some actor do throw (IO.userError "supervisor not admitted")
+  let receipt ← prevent h claim
+  let quiet := receipt.val.2
+  unless quiet.evidence = "prevented-before-launch" do throw (IO.userError "not a pre-entry decision")
+  if claim.quiescence.isNone then
+    let .claimed ← pool.journal.retire h | throw (IO.userError "unconfirmed managed retirement")
+    unless ← log.recordQuiet h quiet do throw (IO.userError "unconfirmed managed prevention")
+  if view.charged == some true then discard <| pool.store.release h.key h.assignment
+  let (confirmed, after) ← check
+  unless confirmed.identity = claim.identity ∧ confirmed.quiescence = some quiet.evidence ∧
+      after.charged = some false do throw (IO.userError "unconfirmed managed release")
+  return pool.journal
 
 end Worker
 

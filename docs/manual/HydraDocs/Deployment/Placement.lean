@@ -54,7 +54,11 @@ Run `nix run .#hydra-phase-forecast -- aligned.json > aligned-forecast.json` to 
 tag := "recording-forecast-deployment"
 %%%
 
-Set `recordingForecast` in `queue.json` to a {bpref "queue-recording-forecast"}[queue manifest] adding `domain`, `ledger`, `pool`, `coverage` (`common`|`complete`), and either fixed `grid`+`cutMs` or queue-time `baseline` meter bindings. Collect Linux realization profiles via `hydra-phase-collect [--recording] ./collector.json` with an optional `pin` (`stat`, `invocation`, `launchUsec`, `scope` with `GROUP/@BOOT:DEVICE:INODE`). The {bpref "recording-settled-cpu"}[macOS adapter refinement] is proved in Lean under its stated meter assumptions; native macOS verification remains pending CI hardware.
+Set `recordingForecast` in `queue.json` to the path of a protected {bpref "queue-recording-forecast"}[recording manifest]. Supply `history`, the `recordings` paths, `offers`, `domain`, `ledger`, `pool`, the hard `snapshotId` and the exclusive `validUntilMs` (Unix milliseconds). Choose a fixed `grid` with `cutMs`, or a queue-time `baseline` with meter `bindings`, `budgets`, `slotUsec` and `slots`. Do not supply a fixed cut or held values for that baseline. Omitted `coverage` uses `common`; `complete` requires full coverage.
+
+For each alternative of the selected requests, include its `request` (for example `1/0`), `alternative`, `offsetUsec` and recording selection (`worker`, `workKey`, `kind`, `profile`, `execution`, `reference`, `maxAgeMs`). Bind each offer to its original first grant with `operation` and `claimant` as canonical decimal strings and `descriptor` unchanged, including any named charges. Missing expiry or a different binding leaves the first plan in place without requesting a second plan.
+
+Collect a Linux realization recording with `hydra-phase-collect --recording ./collector.json`. An optional realization `pin` (`stat`, `invocation`, `launchUsec`, `scope` with `GROUP/@BOOT:DEVICE:INODE`) requires `--recording`. The {bpref "recording-meter-sources"}[macOS adapter refinement] is proved in Lean under its stated meter assumptions; native macOS verification remains pending CI hardware.
 
 # Choosing a worker by missing input bytes
 %%%

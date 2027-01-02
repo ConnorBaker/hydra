@@ -19,11 +19,8 @@ private def reportRefusal (log : String → BaseIO Unit) (reason : RecordingFore
 public def refineWithLog (log : String → BaseIO Unit) (clock : IO Nat) (file : System.FilePath)
     (lineage : Option LedgerLineage) (pool : String)
     (planner : Snapshot → IO (Except String Snapshot.Plan)) :
-    OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
-  if incumbent.selected.isEmpty then return .disabled
-  let some authority := lineage | return .unavailable
-  try
-    authority.verify
+    OfferedRefinement UInt64 UInt64 String :=
+  Measured.withLineage lineage fun authority offers incumbent => do
     let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     let mode ← match RecordingForecast.Coverage.parse raw with
       | .ok mode => pure mode
@@ -47,7 +44,6 @@ public def refineWithLog (log : String → BaseIO Unit) (clock : IO Nat) (file :
     let observer := if mode.isSome then reportRefusal log else fun _ => pure ()
     Measured.compareCovered (mode.getD .common) observer clock authority planner offers.snapshot
       incumbent feed acquired
-  catch _ => return .unavailable
 
 /-- Read a protected manifest afresh for a checked first plan. Require
 a scoped, expiring forecast. The report checks worker and work kind and

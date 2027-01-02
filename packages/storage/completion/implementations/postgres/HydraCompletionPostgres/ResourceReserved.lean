@@ -473,19 +473,30 @@ private def Grant.valid (w : HeldPage.Window) (key : Key) (g : Grant) : Bool :=
 private def Grant.classify (g : Grant) (call : Call) :=
   GrantRecovery.Record.classify ⟨g.row.call.request, .granted g.row.assignment⟩ call.request
 
+/-- Per-call evidence, independent of the generation's current winner. -/
+public structure Comparison where
+  receipt : Option GrantRecovery.Result
+  charged : Option Bool
+
+@[inline, expose] public def Comparison.view (c : Comparison) (entry : Authorized.Entry)
+    (winner : Option Grant) : View := ⟨entry, winner, c.receipt, c.charged⟩
+
 /-- The same operation must reproduce the winner's classification. An older
 successful comparison has a strictly lower assignment and its own hold. -/
-public def consistent (call : Call) (view : View) : Bool :=
-  view.entry.assignment == view.winner.map (·.row.assignment) &&
-  view.winner.all (fun g => g.row.call.operation != call.operation ||
-    view.receipt == some (g.classify call)) &&
-  match view.receipt with
+@[inline] public def Comparison.matchesWinner (c : Comparison) (call : Call) (winner : Option Grant) : Bool :=
+  winner.all (fun g => g.row.call.operation != call.operation ||
+    c.receipt == some (g.classify call)) &&
+  match c.receipt with
   | some (.recorded (.granted a)) =>
-    view.winner.any fun g =>
+    winner.any fun g =>
       if g.row.call.operation == call.operation then
-        decide (g.row.call = call) && a == g.row.assignment && view.charged == some g.held
-      else decide (a < g.row.assignment) && view.charged.isSome
-  | _ => view.charged.isNone
+        decide (g.row.call = call) && a == g.row.assignment && c.charged == some g.held
+      else decide (a < g.row.assignment) && c.charged.isSome
+  | _ => c.charged.isNone
+
+@[expose] public def consistent (call : Call) (view : View) : Bool :=
+  view.entry.assignment == view.winner.map (·.row.assignment) &&
+    Comparison.matchesWinner ⟨view.receipt, view.charged⟩ call view.winner
 
 private def parseGrant (window : HeldPage.Window) (key : Key) (json : Json) :
     Except String (Option Grant) := do
@@ -495,23 +506,23 @@ private def parseGrant (window : HeldPage.Window) (key : Key) (json : Json) :
   unless result.valid window key do throw "invalid winning or historical comparison"
   return some result
 
-/-- Decode one authority and winning comparison for the entire generation.
-The resulting decoder checks each original receipt and its own physical hold. -/
+/-- One authority and winning comparison for the entire generation. -/
 public def parseHeader (w : HeldPage.Window) (key : Key) (status current : Json) :
-    IO (Call → Json → Json → IO View) := do
+    IO (Authorized.Entry × Option Grant) := do
   let entry ← Sql.parseAuthorityEntry (← IO.ofExcept (fromJson? status))
-  let winner ← IO.ofExcept (parseGrant w key current)
-  return fun call comparison original => do
-    let invalid := IO.userError "inconsistent named grant decision"
-    unless call.key = key do throw invalid
-    let receipt ← Sql.parseGrantReceiptLookup (← IO.ofExcept (fromJson? comparison))
-    let charged ← match receipt with
-      | some (.recorded (.granted a)) => do
-        let some grant ← IO.ofExcept (parseGrant w call.key original) | throw invalid
-        unless grant.row.call = call ∧ grant.row.assignment = a do throw invalid
-        pure (some grant.held)
-      | _ => pure none
-    return ⟨entry, winner, receipt, charged⟩
+  return (entry, ← IO.ofExcept (parseGrant w key current))
+
+/-- A grant's physical hold comes from its own original row, even after replacement. -/
+@[inline] public def parseComparison (w : HeldPage.Window) (key : Key) (call : Call) (comparison original : Json) :
+    IO Comparison := do
+  let invalid := IO.userError "inconsistent named grant decision"
+  unless call.key = key do throw invalid
+  let receipt ← Sql.parseGrantReceiptLookup (← IO.ofExcept (fromJson? comparison))
+  if let some (.recorded (.granted a)) := receipt then
+    let some grant ← IO.ofExcept (parseGrant w call.key original) | throw invalid
+    unless grant.row.call = call ∧ grant.row.assignment = a do throw invalid
+    return ⟨receipt, some grant.held⟩
+  return ⟨receipt, none⟩
 
 public def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View := do
   if answer.isEmpty then throw (IO.userError "missing named decision history or pool binding")
@@ -520,7 +531,8 @@ public def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View
       s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): {err}"
   let .arr #[status, current, comparison, original] := json
     | throw (IO.userError s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): expected 4-element JSON array")
-  (← parseHeader w call.key status current) call comparison original
+  let (entry, winner) ← parseHeader w call.key status current
+  (·.view entry winner) <$> parseComparison w call.key call comparison original
 
 /-- Authority columns common to a point and to every comparison of a generation. -/
 public def authorityColumns := s!"CASE WHEN r.winning_operation IS NULL THEN coalesce(r.state, 'unknown')

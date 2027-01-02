@@ -75,30 +75,8 @@ private theorem acquired_receipt {tx : Transaction} {actor : WorkerInstance} {ha
   apply Triple.of_ok ok; unfold acquire; vcgen
   all_goals simp only [Admission.acquired_iff, reduceCtorEq, Admission.inserted.injEq] at *
   subst_vars
-  obtain ⟨found, u, read, next⟩ := EIO.bind_ok ‹EST.bind (decodeInstance _) _ _ = _›
-  cases found with
-  | none => exact (EIO.throw_ok_absurd next).elim
-  | some a =>
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok next
-    obtain ⟨rfl, decoded⟩ := decode_receipt read
-    exact ⟨_, _, _, ‹tx _ _ _ = _›, ‹_›, decoded⟩
-
-private theorem open_claim {i : Installation} {tx limits guardRead who pools s u route actor d id a b}
-    (opened : i.openPools tx limits guardRead who s = .ok pools u)
-    (ok : (pools none).claimAt route actor d id a = .ok .acquired b) :
-    ∃ sql uid m, route = i.config.route who ∧ d.claimant = who ∧
-      tx (i.guard ++ sql) false m = .ok uid b ∧ uid ≠ "claimed" ∧ Hydra.Hex.decodeUtf8 uid = some actor.text := by
-  apply Triple.of_ok opened; unfold Installation.openPools; vcgen
-  subst pools
-  dsimp only at ok
-  obtain ⟨_, _, guard, done⟩ := EIO.bind_ok ok
-  dsimp only [checkRoute] at guard
-  split at guard
-  · rename_i h
-    obtain ⟨r, h⟩ := by simpa only [Bool.and_eq_true, beq_iff_eq] using h
-    obtain ⟨sql, uid, m, raw, decoded⟩ := acquired_receipt done
-    exact ⟨_, _, _, r, h, raw, decoded⟩
-  · exact (EIO.throw_ok_absurd guard).elim
+  obtain ⟨rfl, decoded⟩ := decode_receipt ‹decodeInstance _ _ = .ok (some _) _›
+  exact ⟨_, _, _, ‹tx _ _ _ = _›, ‹_›, decoded⟩
 
 /-- A fresh Start permission on a reopened port identifies the exact listener and
 claimant. The writer returned this caller's encoded instance under the bound
@@ -111,15 +89,19 @@ public theorem claimAt_receipt {tx c who pool s t route actor d id a b}
       bind c .managedWarm m = .ok binding n ∧
       tx (guardFleet binding none ++ sql) false v = .ok uid b ∧
       uid ≠ "claimed" ∧ Hydra.Hex.decodeUtf8 uid = some actor.text := by
-  apply Triple.of_ok opened; unfold reopen listeners Listeners.reopen; vcgen
+  apply Triple.of_ok opened; unfold reopen listeners Listeners.reopen Installation.openPools; vcgen
   subst pool
-  obtain ⟨sql, uid, v, r, h, raw, decoded⟩ := open_claim ‹Installation.openPools _ _ _ _ _ _ = _› ok
   have inst := ‹installation c _ = _›
   unfold installation at inst
   obtain ⟨binding, n, pinned, made⟩ := EIO.bind_ok inst
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok made
-  simp only [Installation.config, Installation.guard, Equiv.symm_apply_apply] at r raw
-  exact ⟨_, _, _, _, _, _, r, h, pinned, raw, decoded⟩
+  apply Triple.of_ok ok; dsimp only [checkRoute]; vcgen
+  subst_vars
+  have h := ‹(route == _ && d.claimant == who) = true›
+  obtain ⟨r, same⟩ := by simpa only [Bool.and_eq_true, beq_iff_eq, Installation.config, Equiv.symm_apply_apply] using h
+  obtain ⟨sql, uid, v, raw, decoded⟩ := acquired_receipt ‹acquire _ _ _ _ _ = .ok .acquired _›
+  simp only [execute, lockedExecute, Bool.false_eq_true, ↓reduceIte, Installation.guard, Equiv.symm_apply_apply] at raw
+  exact ⟨_, _, _, _, _, _, r, same, pinned, raw, decoded⟩
 
 open Hydra.Agent.ExecutionAuthority (ManagedExecution openManagedWorkerAt)
 
@@ -137,6 +119,58 @@ public theorem opened_managed_claim {route : Hydra.Agent.NamedAuthority.Route} {
   apply Triple.of_ok opened; unfold ScopedPool.openWorker; vcgen
   subst_vars
   exact ⟨_, _, _, _, _, _, ‹openManagedWorkerAt _ _ _ _ _ _ = _›, rfl, fun _ _ => rfl⟩
+
+/-- The actor-guarded projection, not the general maintenance port of a
+possibly different controller or pool. -/
+public def ScopedPool.Supervises {route} (opened : ScopedPool route) (actor : WorkerInstance) (pool : Pool) : Prop :=
+  pool = opened.supervisorPool actor
+
+private theorem checked_original {pool log actor h decision p view s t}
+    (ok : checkOriginal pool log actor h decision s = .ok (p, view) t) :
+    ∃ u v, log.read h s = .ok (some p) u ∧ pool.readInstance h p.identity u = .ok (some actor) v ∧
+      decision v = .ok view t ∧ view.receipt = some (.recorded (.granted h.assignment)) := by
+  apply Triple.of_ok ok; unfold checkOriginal; vcgen
+  grind
+
+/-- A successful abandonment or its replay goes through the exact prevention
+port on this claim. Its final read confirms the actor, original comparison,
+retained closure and absent charge. Not an assertion that this caller paid
+the debit, that the generation completed, or that the provider is faithful. -/
+public theorem unentered_confirmed {tx c actor h prevent journal s t}
+    (ok : retireUnentered tx c actor h prevent s = .ok journal t) :
+    ∃ (opened : ScopedPool (c.route h.claimant)) (pool : Pool) (log : ManagedJournal UInt64 UInt64 String)
+      (claim : ManagedPermission) (first observed start u a b : World) (receipt : Hydra.Agent.ExecutionAuthority.BoundQuiet h claim.identity)
+      (z : World) (confirmed : ManagedPermission) (v w : World) (ledger : Hydra.Completion.LedgerLineage),
+    ∃ before after,
+      reopenScoped tx c h.claimant s = .ok opened first ∧ opened.Supervises actor pool ∧
+      journal = pool.journal ∧ journal.managed = some log ∧ pool.store.lineage = some ledger ∧
+      log.read h first = .ok (some claim) observed ∧
+      pool.readInstance h claim.identity observed = .ok (some actor) start ∧
+      Hydra.Completion.ResourceReservedPostgres.Decision.read tx ledger c.pool c.limits
+        ⟨h.key, h.operation, h.claimant, (match h.assignment with | 0 => none | n + 1 => some n), h.descriptor⟩
+        .managedWarm start = .ok before u ∧
+      before.receipt = some (.recorded (.granted h.assignment)) ∧
+      (claim.quiescence.isSome || (before.charged == some true && before.entry == .pending (some h.assignment))) ∧
+      admitted tx c h.claimant u = .ok (some actor) a ∧ prevent h claim a = .ok receipt b ∧
+      receipt.val.2.evidence = "prevented-before-launch" ∧
+      log.read h z = .ok (some confirmed) v ∧ confirmed.identity = claim.identity ∧
+      pool.readInstance h confirmed.identity v = .ok (some actor) w ∧
+      confirmed.quiescence = some receipt.val.2.evidence ∧
+      Hydra.Completion.ResourceReservedPostgres.Decision.read tx ledger c.pool c.limits
+        ⟨h.key, h.operation, h.claimant, (match h.assignment with | 0 => none | n + 1 => some n), h.descriptor⟩
+        .managedWarm w = .ok after t ∧
+      after.receipt = some (.recorded (.granted h.assignment)) ∧ after.charged = some false := by
+  apply Triple.of_ok ok; unfold retireUnentered; vcgen
+  all_goals
+    subst_vars
+    obtain ⟨observed, start, prior, original, inquiry, answer⟩ := checked_original
+      ‹checkOriginal pool _ actor h _ _ = .ok (claim, view) _›
+    obtain ⟨v, w, read, who, point, granted⟩ := checked_original
+      ‹checkOriginal pool _ actor h _ _ = .ok (confirmed, after) _›
+    obtain ⟨identity, evidence, charge⟩ := ‹confirmed.identity = claim.identity ∧ _›
+    exact ⟨_, pool, _, claim, _, observed, start, _, _, _, receipt, _, confirmed, v, w, _, view, after,
+      ‹_›, rfl, rfl, ‹_›, ‹_›, prior, original, inquiry, answer, ‹_›,
+      ‹_›, ‹_›, ‹_›, read, identity, who, evidence, point, granted, charge⟩
 
 end Start
 

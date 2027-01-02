@@ -235,7 +235,7 @@ route trusts an ordinary successful exit for the directly configured process.
 A verified prelaunch marker accounts for a producer that never started. -/
 def Producer.observeTerminal (producer : Producer) : IO Bool := do
   match ← settle IetsInventoryProfile.executionDecoder producer.store producer.endpoint producer.call (·.quiescent true) with
-  | .ok .open => pure false
+  | .ok .open | .ok .boundOpen => pure false
   | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) | .ok (.settled ..) => pure true
   | _ => throw (IO.userError "Could not verify the original evaluator terminal observation")
 

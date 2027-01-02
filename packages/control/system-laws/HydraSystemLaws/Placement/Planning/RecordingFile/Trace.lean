@@ -30,7 +30,7 @@ open Hydra.Completion (LedgerLineage)
 
 variable {clock : IO Nat} {authority : LedgerLineage}
   {planner : Snapshot → IO (Except String Snapshot.Plan)}
-  {snapshot : Snapshot} {incumbent : Snapshot.Plan} {report : PhaseTelemetry.Report}
+  {snapshot : Snapshot} {incumbent : PhaseAdvice.Incumbent snapshot} {report : PhaseTelemetry.Report}
   {acquired : Nat} {s t : World} {advice : PhaseAdvice.Advice snapshot incumbent}
 
 /-- A change requires a valid projected answer between clock readings,
@@ -42,7 +42,7 @@ public theorem changed_trace
     (changed : advice.result.1 ≠ incumbent) :
     snapshot.validate incumbent = .ok () ∧
     advice.result.1.selected.map Snapshot.Selection.requestId =
-      incumbent.selected.map Snapshot.Selection.requestId ∧
+      incumbent.val.selected.map Snapshot.Selection.requestId ∧
     snapshot.validate advice.result.1 = .ok () ∧
     report.forecastGuard.accepts snapshot.id acquired = true ∧
     ∃ comparison projected before plan after u v w,
@@ -55,37 +55,26 @@ public theorem changed_trace
       authority.verify v = .ok () w ∧ clock w = .ok after t ∧ before ≤ after ∧
       report.forecastGuard.accepts snapshot.id after = true ∧
       advice.result.1 = PhaseAdvice.finish comparison (some plan) := by
-  have unavailable : advice ≠ .unavailable := by
-    rintro rfl; exact changed PhaseAdvice.Advice.unavailable_plan
-  generalize action : compareReport clock authority planner snapshot incumbent report acquired = io at run
-  unfold compareReport at action; dsimp only at action
-  split at action; · subst io; cases (EIO.pure_ok run).1; contradiction
-  rename_i comparison prepared
-  split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
-  rename_i projected projection; subst io
-  obtain ⟨before, u, first, rest⟩ := EIO.bind_ok run
-  split at rest; swap; · cases (EIO.pure_ok rest).1; contradiction
-  rename_i accepted
-  peel_eio at rest
-  obtain ⟨reply, v, planned, _, w, verified, after, _, last, rest⟩ := rest
-  split at rest; swap; · cases (EIO.pure_ok rest).1; contradiction
-  rename_i confirmed
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
+  obtain ⟨work, hard⟩ := advice.result_refines incumbent.property
+  refine ⟨incumbent.property, work, hard, ?_⟩
+  rw [← exists_and_left]
+  apply Triple.of_ok run; unfold compareReport
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  rename_i projected projection u first accepted v planned _ w verified _ last confirmed
+  have prepared := (PhaseAdvice.Incumbent.prepare incumbent forecast).property
   obtain ⟨plan, rfl, validates, result⟩ := PhaseAdvice.Advice.compared_changed prepared projection changed
   simp only [Bool.and_eq_true, decide_eq_true_eq] at accepted confirmed
-  have valid : snapshot.validate incumbent = .ok () := by
-    unfold PhaseAdvice.prepare at prepared; split at prepared <;> [contradiction; assumption]
   have applicable : report.forecastGuard.accepts snapshot.id acquired = true := by
     by_contra bad
     have rejected : report.forecastGuard.acceptsAt? snapshot.id (some acquired) = false := by
       simpa only [ForecastGuard.acceptsAt?, Option.isSome_some, Bool.or_true, Bool.true_and,
         Option.getD_some] using Bool.eq_false_iff.mpr bad
-    obtain ⟨_, checked, missing, _⟩ := report.prepare_rejected _ _ _ valid rejected
+    obtain ⟨_, checked, missing, _⟩ := report.prepare_rejected _ _ _ incumbent.property rejected
     rw [prepared] at checked; cases checked; rw [projection] at missing; contradiction
-  refine ⟨valid, (PhaseAdvice.Advice.result_refines _ valid).1,
-    (PhaseAdvice.Advice.result_refines _ valid).2, applicable, comparison, projected,
-    before, plan, after, u, v, w, prepared, projection, first, accepted.1, accepted.2,
-    planned, validates, verified, last, confirmed.1, confirmed.2, result⟩
+  exact ⟨_, applicable, projected, before, plan, after, u, v, w, prepared, projection, first,
+    accepted.1, accepted.2, planned, validates, verified, last, confirmed.1, confirmed.2, result⟩
 
 variable {mode : RecordingForecast.Coverage} {onRefusal : RecordingForecast.Refusal → BaseIO Unit}
   {feed : RecordingForecast.Report}
@@ -121,20 +110,22 @@ namespace Hydra.Controller.Planning.RecordingFile
 
 open Hydra.Scheduler Hydra.Completion Lean Hydra.WP Std.WP
 
-variable {offers : Offers UInt64 UInt64 String} {incumbent : Snapshot.Plan}
+variable {offers : Offers UInt64 UInt64 String} {incumbent : PhaseAdvice.Incumbent offers.snapshot}
   {advice : PhaseAdvice.Advice offers.snapshot incumbent} {clock : IO Nat}
   {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
 
-private theorem caught {α : Type} {action : IO (Except α α)} {a b : α} {r : Except α α} {u : World}
-    (ok : (tryCatch action fun _ => pure (.error b)) s = .ok r t)
-    (done : (EarlyReturn.runK r (fun x => pure x) (fun x => pure x) : IO α) t = .ok a u)
-    (ne : a ≠ b) :
-    ∃ result, action s = .ok result u ∧ EarlyReturn.runK result id id = a := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · rename_i r _ hx; cases r <;> obtain ⟨h1, rfl⟩ := EIO.pure_ok done <;> exact ⟨_, hx, h1⟩
-  · exact absurd (EIO.pure_ok done).1.symm ne
+private theorem verified_comparison {compare : LedgerLineage → OfferedRefinement UInt64 UInt64 String}
+    (run : Measured.withLineage lineage compare offers incumbent s = .ok advice t)
+    (changed : advice.result.1 ≠ incumbent) :
+    ∃ authority u, lineage = some authority ∧ authority.verify s = .ok () u ∧
+      compare authority offers incumbent u = .ok advice t := by
+  apply Triple.of_ok run; unfold Measured.withLineage
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  · exact False.elim (changed (by unfold PhaseAdvice.Advice.result; split <;> rfl))
+  · exact ⟨_, _, rfl, by assumption, by assumption⟩
 
 /-- Which reader produced this report from the parsed manifest and when
 the caller acquired it. Baseline acquisition uses the report cut. -/
@@ -169,26 +160,19 @@ public theorem changed_manifest
       Measured.compareReport clock authority planner offers.snapshot incumbent feed.report
         acquired w = .ok advice t := by
   have unavailable : advice ≠ .unavailable := fun h => changed (h ▸ PhaseAdvice.Advice.unavailable_plan)
-  generalize action : refine clock file lineage pool planner offers incumbent = io at run
-  unfold refine refineWithLog at action; dsimp only at action
-  split at action
-  · subst io; cases (EIO.pure_ok run).1; exact absurd (by unfold PhaseAdvice.Advice.result; split <;> rfl) changed
-  split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
-  rename_i authority; subst io
-  obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
-  obtain ⟨result, body, done⟩ := caught attempted finished unavailable
-  have ret_unavail {w : World} (h : (pure (.error .unavailable) : IO (Except _ _)) w = .ok result t) : False := by
-    cases (EIO.pure_ok h).1; exact absurd done.symm unavailable
-  obtain ⟨_, u, verified, body⟩ := EIO.bind_ok body; obtain ⟨text, v, read, body⟩ := EIO.bind_ok body
+  unfold refine refineWithLog at run
+  obtain ⟨authority, u, rfl, verified, body⟩ := verified_comparison run changed
+  dsimp only at body
+  obtain ⟨text, v, read, body⟩ := EIO.bind_ok body
   obtain ⟨raw, _, json, body⟩ := EIO.bind_ok body; obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
   cases coverage : RecordingForecast.Coverage.parse raw <;> rw [coverage] at body <;> dsimp only at body
-  · obtain ⟨_, _, _, body⟩ := EIO.bind_ok body; exact (ret_unavail body).elim
+  · obtain ⟨_, _, _, body⟩ := EIO.bind_ok body; cases (EIO.pure_ok body).1; contradiction
   rename_i mode
   obtain ⟨_, _, same, body⟩ := EIO.bind_ok body; obtain ⟨rfl, rfl⟩ := EIO.pure_ok same
   cases listed : raw.getObjValAs? (Array Expected) "offers" <;> rw [listed] at body <;> dsimp only at body
-  · exact (ret_unavail body).elim
+  · cases (EIO.pure_ok body).1; contradiction
   rename_i calls
-  split at body; swap; · exact (ret_unavail body).elim
+  split at body; swap; · cases (EIO.pure_ok body).1; contradiction
   rename_i accepted
   obtain ⟨obj, _, objOk, body⟩ := EIO.bind_ok body; obtain ⟨object, rfl⟩ := IO.ofExcept_ok objOk
   simp only [Bool.and_eq_true, beq_iff_eq, and_assoc] at accepted
@@ -196,10 +180,9 @@ public theorem changed_manifest
   have ⟨feed, acquired, w, gen, endBody⟩ : ∃ (feed : RecordingForecast.Report) (acquired : Nat) (w : World),
       Generated clock raw feed acquired v w ∧
       (do let __x ← pure (feed, acquired)
-          let r ← Measured.compareCovered (mode.getD .common)
+          Measured.compareCovered (mode.getD .common)
             (if mode.isSome then reportRefusal (fun message => discard <| (IO.eprintln message).toBaseIO) else fun _ => pure ()) clock authority planner
-            offers.snapshot incumbent __x.1 __x.2
-          ExceptT.run (pure r)) w = .ok result t := by
+            offers.snapshot incumbent __x.1 __x.2) w = .ok advice t := by
     split at body
     · rename_i baseline; obtain ⟨feed, w, generated, body⟩ := EIO.bind_ok body
       exact ⟨feed, feed.cutMs, w, ⟨obj, object, by rw [ite_eq_left baseline]; exact ⟨generated, rfl⟩⟩, body⟩
@@ -208,9 +191,7 @@ public theorem changed_manifest
       obtain ⟨feed, atFeed, generated, body⟩ := EIO.bind_ok body; obtain ⟨acquired, w, timed, body⟩ := EIO.bind_ok body
       exact ⟨feed, acquired, w, ⟨obj, object, by rw [ite_eq_right fixed]; exact ⟨config, atFeed, decoded, generated, timed⟩⟩, body⟩
   obtain ⟨_, _, pair, endBody⟩ := EIO.bind_ok endBody; obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
-  obtain ⟨_, _, compared, endBody⟩ := EIO.bind_ok endBody; obtain ⟨hEq, rfl⟩ := EIO.pure_ok endBody
-  cases hEq; cases done
-  obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
+  obtain ⟨available, complete, report⟩ := Measured.coverage_of_change endBody changed
   exact ⟨authority, text, raw, mode, calls, u, v, feed, acquired, w, rfl, verified, read, parse,
     coverage, listed, domain, ledger, scope, snapshot, expiry, bound, gen, available, fun h => complete (by rw [h]; rfl), report⟩
 

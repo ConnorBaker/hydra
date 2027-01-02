@@ -556,13 +556,15 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
             decode('{Hydra.Sql.encodeBlob raw}', 'hex'))" false
     finally
       discard <| writer s!"ALTER TABLE {table} ENABLE TRIGGER retain_turnover" false
-    check (← visit i row) "exact successor did not reach the consumer"
-    -- Reopen the same SQLite journal at the listener before submitting Start again.
+    check ((← visit i row) && (← starts.get) == #[.admitted]) "exact successor was not freshly admitted"
+    -- An exact open binding suffices for the visit. Explicit Start can still replay.
     let reopened := { endpoint with reader := ← SQLiteJournal.openReader sqlite db id }
     let replayRoutes := #[Endpoint.bound reopened]
     let resumed := Retry.Successor.visit source writer c replayRoutes IetsInventoryProfile.executionDecoder
       (·.quiescent false) i ⟨row.call, row.assignment⟩
-    check (← resumed) "exact successor Start did not replay"
+    check ((← resumed) && (← starts.get) == #[.admitted]) "open successor visit repeated Start"
+    let .ok .existing ← NamedCapacity.begin store (.bound reopened) next
+      | throw (IO.userError "explicit successor Start did not replay")
     check ((← starts.get) == #[.admitted, .existing]) "successor Start created more than one producer"
     let some bytes := IetsJournal.encodeJoined target.attempt target.source
       "hydra-iets-fedcba9876543210fedcba9876543210.service" (IetsJournal.encodeTerminal outcome)

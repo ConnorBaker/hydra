@@ -359,7 +359,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     (d.writer · true) d.config link.route.history link.route.scope effRule item key
     (some (link.rule.placements.map (·.claimant)))
   let projected := {item with evidence := WorkEvidence.encode drv outputs}
-  let refused := (Array.ofFn o.views).any (·.receipt == some (.recorded .rejected))
+  let refused := decide (∃ i, (o.comparisons i).receipt = some (.recorded .rejected))
   let diagnostic := if refused then match o.entry with
     | .unknown => some "A placement was refused. No scheduler entry was observed for this realization."
     | .pending none => some "A placement was refused. The realization is pending without an assignment."

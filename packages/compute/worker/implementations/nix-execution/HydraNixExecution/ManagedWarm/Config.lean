@@ -116,7 +116,7 @@ def withSupervisorLock {α : Type} (directory : System.FilePath) (body : IO α) 
     try body finally lock.unlock
 
 def usage (profile : Profile) : String :=
-  let retry := " [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]"
+  let retry := " [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT | --retire-unentered CLAIM.json]"
   let (name, args, note) := match profile with
     | .systemd => ("hydra-managed-warm-worker-postgres", retry, "")
     | .local => ("hydra-managed-warm-worker-postgres-local", retry,

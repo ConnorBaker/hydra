@@ -168,13 +168,14 @@ private theorem feasible_load (snapshot : Snapshot) (dimension : Fin snapshot.re
       rw [ih continued, Capacity.load_union (charge snapshot ()) permitted.2.1]
       simp [Capacity.load, proposal, Nat.add_assoc]
 
--- Extend a checked prefix by one fresh row. The same induction proves
--- uniqueness for planning and exact lookup for validation.
-private theorem requireNames_spec {α : Type} {kind : String} {rows : Array α} {key : α → String}
-    {m : Std.HashMap String α} (ok : requireNames kind rows key _root_.id = .ok m) :
-    (rows.toList.map key).Nodup ∧ ∀ k x, m[k]? = some x ↔ x ∈ rows.toList ∧ key x = k := by
+-- A single induction covers both exact request lookup (value = id) and
+-- alternative uniqueness (value = fun _ => ()).
+private theorem requireNames_spec {α β : Type} {kind : String} {rows : Array α} {key : α → String}
+    {value : α → β} {m : Std.HashMap String β} (ok : requireNames kind rows key value = .ok m) :
+    (rows.toList.map key).Nodup ∧ ∀ k y, m[k]? = some y ↔
+      ∃ x ∈ rows.toList, key x = k ∧ value x = y := by
   simp only [requireNames, ← Array.foldlM_toList, Std.HashMap.containsThenInsertIfNew_fst,
-    Std.HashMap.containsThenInsertIfNew_snd, Std.HashMap.contains_iff_mem, id_eq] at ok
+    Std.HashMap.containsThenInsertIfNew_snd, Std.HashMap.contains_iff_mem] at ok
   generalize rows.toList = xs at *
   induction xs using List.reverseRecOn generalizing m with
   | nil => cases ok; simp
@@ -187,20 +188,42 @@ private theorem requireNames_spec {α : Type} {kind : String} {rows : Array α} 
     split at ok; · cases ok
     rename_i fresh
     have absent : key x ∉ xs.map key := by
-      simpa only [Std.HashMap.mem_iff_isSome_getElem?, Option.isSome_iff_exists, get, List.mem_map] using fresh
+      rw [Std.HashMap.mem_iff_isSome_getElem?, Option.isSome_iff_exists] at fresh
+      rw [List.mem_map]
+      rintro ⟨y, hy, same⟩
+      exact fresh ⟨_, (get _ _).mpr ⟨y, hy, same, rfl⟩⟩
     cases ok
     rw [List.map_append, List.map_singleton, ← List.concat_eq_append, List.nodup_concat]
     refine ⟨⟨absent, nd⟩, fun k y => ?_⟩
-    simp only [Std.HashMap.getElem?_insertIfNew, beq_iff_eq, List.mem_append, List.mem_singleton]
+    simp only [Std.HashMap.getElem?_insertIfNew, beq_iff_eq, List.mem_append, List.mem_singleton,
+      or_and_right, exists_or, exists_eq_left]
     rw [List.mem_map] at absent
     split
     · rw [Option.some.injEq]; grind only
     · rw [get]; grind only
 
+-- Neither schema loop can stop early on success.
+private theorem checked_rows {α : Type} {rows : Array α} {P : α → Prop}
+    {body : α → PUnit → Except String (ForInStep PUnit)}
+    (ok : forIn rows PUnit.unit body = .ok PUnit.unit)
+    (step : ∀ x out, body x PUnit.unit = .ok out → out = .yield PUnit.unit ∧ P x) :
+    ∀ x ∈ rows.toList, P x := by
+  rw [← Array.forIn_toList] at ok
+  generalize rows.toList = xs at ok ⊢
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.forIn_cons, Bind.bind, Except.bind] at ok
+    split at ok; · cases ok
+    obtain ⟨rfl, px⟩ := step x _ ‹_›
+    exact List.forall_mem_cons.mpr ⟨px, ih ok⟩
+
 private theorem checkedIndex {s : Snapshot} {requests : Std.HashMap String Request}
     (ok : s.checkIndex = .ok requests) : (s.requests.toList.map Request.id).Nodup ∧
     (∀ k r, requests[k]? = some r ↔ r ∈ s.requests.toList ∧ r.id = k) ∧
-    ∀ i : Fin s.resources.size, s.resources[i.val].held ≤ s.resources[i.val].limit := by
+    (∀ i : Fin s.resources.size, s.resources[i.val].held ≤ s.resources[i.val].limit) ∧
+    ∀ r ∈ s.requests.toList, (r.alternatives.toList.map Alternative.id).Nodup ∧
+      ∀ a ∈ r.alternatives.toList, a.charges.size = s.resources.size := by
   simp only [checkIndex, Bind.bind, Except.bind] at ok
   split at ok; · cases ok
   split at ok; · cases ok
@@ -209,11 +232,26 @@ private theorem checkedIndex {s : Snapshot} {requests : Std.HashMap String Reque
   obtain ⟨unique, get⟩ := requireNames_spec checked
   split at ok; · cases ok
   split at ok; · cases ok
+  rename_i _ rows
   cases ok
-  refine ⟨unique, get, fun i => ?_⟩
-  have le : s.resources.find? (fun r => r.limit < r.held) = none := by
-    rwa [Option.eq_none_iff_forall_not_mem]
-  simpa using Array.find?_eq_none.mp le _ (Array.getElem_mem i.isLt)
+  refine ⟨unique, by simpa only [id_eq, ← and_assoc, exists_eq_right] using get,
+    fun i => ?_, checked_rows rows ?_⟩
+  · have le : s.resources.find? (fun r => r.limit < r.held) = none := by
+      rwa [Option.eq_none_iff_forall_not_mem]
+    simpa using Array.find?_eq_none.mp le _ (Array.getElem_mem i.isLt)
+  intro r out row
+  split at row; · cases row
+  rename_i _ names
+  split at row; · cases row
+  rename_i _ offers
+  cases row
+  refine ⟨rfl, (requireNames_spec names).1, checked_rows offers ?_⟩
+  intro a out offer
+  split at offer; · cases offer
+  split at offer; · cases offer
+  cases offer
+  rename_i width
+  exact ⟨rfl, by simpa only [ne_eq, bne_iff_ne, not_not] using width⟩
 
 /-- The schema rejects repeated work identities before planning or replay. -/
 public theorem checked_requests (s : Snapshot) (checked : check s = .ok ()) :
@@ -226,7 +264,15 @@ public theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot 
     ∀ dimension : Fin snapshot.resources.size, (snapshot.resources[dimension.val]).held ≤
       (snapshot.resources[dimension.val]).limit := by
   obtain ⟨_, ok, _⟩ := Except.map_eq_ok.mp checked
-  exact (checkedIndex ok).2.2
+  exact (checkedIndex ok).2.2.1
+
+/-- Within each checked request the offer identifiers are unique, and each
+charge vector has exactly the declared width, including explicit zeros. -/
+public theorem checked_alternatives (s : Snapshot) (checked : s.check = .ok ()) :
+    ∀ r ∈ s.requests.toList, (r.alternatives.toList.map Alternative.id).Nodup ∧
+      ∀ a ∈ r.alternatives.toList, a.charges.size = s.resources.size := by
+  obtain ⟨_, ok, _⟩ := Except.map_eq_ok.mp checked
+  exact (checkedIndex ok).2.2.2
 
 /-- The validator bounds the held load plus the selected charges on every
 declared dimension. Natural-number sums retain every selected charge. A
@@ -287,30 +333,40 @@ public theorem bounded_iff (s : Snapshot) (xs : Array Selection) : s.bounded xs 
       (xs.toList.map fun x => charge s () (some x) i).sum ≤ s.resources[i.val].limit := by
   simp only [bounded, decide_eq_true_eq, List.sum_eq_foldl_nat, List.foldl_map, Array.foldl_toList]
 
-private theorem fitsChecked_eq (s : Snapshot) (p : Plan) {requests : Std.HashMap String Request}
-    (schema : s.checkIndex = .ok requests) : fitsChecked s p schema =
-      (Placement.validate (limit s) (charge s) offered offered initial (items s) (choices p)).isSome := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [fitsChecked, Bool.and_eq_true, Array.allDistinctBy_eq_true_iff_nodup,
-    Array.all_eq_true_iff_forall_mem, Option.any_eq_true, (checkedIndex schema).2.1, beq_iff_eq,
-    Array.contains_iff_mem, Array.mem_def, and_assoc, bounded_iff,
-    Option.isSome_iff_exists, Placement.validate_iff]
+/-- A checkable description of validation without the reservation trace
+or a particular request index. Nonnegative totals suffice for every prefix. -/
+public theorem validate_iff_constraints (s : Snapshot) (p : Plan) : validate s p = .ok () ↔
+    s.check = .ok () ∧ p.snapshotId = s.id ∧
+    (p.selected.toList.map Selection.requestId).Nodup ∧
+    (∀ x ∈ p.selected.toList, ∃ r ∈ s.requests.toList,
+      r.id = x.requestId ∧ r.kind = x.kind ∧ x.alternative ∈ r.alternatives.toList) ∧
+    s.bounded p.selected = true := by
+  rw [bounded_iff]
   constructor
-  · rintro ⟨nodup, offeredAll, capacity⟩
+  · intro accepted
+    obtain ⟨correlated, unique, selections⟩ := validate_selections s p accepted
+    exact ⟨((validate_iff s p).mp accepted).1, correlated, unique, selections, validate_capacity s p accepted⟩
+  · rintro ⟨schema, correlated, nodup, offeredAll, capacity⟩
     obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none}
       (nodup.of_map Selection.requestId) (by simp)
       (fun i => by simpa [Capacity.load, charge, limit] using capacity i)
-    refine ⟨final, trace, ?_, ?_⟩
+    refine (validate_iff ..).mpr ⟨schema, correlated, final, trace, ?_, ?_⟩
     · simpa [choices, List.map_map, Function.comp_def] using nodup
     · rw [choices, List.forall_mem_map]
       intro x hx
       obtain ⟨r, hr, hid, hk, ha⟩ := offeredAll x hx
       exact offered_iff.mpr ⟨r, hr, _, ha, by simp [hid, hk]⟩
-  · intro replay
-    have ok := (validate_iff s { p with snapshotId := s.id }).mpr
-      ⟨by rw [check, schema]; rfl, rfl, replay⟩
-    obtain ⟨_, n, o⟩ := validate_selections s _ ok
-    exact ⟨n, o, validate_capacity s { p with snapshotId := s.id } ok⟩
+
+private theorem fitsChecked_eq (s : Snapshot) (p : Plan) {requests : Std.HashMap String Request}
+    (schema : s.checkIndex = .ok requests) : fitsChecked s p schema =
+      (Placement.validate (limit s) (charge s) offered offered initial (items s) (choices p)).isSome := by
+  have checked : s.check = .ok () := by rw [check, schema]; rfl
+  apply Bool.eq_iff_iff.mpr
+  simpa only [fitsChecked, Bool.and_eq_true, Array.allDistinctBy_eq_true_iff_nodup,
+    Array.all_eq_true_iff_forall_mem, Option.any_eq_true, (checkedIndex schema).2.1, beq_iff_eq,
+    Array.contains_iff_mem, Array.mem_def, and_assoc, Option.isSome_iff_exists, Placement.validate_iff,
+    Valid, checked, true_and, choices] using
+    (validate_iff_constraints s { p with snapshotId := s.id }).symm.trans (validate_iff ..)
 
 /-- Compiled calls can replace reservation replay by the indexed check.
 The two functions agree on every result, including errors. -/

@@ -143,7 +143,7 @@ recording read sequence ends at the wall timestamp used for projection.
 The decision clock supplies acquisition separately, before the two checks
 around the planner. With meters, acquisition instead supplies both the
 grid origin and projection time. No success of the diagnostic is assumed or implied. -/
-private theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
+private theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : PhaseAdvice.Incumbent offers.snapshot}
     {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
     {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
     {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
@@ -606,7 +606,7 @@ within the planned resource capacity limits. -/
 public theorem forecast_correspondence
     {I Key Owner Epoch : Type} [DecidableEq I] [DecidableEq Key]
     [DecidableEq Owner] [DecidableEq Epoch]
-    {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
+    {offers : Offers UInt64 UInt64 String} {inc : PhaseAdvice.Incumbent offers.snapshot}
     {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
     {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
     {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}

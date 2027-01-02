@@ -25,7 +25,7 @@ variable {offers : Capture} {policy : Policy} {clock : IO Nat} {observe : Observ
 section
 set_option experimental.vcgen true
 
-variable {incumbent : Snapshot.Plan} {group : ObserveGroup}
+variable {incumbent : PhaseAdvice.Incumbent offers.snapshot} {group : ObserveGroup}
   {advice : PhaseAdvice.Advice offers.snapshot incumbent}
 
 private theorem checked {authority : LedgerLineage} {batch : Array (Target offers policy)}
@@ -60,7 +60,6 @@ public theorem refine_changed {config : Config} {observe : Observe}
     {planner : Snapshot → IO (Except String Snapshot.Plan)}
     (ok : refine clock config policy observe group lineage pool planner offers incumbent s =
       .ok advice t)
-    (valid : offers.snapshot.validate incumbent = .ok ())
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority u start a b batch estimate cut c after last changes x y final,
       let deadline := start + config.timeoutMs
@@ -81,7 +80,7 @@ public theorem refine_changed {config : Config} {observe : Observe}
   rename_i hcp
   obtain ⟨u, trace, start, batch, estimate, after, a, first, early, _, _,
     ⟨b, c, cut, verify, probed⟩, improvement, done⟩ :=
-    compared hcp (fun _ _ _ _ _ _ h => (checked h changed).1) valid changed
+    compared hcp (fun _ _ _ _ _ _ h => (checked h changed).1) changed
   obtain ⟨_, last, changes, x, y, final, priced, strict, again, timed, bounds⟩ :=
     checked done changed
   exact ⟨authority, u, start, a, b, batch.toList, estimate, cut, c, after, last,

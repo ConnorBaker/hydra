@@ -47,18 +47,16 @@ set_option experimental.vcgen true
 /-- For an aligned comparison, decoding the shared header then its row
 has exactly the point decoder's outcome, including an invalid receipt.
 This assumes a single SQL snapshot supplied those JSON fields. -/
-public theorem parse_shared {w key status current decode s t} {call : Call}
-    (header : parseHeader w key status current s = .ok decode t) (same : call.key = key)
+public theorem parse_shared {w key status current entry winner s t} {call : Call}
+    (header : parseHeader w key status current s = .ok (entry, winner) t) (same : call.key = key)
     {answer : String} {comparison original : Json} (nonempty : answer.isEmpty = false)
     (wire : Json.parse answer = .ok (.arr #[status, current, comparison, original])) :
-    parse w call answer s = decode call comparison original t := by
-  unfold parse
+    parse w call answer s = ((·.view entry winner) <$> parseComparison w key call comparison original) t := by
   subst key
-  rw [ite_eq_right (by simp only [nonempty, Bool.false_eq_true, not_false_eq_true]), wire]
-  have parsed : IO.ofExcept (Except.ok (.arr #[status, current, comparison, original]) : Except String Json) s =
-      .ok (.arr #[status, current, comparison, original]) s := by apply Triple.ok_of; vcgen <;> grind
-  refine (EIO.bind_of_ok _ parsed).trans ?_
-  exact EIO.bind_of_ok (fun read => read call comparison original) header
+  unfold parse
+  rw [ite_eq_right (by rw [nonempty]; decide), wire]
+  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)).trans ?_
+  exact EIO.bind_of_ok _ header
 
 private theorem grant_bit {w k json g} (parsed : parseGrant w k json = .ok (some g)) :
     ∃ row held, json.getArr? = .ok #[row, held] ∧ (fromJson? held : Except String Bool) = .ok g.held := by
@@ -78,10 +76,9 @@ private theorem grant_bit {w k json g} (parsed : parseGrant w k json = .ok (some
 
 /-- A granted comparison's charge is the hold in the original grant field,
 not necessarily the winner's. The statement must supply those fields faithfully. -/
-public theorem original_hold {w key status current decode s t} {call : Call}
-    {comparison original : Json} {u v : World} {view : View} {a : Nat}
-    (header : parseHeader w key status current s = .ok decode t)
-    (ok : decode call comparison original u = .ok view v)
+public theorem original_hold {w key} {call : Call}
+    {comparison original : Json} {u v : World} {view : Comparison} {a : Nat}
+    (ok : parseComparison w key call comparison original u = .ok view v)
     (granted : view.receipt = some (.recorded (.granted a))) :
     ∃ row held, original.getArr? = .ok #[row, held] ∧
       view.charged = (fromJson? held : Except String Bool).toOption ∧ view.charged.isSome := by
@@ -89,15 +86,8 @@ public theorem original_hold {w key status current decode s t} {call : Call}
       grant.row.assignment = a ∧ view.charged = some grant.held by
     obtain ⟨grant, parsed, _, _, same⟩ := this
     obtain ⟨row, held, arr, bit⟩ := grant_bit parsed
-    exact ⟨row, held, arr, by rw [same, bit]; rfl, by simp [same]⟩
-  unfold parseHeader at header
-  obtain ⟨_, _, _, next⟩ := EIO.bind_ok header
-  obtain ⟨_, _, _, win⟩ := EIO.bind_ok next
-  obtain ⟨_, _, _, finish⟩ := EIO.bind_ok win
-  obtain ⟨rfl, _⟩ := EIO.pure_ok finish
-  apply Triple.of_ok ok
-  vcgen
-  all_goals grind
+    exact ⟨row, held, arr, by rw [same, bit]; rfl, by rw [same]; rfl⟩
+  apply Triple.of_ok ok; unfold parseComparison; vcgen <;> grind
 
 /-- Successful point reads check assignment and comparison consistency. -/
 public theorem read_consistent {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
@@ -118,10 +108,12 @@ public theorem granted {call : Call} {view : View} {a : Nat}
       ((g.row.call = call ∧ a = g.row.assignment ∧ view.charged = some g.held) ∨
        (g.row.call.operation ≠ call.operation ∧ a < g.row.assignment ∧ view.charged.isSome)) := by
   cases winner : view.winner with
-  | none => simp [consistent, receipt, winner] at ok
+  | none => simp only [consistent, Comparison.matchesWinner, receipt, winner, Option.any_none,
+      Bool.and_false, Bool.false_eq_true] at ok
   | some g =>
-    simp only [consistent, receipt, winner, Option.map_some, Option.any_some, Bool.and_eq_true, beq_iff_eq] at ok
-    refine ⟨g, rfl, ok.1.1, ?_⟩
+    simp only [consistent, Comparison.matchesWinner, receipt, winner, Option.map_some, Option.any_some,
+      Bool.and_eq_true, beq_iff_eq] at ok
+    refine ⟨g, rfl, ok.1, ?_⟩
     by_cases same : g.row.call.operation = call.operation <;> [left; right] <;> simp_all [and_assoc]
 
 end Hydra.Completion.ResourceReservedPostgres.Decision

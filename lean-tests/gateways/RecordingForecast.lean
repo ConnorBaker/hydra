@@ -72,17 +72,17 @@ private def chosen (id worker : String) : Snapshot.Plan :=
 private def checkPlanner (directory : System.FilePath) (output : Json) : IO Unit := do
   let path := directory / "forecast.json"
   IO.FS.writeFile path output.compress
-  let incumbent ← IO.ofExcept hard.plan
+  let incumbent ← IO.ofExcept (PhaseAdvice.firstFit hard)
   expect (incumbent == chosen "a" "A") "unexpected hard placement"
   let planner : DurableQueue.Planner := fun projected => pure projected.plan
   let compare (now : Nat) := DurableQueue.refineForecastAt (pure now) (some path) planner hard incumbent
   expect ((← compare 100).result == (chosen "b" "B", some .changed))
     "serialized common cells did not move the same hard request to B"
-  expect ((← compare 200).result == (incumbent, some .unavailable))
+  expect ((← compare 200).result == (incumbent.val, some .unavailable))
     "expired serialized recording changed the placement"
   for mode in [toJson "common", toJson "complete", toJson "unknown", Json.null] do
     IO.FS.writeFile path (output.setObjVal! "coverage" mode).compress
-    expect ((← compare 100).result == (incumbent, some .unavailable))
+    expect ((← compare 100).result == (incumbent.val, some .unavailable))
       "raw forecast ignored a coverage policy without a requested grid"
 
 -- Keep the native profile path available without requiring the new
@@ -446,7 +446,7 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
   check strict "B inputs" true
   let complete ← RecordingForecast.generate (← IO.ofExcept (fromJson? strict))
   let noWitness := { complete with report.observed := #[] }
-  let hardPlan ← IO.ofExcept hard.plan
+  let hardPlan ← IO.ofExcept (PhaseAdvice.firstFit hard)
   let compared ← Measured.compareCovered .complete (fun _ => pure ()) (pure 120)
     lineage (fun snapshot => pure snapshot.plan) hard hardPlan noWitness 120
   expect (compared.result == (chosen "b" "B", some .changed))

@@ -1,15 +1,14 @@
 module
 
-public import HydraDeliveryPostgres.NamedDelivery.Managed
+public import HydraElasticityPostgres.Managed
 public import HydraWorkerLaws.RemoteExecution
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
+import all HydraElasticityPostgres.Managed
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import all HydraWorker.ExecutionAuthority.Core
-import all HydraWorkerLaws.ExecutionAuthority.Launch
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraWorkerSession.Protocol.WorkerControl.Exchange
-import all HydraWorkerSession.Protocol.WorkerControl
-import all HydraAuthority.WorkerExecution
 
 /-! A lost Start reply is not evidence of an unused dispatch. Attribute the
 permission to one ledger, dispatch and boundary occurrence. Project the
@@ -60,8 +59,7 @@ public theorem reattached {before requested}
     (recovery : (Managed.session binding required closed).MTr before labels after)
     (heard : .binding requested true ∈ labels) : requested = binding := by
   obtain ⟨_, _, rfl⟩ := List.append_of_mem heard
-  obtain ⟨_, _, suffix⟩ := (Cslib.LTS.MTr.append_iff _).mp recovery
-  obtain ⟨_, attached, _⟩ := Cslib.LTS.MTr.cons_iff.mp suffix
+  obtain ⟨_, _, _ | ⟨attached, _⟩⟩ := recovery.split
   exact (Managed.attachment_preserves_execution attached).1
 
 /-- Start was masked at the caller but observed at the named listener. Its
@@ -96,31 +94,26 @@ public theorem masked_start {listener : Listener} {scope history : String} {t : 
   intro origin binding verified commands
   obtain ⟨cuts, x, ⟨id, read, pinned, _⟩, started⟩ := hidden.started live
   cases pin.symm.trans pinned
+  rw [configured] at pin started ⊢
   have installed := route.withLaunchCheck check
-  rw [← configured] at installed
   obtain ⟨u, v, claim, posted⟩ := installed.start started
-  have checked := posted
-  rw [configured] at checked
-  obtain ⟨y, z, k, probe, ready, pending⟩ := checked.checked
+  obtain ⟨y, z, k, probe, ready, pending⟩ := posted.checked
   refine ⟨cuts, ⟨x, y, z, k, u, v, read, probe, ready, pending, claim, posted⟩, ?_,
     (Managed.consumed_never_rearms recovery).2, Managed.settlement_requires_exact_evidence recovery⟩
-  have first := Caches.Event.step (worker := listener.worker) (o := origin)
+  have first := Caches.Event.step (worker := initial.withLaunchCheck check) (o := origin)
     (e := ⟨.start .pending .started, false, x, t⟩)
     ⟨pin, by simp [Worker.Journaled, installed.1], started, posted.pending⟩ (verified origin)
-  have tail : Trace (verified origin) .active commands after.retained.phase := Managed.project_trace recovery
-  obtain ⟨log, same, last, chain⟩ := Exchange.trace_log (verified := verified) (o := origin) tail
-  obtain ⟨finish, run, done⟩ := Exchange.realizes_log (o := origin) (p := .pending)
-    (log := (.start, .active) :: log) verified
-    (List.isChain_cons_cons.mpr ⟨first, List.isChain_cons.mpr (List.isChain_cons.mp chain)⟩)
-  refine ⟨log, finish, same, ?_, ?_⟩
-  · simpa only [List.map_cons, same] using run
-  · simpa only [List.map_cons, List.getLastD_cons, last] using done
+  obtain ⟨log, same, last, chain⟩ := Exchange.trace_log (verified := verified) (o := origin) (p := .active)
+    (Managed.project_trace recovery)
+  refine ⟨log, ?_⟩
+  simpa only [commands, List.map_cons, same, List.getLastD_cons, last, true_and] using
+    Exchange.realizes_log (o := origin) (p := .pending) (log := (.start, .active) :: log) verified
+      (List.isChain_cons_cons.mpr ⟨first, List.isChain_cons.mpr (List.isChain_cons.mp chain)⟩)
 
-variable {route : NamedAuthority.Route}
+variable {route : NamedAuthority.Route} {pool : ScopedPool route}
 
-/-- OPEN: the deployed constructor must install the very claim port of the
-opened pool, with its dependent claimant check and the authenticated actor.
-It is not enough to recover a journal with the same wire history. -/
+/-- The supervisor uses the opened route's wire history, boundary and
+actor-indexed claim port, refusing a different claimant locally. -/
 public def SupervisorWiring (pool : ScopedPool route) (actor : WorkerInstance)
     (execution : ManagedExecution UInt64 UInt64 String Output) : Prop :=
   ∀ s t supervisor, pool.openWorker actor execution s = .ok supervisor t →
@@ -130,16 +123,24 @@ public def SupervisorWiring (pool : ScopedPool route) (actor : WorkerInstance)
         if assigned : h.claimant = route.claimant then
           pool.admission.claim actor ⟨h, assigned⟩ occurrence else pure .refused
 
+/-- The scoped constructor supplies the wiring. Authentication of the supplied
+actor and physical correspondence of the ledger remain external. -/
+public theorem supervisor_wiring {actor : WorkerInstance} : SupervisorWiring pool actor boundary := by
+  intro s t supervisor opened
+  change id _; apply Triple.of_ok opened; unfold ScopedPool.openWorker
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  obtain ⟨_, _, ⟨⟩, rfl⟩ := Worker.openManagedWorkerAt_eq ‹openManagedWorkerAt _ _ _ _ _ _ = _›
+  exact ⟨rfl, _, _, ⟨rfl, rfl, fun _ => rfl⟩, fun _ _ => rfl⟩
+
 /-- A reissued Start cannot be attributed to another claimant or to a
 readback. The *invocation* of the actor-indexed claim must itself succeed. -/
-public theorem admitted {pool : ScopedPool route} {actor : WorkerInstance}
-    {supervisor : Supervisor route Output} {t : World}
-    (wiring : SupervisorWiring pool actor boundary)
+public theorem admitted {actor : WorkerInstance} {supervisor : Supervisor route Output} {t : World}
     (opened : pool.openWorker actor boundary a = .ok supervisor b)
     (started : (supervisor.worker.withLaunchCheck check).start h s = .ok .started t) :
     ∃ assigned u v, pool.admission.claim actor ⟨h, assigned⟩ (boundary.identity h) u = .ok .acquired v ∧
       (supervisor.worker.withLaunchCheck check).Handoff h s u v t := by
-  obtain ⟨_, j, claims, installed, port⟩ := wiring _ _ _ opened
+  obtain ⟨_, _, _, installed, port⟩ := supervisor_wiring _ _ _ opened
   obtain ⟨u, v, receipt, posted⟩ := (installed.withLaunchCheck check).start started
   rw [port] at receipt
   split at receipt
@@ -238,20 +239,18 @@ public theorem RecoveryLift.exclusion
     (lift : RecoveryLift binding required physical rows submitted recorded released held original actor first cut)
     (gone : held cut = false) : ∀ later ≥ cut, (physical.actual later).outstanding = ∅ := by
   obtain ⟨lt, _, _, _, charged, effects⟩ := lift
-  have debit : ∃ i, first ≤ i ∧ i < cut ∧ (released i).isSome := by
-    by_contra! none
-    have keep (i) (lo : first ≤ i) (hi : i ≤ cut) : held i = true := by
-      induction i, lo using Nat.le_induction with
-      | base => exact charged
-      | succ i lo ih =>
-        rw [(effects i lo hi).2.2.2.1, ih (by omega)]
-        simpa using none i lo hi
-    cases gone.symm.trans (keep cut lt.le le_rfl)
-  obtain ⟨i, lo, hi, someRelease⟩ := debit
-  obtain ⟨⟨id, occ⟩, paid⟩ := Option.isSome_iff_exists.mp someRelease
+  -- The last charged cut must be followed by an actual debit.
+  let i := Nat.findGreatest (fun k => held k) cut
+  have lo : first ≤ i := Nat.le_findGreatest lt.le charged
+  have last : held i := Nat.findGreatest_spec (P := fun k => held k) lt.le charged
+  have hi : i < cut := lt_of_le_of_ne (Nat.findGreatest_le cut) fun same => by
+    rw [same, gone] at last; cases last
+  rcases paid : released i with _ | ⟨id, occ⟩
+  · exfalso; apply Nat.findGreatest_is_greatest (Nat.lt_succ_self i) hi
+    rw [(effects i lo hi).2.2.2.1, last, paid]; rfl
   obtain ⟨_, _, k, low, e, beginAt, before, read⟩ := (effects i lo hi).2.2.1 _ _ paid
   obtain ⟨_, ⟨_, _, _, _, _, drained⟩, _⟩ := (effects k beginAt (before.trans hi)).2.1 low e read
-  exact fun later le => RemoteExecution.History.quiet drained later (by omega)
+  exact fun later le => RemoteExecution.History.quiet drained later ((before.trans hi).le.trans le)
 
 /-- OPEN: attribute a normal release callback to the invocation that
 actually debited the slot. The ID is unique even for concurrent identical
@@ -296,14 +295,9 @@ public theorem stale_retirement (binding : Binding) (required : Set ExecutionIde
     ∀ q, (Managed.Stale.session binding required closed).MTr .consumed cs q ↔ q = .consumed := by
   intro o cs
   refine ⟨Exchange.realizes Managed.Stale.phase_only_ablation.2.1, fun q => ⟨?_, ?_⟩⟩
-  · intro trace
-    unfold cs at trace
-    obtain ⟨_, first, rest⟩ := Cslib.LTS.MTr.cons_iff.mp trace
-    cases first
-    obtain ⟨_, second, rest⟩ := Cslib.LTS.MTr.cons_iff.mp rest
-    cases second
-    obtain ⟨_, last, done⟩ := Cslib.LTS.MTr.cons_iff.mp rest
-    cases last; cases done; rfl
+  · simp only [cs, Cslib.LTS.MTr.cons_iff, Cslib.LTS.MTr.nil_iff]
+    rintro ⟨_, first, _, second, _, last, rfl⟩
+    cases first; cases second; cases last; rfl
   · rintro rfl
     exact .stepL (.claimed _) (.stepL (.claimed _) (.stepL (.retained _) .refl))
 

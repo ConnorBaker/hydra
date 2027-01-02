@@ -47,11 +47,11 @@ public theorem selected {routes : Array (Endpoint ε)} {call assignment endpoint
 /-- Every successful visit compared the retained registration immediately
 before invoking the common consumer on the identical call and assignment. -/
 public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent store row mode a b}
-    (ok : visitWithPolicy source writer c routes decode quiescent store row mode a = .ok () b) :
+    {decode quiescent store row mode probe a b}
+    (ok : visitWithPolicy source writer c routes decode quiescent store row mode probe a = .ok () b) :
     ∃ endpoint policy u, select routes row.call row.assignment = .ok endpoint ∧
       policyAt source writer c row.call row.assignment mode a = .ok policy u ∧
-      advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy u = .ok () b := by
+      advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy probe u = .ok () b := by
   apply Triple.of_ok ok; unfold visitWithPolicy; vcgen
   exact ⟨_, _, _, by assumption, by assumption, by grind⟩
 
@@ -60,8 +60,8 @@ an evaluator, including for a mismatched invocation in a held row. -/
 public theorem refused {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
     {row : HeldRound.Grant (role routes) c.pin} {reason}
     (bad : select routes row.call row.assignment = .error reason)
-    (decode quiescent store mode) :
-    visitWithPolicy source writer c routes decode quiescent store row mode = throw (IO.userError reason) := by
+    (decode quiescent store mode) (probe := false) :
+    visitWithPolicy source writer c routes decode quiescent store row mode probe = throw (IO.userError reason) := by
   unfold visitWithPolicy
   rw [bad, IO.ofExcept_eq]
   funext s; rw [EIO.throw_eq]; exact EIO.bind_throw_eq ..
@@ -203,7 +203,7 @@ public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoi
       ResourceReservedPostgres.reopen tx c.pool c.limits c.pin.identity u = .ok store v ∧
       store.authority.dispatch row.call.key v = .ok (some (dispatch row)) w ∧
       advanceWithPolicy decode store endpoint row.call row.assignment quiescent false
-        (some fun _ => pure .abstain) w = .ok () t := by
+        (some fun _ => pure .abstain) false w = .ok () t := by
   apply Triple.of_ok ok; unfold visit transaction; vcgen
   simp only [beq_iff_eq] at *; subst_vars; dsimp +zetaDelta at *
   exact ⟨_, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by assumption⟩

@@ -1,11 +1,11 @@
 module
 
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
+public import HydraQueueLaws.DurableQueue.EvaluationProgress
 public import HydraRegistryLaws.Protocol.EvaluationRecovery
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
 public import HydraEvaluation.IetsInventoryProfile
 public import HydraQueueSQLite.NamedEvaluationConsumer
-public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import Mathlib.Order.Filter.AtTopBot.Basic
 public import Std.Data.ExtTreeMap
@@ -16,7 +16,6 @@ import all HydraQueue.NamedEvaluationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import all HydraAdmission.RemoteEvaluationWork
 import HydraFoundationProof.WP
 import HydraSemantics.KeysetScan
 
@@ -44,29 +43,6 @@ public theorem unavailable
     (failed : ∀ u, NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s ≠
       .ok (.ok .open) u) : ¬Observed store remote row q enabled s :=
   fun ⟨v, _, _, first, _⟩ => failed v first
-
-private theorem current_begin {v w : World}
-    (decoded : NamedCapacity.interpret row.call.request.descriptor = .ok work)
-    (authority : work.authority = id.val) (claimant : row.call.request.claimant = remote.claimant)
-    (receipt : store.authority.lookupGrantReceipt row.call.key row.call.operation row.call.request u = .ok (some (.recorded (.granted row.assignment))) v)
-    (current : store.authority.dispatch row.call.key v = .ok (some ⟨row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩) w)
-    (responds : ∀ cause t, remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w ≠ .error cause t) :
-    ∃ (reply : Except e Profiles.Admission), ∃ t, NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t := by
-  obtain ⟨answer, t, sent⟩ : ∃ answer t, remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w = .ok answer t := by
-    cases h : remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w with
-    | ok a t => exact ⟨a, t, rfl⟩ | error c t => exact (responds c t h).elim
-  refine ⟨answer.map JournalAuthority.Receipt.value, t, ?_⟩
-  unfold NamedCapacity.begin beginUsing; rw [ExceptT.run_bind]
-  refine EIO.bind_ok_iff.mpr ⟨.ok ⟨work, .bound remote authority, row.assignment⟩, v, ?_, ?_⟩
-  · unfold checkedUsing; simp only [decoded]
-    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, EIO.pure_eq _ u, ?_⟩
-    simp only [Endpoint.check, Endpoint.claimant, authority, ↓reduceDIte, claimant, beq_self_eq_true, ↓reduceIte]
-    exact Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨_, v, Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, EIO.pure_eq _ v⟩
-  · dsimp only [ExceptT.bindCont]; rw [ExceptT.run_bind]
-    refine EIO.bind_ok_iff.mpr ⟨.ok (some ⟨row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩),
-      w, Hydra.WP.ExceptT.lift_ok_iff.mpr (by simpa [claimant] using current), ?_⟩
-    dsimp only [ExceptT.bindCont]; simp only [Endpoint.claimant, claimant, beq_self_eq_true, Checked.start]
-    exact EIO.bind_ok_iff.mpr ⟨_, t, EIO.bind_ok_iff.mpr ⟨_, _, sent, EIO.pure_eq _ t⟩, EIO.pure_eq _ t⟩
 
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 
@@ -101,7 +77,7 @@ variable {x : Target e id} {exe : System.FilePath} {table : Std.ExtTreeMap Strin
   {history receipts dispatch : Ledger}
 
 /-- The local recovery selection must actually return the remote client.
-The serving actor runs this row through the open settlement, reads the
+The serving actor reaches the dispatch retry path, reads the
 receipt on the same history and observes the still current dispatch.
 No ordering between separate actors' IO tokens is presumed. -/
 @[expose] public def Target.Opportunity (x : Target e id) (exe : System.FilePath)
@@ -119,13 +95,6 @@ No ordering between separate actors' IO tokens is presumed. -/
     store.authority.dispatch c.key v = .ok (dispatch.pendingDispatch c.key) w ∧
     dispatch.pendingDispatch c.key = some ⟨c.operation, c.request.claimant, g.assignment, c.request.descriptor⟩ ∧
     ∀ cause t, x.remote.start ⟨x.work.attempt, x.work.profile⟩ x.work.profileBinding.toUTF8 x.work.operation w ≠ .error cause t
-
-/-- Result of the consumer after a typed response. A typed Start failure
-reaches the caller as a task failure, even though the call was made. -/
-@[expose] public def finish (reply : Except e Profiles.Admission) : IO Unit :=
-  match reply with
-  | .ok _ => pure ()
-  | .error _ => throw (IO.userError "could not obtain the original evaluator Start observation")
 
 /-- Observations of this very row task, including both the inner advance
 and the outer held-row action, with their actual world tokens. -/
@@ -152,21 +121,18 @@ public theorem Target.Opportunity.issued (ready : x.Opportunity exe store table 
   obtain ⟨lookup, a, u, v, w, selected, opened, later, _, found, read, current, responds⟩ := ready
   rw [GrantRecovery.State.lookupGrantReceipt_recorded _ _ _ _ _ (GrantRecovery.State.records_survive_steps later stored)] at found
   rw [current] at read
-  obtain ⟨reply, t, began⟩ := current_begin x.decoded x.authority x.claimant found read responds
-  obtain ⟨_, answer, sent, _⟩ := NamedCapacity.begin_sent (result := reply) x.decoded began
-  have ⟨_, _, _, _, recovered, _⟩ := sent; cases found.symm.trans recovered; subst reply
-  have advanced : advance IetsInventoryProfile.executionDecoder store (.bound x.remote) x.grant.call x.grant.assignment
-      (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
-      finish (answer.map JournalAuthority.Receipt.value) t := by
-    dsimp only [NamedCapacity.settleSuperseded] at opened; simp only [Except.mapError, Except.map] at began
-    cases answer <;>
-      (dsimp only [Except.map, finish]
-       first | (rw [EIO.throw_eq]; apply Triple.error_of) | (rw [EIO.pure_eq]; apply Triple.ok_of)
-       unfold advance advanceWithPolicy; set_option experimental.vcgen true in vcgen <;> grind)
-  refine ⟨lookup, a, u, t, answer, selected, opened, sent, began, ⟨u, t, answer.map JournalAuthority.Receipt.value, opened, began⟩, advanced, ?_⟩
-  unfold task advanceHeld; unfold selectEndpoint at selected; simp only [x.decoded]
-  rw [EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])]; simp only [lookup]
-  rw [EIO.bind_of_ok _ selected]; exact advanced
+  have opportunity : NamedEvaluationConsumer.Opportunity IetsInventoryProfile.executionDecoder store x.remote x.grant.call x.work
+      x.grant.assignment (·.quiescent (x.route.trustDirectSuccess.getD false)) a w x.route.prelaunchEnabled :=
+    ⟨x.decoded, x.authority, x.claimant, u, v, opened, found, read⟩
+  cases response : x.remote.start ⟨x.work.attempt, x.work.profile⟩ x.work.profileBinding.toUTF8 x.work.operation w
+  case error c t => exact (responds c t response).elim
+  case ok answer t =>
+    obtain ⟨r, opened, sent, began, callback⟩ := opportunity.start response
+    refine ⟨lookup, a, r, t, answer, selected, opened, sent, began,
+      ⟨r, t, answer.map JournalAuthority.Receipt.value, opened, began⟩, callback, ?_⟩
+    unfold task advanceHeld; unfold selectEndpoint at selected; simp only [x.decoded]
+    rw [EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])]; simp only [lookup]
+    rw [EIO.bind_of_ok _ selected]; exact callback
 
 open Hydra.Protocol
 
@@ -244,9 +210,9 @@ are on the same history, possibly interleaved with other actors' reads. -/
 variable {actors : Set (Actor e)}
 
 /-- Recurrence counts independent caller submissions. Require arbitrarily
-late winning windows with joint service at the first hit. Different actors
-may serve them. No assumption about an answer to an earlier call lets an
-actor omit the check for a current dispatch on a later visit. -/
+late winning windows with joint service at the first hit. This requires
+recurrent dispatch opportunities; protected open observations are not
+submissions and need no further Start. -/
 public theorem Sweep.recurring (auth : p.Authentic x.grant)
     (fair : ∃ᶠ i in atTop, ∃ cut, p.scan.Wins x.grant i cut ∧
       ∀ d ≤ p.scan.delay x.grant i cut, (∀ j < d, x.grant ∉ p.scan.rows (i+j)) → x.grant ∈ p.scan.rows (i+d) → p.Service x actors (i+d))

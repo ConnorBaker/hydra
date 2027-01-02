@@ -57,21 +57,19 @@ monotone clock checks for both fresh samples and local recording files.
 The caller verifies scope before acquisition and catches IO failures. -/
 public def compareReport (clock : IO Nat) (authority : LedgerLineage)
     (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (snapshot : Snapshot) (incumbent : Snapshot.Plan) (report : PhaseTelemetry.Report)
+    (snapshot : Snapshot) (incumbent : PhaseAdvice.Incumbent snapshot) (report : PhaseTelemetry.Report)
     (acquired : Nat) : IO (PhaseAdvice.Advice snapshot incumbent) := do
   let forecast := report.forecast snapshot.id (some acquired)
-  match prepared : PhaseAdvice.prepare snapshot incumbent forecast with
-  | .error _ => return .unavailable
-  | .ok comparison =>
-    let some projected := comparison.projection | return .unavailable
-    let valid := report.forecastGuard.accepts snapshot.id
-    let before ← clock
-    unless acquired ≤ before && valid before do return .unavailable
-    let reply ← planner projected
-    authority.verify
-    let after ← clock
-    unless before ≤ after && valid after do return .unavailable
-    return .compared comparison ⟨forecast, prepared⟩ reply.toOption
+  let ⟨comparison, prepared⟩ := incumbent.prepare forecast
+  let some projected := comparison.projection | return .unavailable
+  let valid := report.forecastGuard.accepts snapshot.id
+  let before ← clock
+  unless acquired ≤ before && valid before do return .unavailable
+  let reply ← planner projected
+  authority.verify
+  let after ← clock
+  unless before ≤ after && valid after do return .unavailable
+  return .compared comparison ⟨forecast, prepared⟩ reply.toOption
 
 /-- Decide on the retained grid before consulting the planner. A refusal
 observes the reason and leaves the incumbent available. -/
@@ -79,13 +77,22 @@ public def compareCovered (mode : RecordingForecast.Coverage)
     (onRefusal : RecordingForecast.Refusal → BaseIO Unit)
     (clock : IO Nat) (authority : LedgerLineage)
     (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (snapshot : Snapshot) (incumbent : Snapshot.Plan) (feed : RecordingForecast.Report)
+    (snapshot : Snapshot) (incumbent : PhaseAdvice.Incumbent snapshot) (feed : RecordingForecast.Report)
     (acquired : Nat) : IO (PhaseAdvice.Advice snapshot incumbent) :=
   match feed.checkCoverage mode with
   | .error cause => do
     onRefusal cause
     return .unavailable
   | .ok () => compareReport clock authority planner snapshot incumbent feed.report acquired
+
+/-- Only a nonempty checked incumbent with a verified lineage can start
+acquisition. Loss of the lineage or failure of the comparison is advisory. -/
+@[inline] public def withLineage (lineage : Option LedgerLineage)
+    (compare : LedgerLineage → OfferedRefinement OperationId Claimant Descriptor) :
+    OfferedRefinement OperationId Claimant Descriptor := fun offers incumbent => do
+  if incumbent.val.selected.isEmpty then return .disabled
+  let some authority := lineage | return .unavailable
+  tryCatch (do authority.verify; compare authority offers incumbent) fun _ => pure .unavailable
 
 /-- Compare every alternative of the incumbent work using the same planner.
 Each comparison draws its own challenge, even on retry or replica handoff.
@@ -96,11 +103,8 @@ public def refineWithCoverage (mode : RecordingForecast.Coverage)
     (policy : Policy OperationId Claimant Descriptor)
     (lineage : Option LedgerLineage) (pool : String)
     (planner : Snapshot → IO (Except String Snapshot.Plan)) :
-    OfferedRefinement OperationId Claimant Descriptor := fun offers incumbent => do
-  if incumbent.selected.isEmpty then return .disabled
-  let some authority := lineage | return .unavailable
-  try
-    authority.verify
+    OfferedRefinement OperationId Claimant Descriptor :=
+  withLineage lineage fun authority offers incumbent => do
     let some chosen ← targets policy offers incumbent | return .unavailable
     let (template, history) ← policy.prepare chosen
     let snapshot := offers.snapshot
@@ -113,7 +117,6 @@ public def refineWithCoverage (mode : RecordingForecast.Coverage)
     let acquired ← policy.clock
     let .ok feed := HeldLoad.project config samples history acquired | return .unavailable
     compareCovered mode onRefusal policy.clock authority planner snapshot incumbent feed acquired
-  catch _ => return .unavailable
 
 /-- Retain the default comparison on any nonempty common set of slots. -/
 public def refine (policy : Policy OperationId Claimant Descriptor)

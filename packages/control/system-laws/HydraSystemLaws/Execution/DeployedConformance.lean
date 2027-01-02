@@ -107,8 +107,8 @@ public structure DeployedExecution (topo : DeployedTopology) where
    reaches a promoted serving state `after` at `topo.freshWriter.route.epoch`
    whose protected log equals both cohorts, and permanently fences
    `topo.oldWriter.route.epoch`.
-4. Exposed terminal decisions remain `.terminal d` on `topo.transfer.reopened.decode`
-   (never regressing to `.pending`), while pending generations can commit fresh work.
+4. By `Transfer.Recovered.resolutions`, exposed decisions remain terminal
+   on `topo.transfer.reopened.decode` while pending generations can commit.
 5. Both the closed acknowledgement register (`topo.ackNext`) and the exclusive
    supervisor (`topo.sup`) remain permanently fenced across all later transitions. -/
 public theorem end_to_end_conformance
@@ -118,16 +118,9 @@ public theorem end_to_end_conformance
     topo.fence.watermark.Covers topo.request.watermark ∧
     topo.promotion.ready.request = topo.request ∧
     topo.promotion.ready.fence = topo.fence ∧
-    topo.oldWriter.scope = topo.request.scope ∧
-    topo.freshWriter.scope = topo.request.scope ∧
-    topo.oldWriter.route = topo.request.expected ∧
-    topo.freshWriter.route = topo.request.candidate ∧
-    topo.oldWriter.incarnation ≠ topo.freshWriter.incarnation ∧
-    topo.transfer.closed.position = topo.cut.watermark ∧
-    topo.transfer.reopened.position = topo.protectedAt ∧
-    topo.protectedAt.Covers topo.activated.applied ∧
-    topo.transfer.Recovered exec.before topo.oldWriter topo.freshWriter (exec.calls ++ exec.more) ∧
-    Failover.ResolutionCases topo.transfer.reopened.decode (exec.calls ++ exec.more) ∧
+    topo.promotion.activated = topo.activated ∧
+    topo.transfer.Writers topo.promotion topo.oldWriter topo.freshWriter topo.cut.watermark topo.protectedAt ∧
+    (∃ after, topo.transfer.Recovered exec.before topo.oldWriter topo.freshWriter (exec.calls ++ exec.more) after) ∧
     (∀ ackLater, Relation.ReflTransGen Acknowledgements.Step topo.ackNext ackLater →
       ackLater.watermark = topo.cut.watermark ∧
       ∀ scope writer pos, ackLater.authorize scope writer pos = (false, ackLater)) ∧
@@ -135,16 +128,11 @@ public theorem end_to_end_conformance
       supLater.heldBy = some topo.request ∧ supLater.stopped = true) := by
   obtain ⟨cutReq, _, fenceEq, fenceCovers⟩ := Promotion.PartitionFence.check_sound topo.fenceChecked
   obtain ⟨reqEq, fenEq, _, actEq⟩ := Promotion.Receipt.mk.inj (Promotion.receipt_of_verify topo.verified)
-  obtain ⟨oldScope, freshScope, oldRoute, freshRoute, incNe, _, _, closedPos, _, _, _, _, reopenedPos, protCovers⟩ :=
-    Transfer.writers topo.transferChecked
-  rw [reqEq] at oldScope freshScope oldRoute freshRoute
-  rw [fenEq, fenceEq] at closedPos
-  rw [actEq] at protCovers
-  have history :=
-    Transfer.history topo.transferChecked exec.firstCut exec.lastCut exec.distinct
-      exec.started exec.later exec.draining exec.epochAtClose exec.complete
-  refine ⟨cutReq, fenceEq, fenceCovers, reqEq, fenEq, oldScope, freshScope, oldRoute, freshRoute,
-    incNe, closedPos, reopenedPos, protCovers, history, history.resolutions,
+  have writers := Transfer.writersAt topo.transferChecked
+  rw [fenEq, fenceEq] at writers
+  exact ⟨cutReq, fenceEq, fenceCovers, reqEq, fenEq, actEq, writers,
+    Transfer.historyAt topo.transferChecked exec.firstCut exec.lastCut exec.distinct
+      exec.started exec.later exec.draining exec.epochAtClose exec.complete,
     fun ackLater hsteps =>
       let ⟨_, wm, auth, _⟩ := Acknowledgements.closed_fences_replies topo.ackClosed hsteps
       ⟨wm, auth⟩,
@@ -636,8 +624,9 @@ public def RecoveredService {Entry : Type*} (routes : Promotion.Routes) (backend
 
 /-- A recovered service with caller and commit records on that same switch
 preserves the physical history through restart and explains the caller
-observations. Even an unanswered resolution committed before the switch
-has a transaction in this audit, and its *actual* result binds later retries. -/
+observations at the protected state used for progress. Even an unanswered
+resolution committed before the switch has a transaction in this audit,
+and its *actual* result binds later retries. -/
 public theorem recovered_retry {Entry : Type*} {s : Switch} {ticket : Ticket} {inventory : Binding}
     {cuts : String → RouteCut} {sup : String → Supervisor}
     {closed : Request → AuthorityHandoff.State Entry} {history : String → Stream Entry}
@@ -646,23 +635,26 @@ public theorem recovered_retry {Entry : Type*} {s : Switch} {ticket : Ticket} {i
     {routes backend p a b restart publication publishedAt decode gate x calls more committed admittedAt}
     (service : RecoveredService routes backend p a b decision inventory history restart publication publishedAt
       decode gate x calls more committed admittedAt) :
+    let gateLog := Transaction.calls ((project (history inventory.sourcePin).log
+      p.ready.request.scope p.ready.fence.watermark).filterMap decode)
     through restart.log (history inventory.targetPin).applied.offset = (history inventory.sourcePin).log ∧
-    gate.decode = replay (Transaction.calls ((project (history inventory.sourcePin).log
-      p.ready.request.scope p.ready.fence.watermark).filterMap decode)) ∧
-    x.closed.decode = x.activated.decode ∧
-    InvocationHistory.Explains step History.empty (calls ++ more)
-      (Transaction.calls x.earlier ++ Transaction.calls x.later) ∧ Retains (calls ++ more) ∧
+    gate.decode = replay gateLog ∧
+    (∃ before after, x.Recovered before
+      ⟨p.ready.request.scope, p.ready.request.expected, inventory.sourcePin⟩
+      ⟨p.ready.request.scope, p.ready.request.candidate, inventory.targetPin⟩ (calls ++ more) after ∧
+      before.admission = .draining ∧ p.ready.request.expected.epoch = before.authority.writer.epoch ∧
+      before.authority.writer.observation = Transaction.calls x.earlier ∧ before.authority.protectedLog = gateLog) ∧
     ∀ i ∈ calls, committed i.start = true → ∃ tx ∈ x.earlier, tx.invocation = i ∧
       ∀ k d, Exposes i.call tx.result k d → x.reopened.decode.read k = .terminal d ∧
         ∀ proposed, Sql.basic .postgres x.reopened.decode (.resolve k proposed) =
           (.resolved (if proposed = d then .alreadyCommitted else .conflict), x.reopened.decode) := by
   obtain ⟨_, _, same, _, _, _, _, _, _, _, checked, first, last, before, rfl, _, distinct,
-    started, later, draining, epoch, complete, _⟩ := service
-  have stopped := (Transfer.stopped_images checked).2.2
-  obtain ⟨copied, _, explained, retains, _⟩ := Transfer.historyAt stopped first last distinct started
+    started, later, draining, epoch, complete, prior⟩ := service
+  obtain ⟨gateEq, _, stopped⟩ := Transfer.stopped_images checked
+  obtain ⟨after, recovered⟩ := Transfer.historyAt stopped first last distinct started
     (fun i hi => (later i hi).1.le.trans (later i hi).2.2) draining epoch complete
-  refine ⟨same.trans safe.keeps_commits.1.symm, (Transfer.stopped_images checked).1,
-    copied, explained, retains, fun i mem took => ?_⟩
+  refine ⟨same.trans safe.keeps_commits.1.symm, gateEq,
+    ⟨before, after, recovered, draining, epoch, complete, prior⟩, fun i mem took => ?_⟩
   obtain ⟨tx, present, rfl⟩ := List.mem_map.mp (first.included.mem_iff.mpr
     (List.mem_filter.mpr ⟨mem, by simp [took]⟩))
   exact ⟨tx, present, rfl, fun _ _ => Transfer.retry_at_stop stopped (List.mem_append_left _ present)⟩

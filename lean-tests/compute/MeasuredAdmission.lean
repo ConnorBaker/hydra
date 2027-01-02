@@ -111,7 +111,7 @@ private def checkPhases (offers : Batch) (ledger : LedgerLineage) : IO Unit := d
       -- At 12 ms the report expires while the planner is working.
       now.set finish
       return projected.plan
-    let incumbent ← IO.ofExcept offers.snapshot.plan
+    let incumbent ← IO.ofExcept (PhaseAdvice.firstFit offers.snapshot)
     let answer ← Measured.refine provider ledger "pool" planner offers incumbent
     let expected := if effect == .changed then "B" else "A"
     expect ((← now.get) == finish && answer.result.2 == some effect &&
@@ -146,7 +146,7 @@ private def coveragePolicy (gap : Gap) : Policy :=
 
 open RecordingForecast (Coverage Refusal) in
 private def checkCoverage (offers : Batch) (ledger : LedgerLineage) : IO Unit := do
-  let incumbent ← IO.ofExcept offers.snapshot.plan
+  let incumbent ← IO.ofExcept (PhaseAdvice.firstFit offers.snapshot)
   for gap in [Gap.none, .history, .live, .allHistory] do
     let provider := coveragePolicy gap
     for mode in [none, some Coverage.common, some Coverage.complete] do

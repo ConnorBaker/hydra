@@ -99,10 +99,10 @@ effect. The common consumer confirms the receipt and current dispatch
 before Start and requires positive quiescence before ordinary release. -/
 public def visitWithPolicy (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (store : ResourceReservation.Store)
-    (row : HeldRound.Grant (role routes) c.pin) (mode : PolicyMode) : IO Unit := do
+    (row : HeldRound.Grant (role routes) c.pin) (mode : PolicyMode) (probeBoundOpen := false) : IO Unit := do
   let endpoint ← IO.ofExcept (select routes row.call row.assignment)
   let policy ← policyAt source writer c row.call row.assignment mode
-  advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy
+  advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy (probeBoundOpen := probeBoundOpen)
 
 /-- Advance a legacy enrollment with the original one-shot interpretation. -/
 public def visit (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))

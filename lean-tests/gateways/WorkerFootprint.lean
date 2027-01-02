@@ -240,7 +240,7 @@ private def roster : IO Unit := do
       ⟨⟨"a", "A", #[2]⟩, ⟨⟨key,4⟩, 5, grant⟩, rfl⟩,
       ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, grant⟩, rfl⟩]⟩
   let offers ← IO.ofExcept (Offers.capture "same" #[⟨"cpu",5,0⟩] #[← job 3 x, ← job 4 y])
-  let plan ← IO.ofExcept offers.snapshot.plan
+  let plan ← IO.ofExcept (Hydra.Scheduler.PhaseAdvice.firstFit offers.snapshot)
   let some resolved := targets ⟨100,4⟩ policy offers plan | throw (IO.userError "missing probe targets")
   let some target := resolved[0]? | throw (IO.userError "no target")
   let changed := { target.choice with alternative.charges := #[3] }
@@ -292,7 +292,7 @@ private def roster : IO Unit := do
       ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, gb⟩, rfl⟩
     return ⟨⟨key,4⟩, .realization, if key == 3 then #[a,b] else #[b,a]⟩
   let batch ← IO.ofExcept (Offers.capture "both" #[⟨"cpu",5,0⟩] #[← pair 3 x, ← pair 4 x])
-  let inc ← IO.ofExcept batch.snapshot.plan
+  let inc ← IO.ofExcept (Hydra.Scheduler.PhaseAdvice.firstFit batch.snapshot)
   let ids := fun (p : Hydra.Scheduler.Snapshot.Plan) => p.selected.map (·.alternative.id)
   unless ids inc == #["a", "b"] do throw (IO.userError "unexpected initial placement")
   for mode in ["alias", "budget", "stale", "lost", "pin", "restore", "rollback",
@@ -337,9 +337,25 @@ private def roster : IO Unit := do
     unless ids advice.result.1 == expected && log == trace do
       throw (IO.userError s!"unexpected {mode} comparison: {ids advice.result.1}, {log}")
 
+  -- Only B has the root cached. Giving B both jobs looks free but cannot
+  -- fit: it would use four units of B's three. Keep the incumbent on a tie.
+  let split (key : UInt64) := do
+    let row ← pair key x
+    return {row with alternatives := row.alternatives.map fun a =>
+      {a with placement.charges := if a.placement.id == "a" then #[2,0] else #[0,2]}}
+  let limited ← IO.ofExcept (Offers.capture "limited" #[⟨"A",3,0⟩, ⟨"B",3,0⟩] #[← split 3, ← split 4])
+  let fixed ← IO.ofExcept (Hydra.Scheduler.PhaseAdvice.firstFit limited.snapshot)
+  let provider : Roster.Provider := fun q _ => pure (some <| q.items.map fun i =>
+    ⟨q.scope, i, if i.grant.request.claimant == 8 then #[] else #[(x,3)]⟩)
+  let choice ← Roster.refine (pure 0) ⟨100,4⟩ policy 4
+    (fun _ => pure (some ⟨"read", "cut", provider, pure true, pure ()⟩))
+    (some ⟨"domain", "ledger", pure ()⟩) "pool" (fun _ => throw (IO.userError "extra solve")) limited fixed
+  unless ids fixed == #["a","b"] && choice.result.1 == fixed.val && choice.result.2 == some .preserved do
+    throw (IO.userError "ignored the joint worker limit or skipped a valid tie")
+
   -- X is missing on both receivers. Only A reports X under Y.
   let comparison ← IO.ofExcept (Offers.capture "common" #[⟨"cpu",5,0⟩] #[← pair 4 x, ← pair 3 y])
-  let current ← IO.ofExcept comparison.snapshot.plan
+  let current ← IO.ofExcept (Hydra.Scheduler.PhaseAdvice.firstFit comparison.snapshot)
   unless ids current == #["b","a"] do throw (IO.userError "unexpected common-source incumbent")
   for (guardSource, warm, changes) in [(false,false,true), (true,false,false), (true,true,true)] do
     let events ← IO.mkRef (#[] : Array String)

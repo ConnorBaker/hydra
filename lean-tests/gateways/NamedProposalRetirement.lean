@@ -98,7 +98,7 @@ private def study (scheduler : String) (sqlite dir : System.FilePath) (early pag
     unless (← nested.get).isEmpty do return .disabled
     let req := Planning.requestId job
     expect (offers.snapshot.requests == #[⟨req, .realization, #[⟨"A", "A", #[1]⟩, ⟨"B", "B", #[1]⟩]⟩] &&
-      plan.selected == #[⟨req, .realization, ⟨"A", "A", #[1]⟩⟩] &&
+      plan.val.selected == #[⟨req, .realization, ⟨"A", "A", #[1]⟩⟩] &&
       (offers.callFor req "A").map Subtype.val == some a && (offers.callFor req "B").map Subtype.val == some b) "first plan"
     register 9 "C" 0
     let event ← sweep none

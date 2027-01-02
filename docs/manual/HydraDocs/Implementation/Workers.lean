@@ -6,6 +6,7 @@ import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorkerLaws.ExecutionAuthority.Settlement
+import HydraElasticityPostgresLaws.Managed.Registration
 import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 import HydraElasticity.WarmPool.BlockingReason
@@ -137,6 +138,10 @@ Direct replies that fit the 32,784-byte limit round-trip against the submitted b
 With the original fleet, successful grouped observation checks the registration and classifies one reply for all comparisons. The winner, if any, belongs to exactly one registered operation. For a granted comparison its reported hold bit is decoded from that comparison’s original grant field, even if a different operation won. Given a checked generation header, the same key and the same four projected fields, decoding a comparison has the point decoder’s result. This does not prove that PostgreSQL supplied one faithful snapshot. The earlier registration lookup and any later receipt read are separate observations.
 :::
 
+:::theorem "shared-generation-comparisons" (parent := "worker-control-implementation") (uses := "managed-placement-observation") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Observation.coherent, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted")
+The projections share one generation entry and one winner. Each is consistent with its own registered comparison. The `PlacementSetObservationPostgres` fixture keeps a superseded hold charged after releasing the new winner. A cached offer is not authorization: even with lane metadata, a normal return from the guarded grant requires the corresponding registration check and live eligibility test before the underlying grant call.
+:::
+
 :::theorem "worker-cache-binding" (parent := "worker-control-implementation") (uses := "grpc-worker-control, named-authority-exchange") (lean := "Hydra.Agent.ExecutionAuthority.Worker.bind_attachment")
 A successful Bind recovers the exact dispatch or writes it at the prior row count and establishes the matching lookup. The worker keeps settled rows. The `WorkerRecovery` fixture checks insertion order and neighboring slots; this theorem does not establish a dense slot numbering invariant.
 :::
@@ -167,6 +172,10 @@ A successful fresh classification uses the captured closure, exact echo and rece
 
 :::definition "managed-worker-recovery" (parent := "worker-control-implementation") (uses := "grpc-worker-control, worker-settlement-quiescence, completion-store-interface, postgres-named-capacity-ledger") (lean := "Hydra.Agent.ExecutionAuthority.ManagedExecution, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.Recovery.openNamedSQLite")
 Atomically binds each consumed launch permission to a unique occurrence, runs sandboxed `nix` helpers inside transient `systemd` build cgroups (or local subreaping managers) guarded by exclusive hard-link fences, persists immutable version-2 terminal transcripts after whole-group exit, and sweeps unsettled rows at startup. Before returning a new acquisition the named SQLite adapter checks the pending held winner, charges and exact managed occurrence. Acquisition does not prove a physical start.
+:::
+
+:::theorem "unentered-claim-recovery" (parent := "worker-control-implementation") (uses := "managed-placement-observation, supervised-drain-evidence") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.unentered_confirmed, Hydra.Agent.NixExecutionBoundary.observed_prevention, Hydra.Agent.NixExecutionBoundary.Observed.fences")
+A successful operator recovery checks the original actor and assignment, calls the prevention port on that claim, and confirms the same occurrence’s evidence and original uncharged comparison. The file implementation requires a matching pre-entry decision, not a joined result. With the protected occupancy and exclusive-link premises of `DecisionFence`, a delayed handoff is refused or fails before acting. These are separate observations, not an uninterrupted admission interval, proof of a particular debit or evidence of logical completion. See the {ref "queue-recovery-deployment"}[operator procedure].
 :::
 
 :::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "worker-cache-start, managed-worker-recovery, worker-settlement-quiescence, supervised-drain-evidence, managed-watchdog-spend") (lean := "Hydra.Agent.NixExecutionBoundary.completed_admission, Hydra.Agent.NixExecutionBoundary.Observed.fences, Hydra.Agent.LaunchScope.Preparation.InputRetention.retainsLocalInputs_of_localStore")

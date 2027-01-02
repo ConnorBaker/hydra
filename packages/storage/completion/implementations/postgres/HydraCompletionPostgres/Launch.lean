@@ -153,35 +153,52 @@ DO $activate_launches$ BEGIN
 END; $activate_launches$;
 "
 
--- The managed warm adapter supplies its own instance-bound insertion.
+/-- Consume an eligible locked grant, or report its prior permission. The
+warm writer also binds the admitted instance. Compare the inserted row
+before releasing any receipt; no row is a replay only with a retained key. -/
+public def claimPermission (history : LaunchHistory) (warm := false) : String :=
+  let columns := "request_id, generation, assignment, state, boundary, occurrence" ++
+    if warm then ", instance" else ""
+  let proposed := "wanted_request, wanted_generation, matched_assignment, 'claimed', launch_boundary, launch_occurrence" ++
+    if warm then ", admitted_instance" else ""
+  let receipt := if warm then "encode(instance, 'hex')" else "'acquired'"
+  s!"
+  IF matched_assignment IS NULL THEN answer := 'unknown';
+  ELSIF eligible THEN
+    INSERT INTO {history.table}.launches ({columns}) VALUES ({proposed})
+    ON CONFLICT (request_id, generation, assignment) DO NOTHING
+    RETURNING ({columns}) = ({proposed}) AND quiet_evidence IS NULL AND scale(assignment) = 0,
+      {receipt} INTO matched, answer;
+    IF FOUND AND matched IS NOT TRUE THEN RAISE EXCEPTION 'incorrect launch claim'; END IF;
+  END IF;
+  IF answer IS NULL THEN
+    SELECT state INTO answer FROM {history.table}.launches
+    WHERE (request_id, generation, assignment) = (wanted_request, wanted_generation, matched_assignment);
+    IF eligible AND NOT FOUND THEN RAISE EXCEPTION 'missing launch claim'; END IF;
+  END IF;"
+
 private def schema (history : LaunchHistory) := settlementSchema history ++ s!"
 CREATE OR REPLACE FUNCTION {history.table}.claim_launch(
   wanted_request numeric, wanted_generation numeric, wanted_operation numeric,
   wanted_claimant numeric, wanted_assignment text, wanted_descriptor bytea,
   launch_boundary bytea, launch_occurrence bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE AS $claim_launch$
-DECLARE current_state text; current_operation numeric; matched_assignment numeric; answer text;
+DECLARE matched_assignment numeric; eligible boolean; matched boolean; answer text;
 BEGIN
-  SELECT state, winning_operation INTO current_state, current_operation FROM {history.table}.recoverable_requests
+  SELECT state = 'pending' AND winning_operation = wanted_operation INTO eligible
+  FROM {history.table}.recoverable_requests
   WHERE (request_id, generation) = (wanted_request, wanted_generation) FOR UPDATE;
   IF NOT FOUND THEN RETURN 'unknown'; END IF;
   SELECT g.assignment INTO matched_assignment FROM {history.table}.recoverable_grants AS g
   WHERE (g.request_id, g.generation, g.operation, g.claimant) =
     (wanted_request, wanted_generation, wanted_operation, wanted_claimant)
     AND g.assignment::text = wanted_assignment AND g.descriptor = wanted_descriptor;
-  IF NOT FOUND THEN RETURN 'unknown'; END IF;
-  IF current_state = 'pending' AND current_operation = wanted_operation THEN
+  IF FOUND AND eligible THEN
     PERFORM 1 FROM {history.table}.slot_grants
     WHERE (request_id, generation, operation) = (wanted_request, wanted_generation, wanted_operation) AND held FOR UPDATE;
-    IF FOUND THEN
-      INSERT INTO {history.table}.launches (request_id, generation, assignment, state, boundary, occurrence)
-      VALUES (wanted_request, wanted_generation, matched_assignment, 'claimed', launch_boundary, launch_occurrence)
-      ON CONFLICT (request_id, generation, assignment) DO NOTHING;
-      IF FOUND THEN RETURN 'acquired'; END IF;
-    END IF;
+    eligible := FOUND;
   END IF;
-  SELECT state INTO answer FROM {history.table}.launches
-  WHERE (request_id, generation, assignment) = (wanted_request, wanted_generation, matched_assignment);
+  {claimPermission history}
   RETURN COALESCE(answer, 'unrecorded');
 END; $claim_launch$;
 "

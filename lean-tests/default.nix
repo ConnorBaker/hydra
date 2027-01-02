@@ -399,6 +399,9 @@ let
   check_lean --run ${./compute/Prelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused-profile.sqlite3"
   check_lean --run ${./gateways/StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
+      ${pkgs.python3}/bin/python3 -I ${./gateways/StagingRecovery.py} \
+      ${leanLibrary}/bin/hydra-lean ${./gateways/StagingRecovery.lean} ${pkgs.sqlite.bin}/bin/sqlite3
     (
       echo "Checking evaluator cache changes with a warm private daemon"
       base="$TMPDIR/stage"
@@ -910,7 +913,8 @@ let
     "$pg_bin/createdb" warm_claim_wait
     printf '[probe]\nhost=%s\nport=%s\ndbname=warm_claim_wait\nuser=%s\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/claim-wait.conf"
-    check_lean --run ${./control/ManagedClaimWait.lean} "$pg_bin/psql" "$TMPDIR/claim-wait.conf" "$TMPDIR"
+    check_lean --run ${./control/ManagedClaimWait.lean} "$pg_bin/psql" "$TMPDIR/claim-wait.conf" "$TMPDIR" \
+      ${leanLibrary}/bin/hydra-managed-warm-worker-postgres
     "$pg_bin/createdb" managed_admission_rpc
     PGDATABASE=managed_admission_rpc PATH=${pkgs.gzip}/bin check_lean --run ${./control/ManagedAdmissionGrpc.lean} "$pg_bin/psql"
     "$pg_bin/createdb" managed_group_admission

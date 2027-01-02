@@ -68,6 +68,49 @@ private def Config.read (path : System.FilePath) : IO Config :=
 private def openedRoute {route : NamedAuthority.Route}
     (_ : Controller.WarmPool.Postgres.Managed.ScopedPool route) : NamedAuthority.Route := route
 
+private def instanceFromEnv : IO WorkerInstance := do
+  let some stated ← IO.getEnv "HYDRA_WORKER_INSTANCE" | throw (IO.userError "managed warm worker requires HYDRA_WORKER_INSTANCE")
+  IO.ofExcept (WorkerInstance.parse stated)
+
+private structure Retirement extends handle : Control.DispatchHandle where
+  history : String
+  wireHistory : String
+  scope : String
+  workerInstance : String
+  boundary : String
+  occurrence : String
+  deriving FromJson, Lean.ToJson
+
+-- Never open a new Pod volume, provision a missing ledger binding, issue
+-- work, or start the listener when recovering a supervisor's lost reply.
+private def retire (tools : Tools) (file request : System.FilePath) : IO Unit := do
+  let config ← Config.read file
+  let actor ← instanceFromEnv
+  let json ← Cli.parseJsonFile request
+  let r : Retirement ← IO.ofExcept (Lean.fromJson? json)
+  unless Lean.toJson r == json && r.history == config.history && r.wireHistory == config.wireHistory &&
+      r.scope == config.scope && r.claimant == config.claimant && r.workerInstance == actor.text do
+    throw (IO.userError "unmatched managed retirement request")
+  let scopes ← loadScopes config.launchScopes config.advertisedDerivationCaches tools.nixStore
+  let (work, _) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret r.descriptor)
+  let some profile := scopeFor scopes work | throw (IO.userError "unmatched retirement selection")
+  discard <| IO.ofExcept (LaunchScope.resolve profile.launch work)
+  let physical ← ExecutionBoundary.Boundary.reopen config.directory
+  unless physical.identity r.handle = ⟨r.boundary, r.occurrence⟩ do
+    throw (IO.userError "unmatched execution boundary or occurrence")
+  withSupervisorLock config.directory do
+    let origin := some ("hydra_resource_reserved", r.wireHistory)
+    physical.requireLedger origin
+    let tx := (config.postgres.connection tools.psql).primaryTransaction
+    let journal ← Controller.WarmPool.Postgres.Managed.retireUnentered tx config.fleet actor r.handle physical.preventEntry
+    -- Cleanup can fail independently of physical settlement. Never withdraw
+    -- a root before the original journal has confirmed permanent prevention.
+    let cleanup := InputRetention.retry config.directory tools.nix profile (config.fleet.route r.claimant)
+      r.history journal ⟨r.key, r.assignment⟩
+    unless (← cleanup.toBaseIO).toOption == some .released do
+      IO.eprintln "input release unconfirmed; check --retry-inputs"
+    IO.println "entry prevented; release confirmed"
+
 private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
   let config ← Config.read file
   unless [tools.psql, tools.nix, tools.nixStore, tools.manager, tools.executor, config.directory].all System.FilePath.isAbsolute do
@@ -75,8 +118,7 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
   let (port, detachedHost) ← validateBind config.host config.port Hydra.Transport.Grpc.bindAddress? fun
     | .v4 a => if a.addr.toString == "0.0.0.0" then "127.0.0.1" else config.host
     | .v6 a => if a.addr.toString == "::" then "::1" else config.host
-  let some stated ← IO.getEnv "HYDRA_WORKER_INSTANCE" | throw (IO.userError "managed warm worker requires HYDRA_WORKER_INSTANCE")
-  let actor ← IO.ofExcept (WorkerInstance.parse stated)
+  let actor ← instanceFromEnv
   if let .scoped := tools.profile.manager then checkScopedManager tools.manager
   let publicationTarget ← config.publicationCache.mapM fun pubJson => do
     let target ← IO.ofExcept (Store.DurablePublication.Target.fromJsonStrict pubJson)
@@ -134,16 +176,17 @@ public def main (args : List String) : IO UInt32 := do
   let usageText := usage profile
   let parse := fun
     | [psql, nix, nixStore, _, _, cfg, "--retry-inputs", scope, req, gen, assign] =>
-      if profile = .pod then Hydra.Cli.failUsage usageText else .ok (Sum.inl (psql, nix, nixStore, cfg, scope, req, gen, assign))
-    | [psql, nix, nixStore, mgr, exec, cfg] => .ok (Sum.inr (⟨psql, nix, nixStore, mgr, exec, profile⟩, cfg))
+      if profile = .pod then Hydra.Cli.failUsage usageText else .ok (retryInputs psql nix nixStore cfg scope req gen assign)
+    | [psql, nix, nixStore, mgr, exec, cfg, "--retire-unentered", request] =>
+      if profile = .pod then Hydra.Cli.failUsage usageText else
+        .ok (retire ⟨psql, nix, nixStore, mgr, exec, profile⟩ cfg request)
+    | [psql, nix, nixStore, mgr, exec, cfg] => .ok (serve ⟨psql, nix, nixStore, mgr, exec, profile⟩ cfg)
     | _ => Hydra.Cli.failUsage usageText
   match Hydra.Cli.parseWrappedHelpAt 5 usageText usageText parse rest with
   | .ok (.help text) => IO.println text *> pure 0
   | .ok (.parsed cmd) =>
     try
-      match cmd with
-      | .inl (p, n, ns, c, s, r, g, a) => retryInputs p n ns c s r g a
-      | .inr (t, c) => serve t c
+      cmd
       pure 0
     finally Hydra.Sql.Postgres.closePool
   | .error err => Hydra.Cli.exitError err

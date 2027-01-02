@@ -177,6 +177,19 @@ private def rejected (action : IO α) (reason : String) : IO Unit := do
   let .error error ← action.toBaseIO | throw (IO.userError s!"expected rejection: {reason}")
   require (error.toString.contains reason) s!"unexpected rejection: {error}"
 
+-- Mutate only the occurrence, not the key. A bare INSERT success is not
+-- authority to launch. A retry on the original grant must remain possible.
+private def changedOccurrence (psql : System.FilePath) (schema : String) (authority : Managed) : IO Unit := do
+  let sql := fun stmt => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString } stmt false
+  discard <| sql s!"CREATE FUNCTION {schema}.change_occurrence() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN NEW.occurrence := 'other'; RETURN NEW; END; $$;
+    CREATE TRIGGER different BEFORE INSERT ON {schema}.launches
+      FOR EACH ROW EXECUTE FUNCTION {schema}.change_occurrence()"
+  try
+    rejected (authority.claim original occurrence) "incorrect launch claim"
+    require ((← authority.read original).isNone) "wrong claim was committed"
+  finally discard <| sql s!"DROP FUNCTION {schema}.change_occurrence() CASCADE"
+
 private def seedEvidence (psql : System.FilePath) : IO Unit := do
   let (authority, _) ← Postgres.Evidence.openManagedPool (fixed psql) pool 1
   let store := authority.pool.store
@@ -186,6 +199,7 @@ private def seedEvidence (psql : System.FilePath) : IO Unit := do
   -- in that namespace cannot be consumed in this one.
   require ((← guard.claim original occurrence) = .refused) "claimed the scalar grant"
   grant store original
+  changedOccurrence psql "hydra_reserved_evidenced" guard
   require ((← guard.claim original occurrence) = .acquired) "missing managed evidenced permission"
   let some live ← authority.readLaunchable original | throw (IO.userError "no current claim")
   require (live.identity = occurrence ∧ live.quiescence.isNone) "wrong launchable occurrence"
@@ -236,6 +250,7 @@ private def seed (executable : System.FilePath) : IO Unit := do
   require ((← journal.claim original) = .refused)
     "an unmanaged call consumed a permission without a recoverable occurrence"
   let journal' ← managed journal
+  changedOccurrence executable "hydra_reserved_launch_completion" journal'
   let wrong := { original.dispatch with descriptor := "other descriptor" }
   require ((← journal'.claim ⟨original.key, wrong⟩ (identity original)) = .refused)
     "mismatched work descriptor acquired the held slot"

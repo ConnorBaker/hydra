@@ -397,6 +397,10 @@ def main (args : List String) : IO Unit := do
         let gReplay ← pool19.store.grant ⟨firstRealization + 10, 0⟩ 101 ⟨19, none, desc1⟩
         check (gReplay == .grant (.recorded (.granted 0)))
           s!"expected existing grant-receipt replay to remain preserved even when unactivated, got {repr gReplay}"
+        let prior : Control.DispatchHandle := ⟨⟨firstRealization + 10, 0⟩, 101, 19, 0, desc1⟩
+        check ((← pool19.claimAt route19 actor19 prior ⟨"b2", "o2"⟩) == .alreadyClaimed &&
+          (← pool19.readInstance prior ⟨"b2", "o2"⟩) == some actor19)
+          "reset lost or reissued a consumed launch"
         -- Direct Start/claim fence check on the unactivated worker with pre-existing unclaimed grant 201.
         let cRefused ← pool19.claimAt route19 actor19
           ⟨⟨firstRealization + 11, 0⟩, 201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
