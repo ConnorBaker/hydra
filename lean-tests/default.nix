@@ -389,6 +389,14 @@ let
   check_lean ${./compute/PlacementBoundary.lean}
   check_lean --run ${./compute/EvaluatorOpenSource.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${openSourceProducer}
   check_lean --run ${./gateways/EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3" ${largeDiagnostic}
+  echo "Checking concrete histories for the Blueprint implications"
+  check_lean ${./control/PartitionHandoff.lean}
+  check_lean ${./control/RestartHistory.lean}
+  check_lean ${./control/PromotedService.lean}
+  check_lean ${./control/ServiceOpportunity.lean}
+  check_lean ${./control/StandingGrant.lean}
+  check_lean ${./gateways/ProtectedReplay.lean}
+  check_lean ${./storage/PublicationOrder.lean}
   echo "Checking Start against an atomic seal of an unused attempt"
   check_lean ${./control/JournalAuthorityTypes.lean}
   mkdir "$TMPDIR/journal-authority"

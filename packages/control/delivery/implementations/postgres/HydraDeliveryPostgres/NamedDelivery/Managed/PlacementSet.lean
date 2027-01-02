@@ -18,8 +18,6 @@ open DurableQueue.PostgresAdmission
 
 open RealizationHandoff (SelectedIntent)
 
-local notation "Tx" => Sql.Postgres.Transaction
-
 /-- The decoded result and the original journal identity. The actor may
 have left the fleet before this read. -/
 public structure RetiredPlacement (r : Rule) (limits : Array ResourceReservation.Limit)
@@ -45,7 +43,7 @@ public def originalFleet {r : Rule} {item : SelectedIntent} {key : Key}
 the guarded retirement lookup. A success without the original retired
 claim and actor fails before any local worker state could be used.
 When `fleetClaimants` is supplied, matches against the expanded fleet roster. -/
-public def readRetiredPlacement (tx : Tx) (c : Identity.Config) (history scope : String)
+public def readRetiredPlacement (tx : Sql.Postgres.Transaction) (c : Identity.Config) (history scope : String)
     (r : Rule) (item : SelectedIntent) (key : Key)
     (fleetClaimants : Option (Array UInt64) := none) :
     IO (Option (RetiredPlacement r c.limits item key)) := do

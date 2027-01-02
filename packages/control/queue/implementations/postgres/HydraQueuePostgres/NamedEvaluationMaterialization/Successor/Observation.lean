@@ -20,8 +20,7 @@ open RealizationHandoff (SelectedIntent)
 open NamedRealizationConsumer.Postgres RemoteEvaluationWork
 open ManagedWarm (GroupLink)
 open ResourceReservedPostgres (table)
-
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open ResourceReservedPostgres.Decision (Call)
 
 /-- Physical report identity. The caller retains the original logical attempt separately. -/
 public structure Producer where
@@ -51,7 +50,7 @@ private def ticket (r : Reader) (g : Grant) : IO (Option ByteArray) := OptionT.r
 
 private def observeDelivered (tx : Sql.Postgres.Transaction) (live : ManagedWarm.Transfer grouped)
     (ticketLink : ManagedWarm.Transfer grouped) (decoded : Except String Selection.Decoded)
-    (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
+    (winner : GrantCall) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
     (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) := do
   let d ← IO.ofExcept decoded
   unless expectedTarget.all (fun target => decide (d.target = target)) ∧ d.receipt.successor = winner do
@@ -63,7 +62,7 @@ private def observeDelivered (tx : Sql.Postgres.Transaction) (live : ManagedWarm
   let key ← Selection.deliveredChild (← Selection.inventory live d.selection) child
   return (producer, some (item, ← finishChild item key))
 
-private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) : IO Result :=
+private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : GrantCall) : IO Result :=
   OptionT.run do
     OptionT.lift r.verifyPolicy
     let bytes ← OptionT.mk (ticket r g)

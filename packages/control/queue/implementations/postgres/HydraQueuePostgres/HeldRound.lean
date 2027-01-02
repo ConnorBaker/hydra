@@ -26,8 +26,6 @@ public def read (tx : Hydra.Sql.Postgres.Transaction) (role : Role) (pin : Ledge
 
 namespace Cursor
 
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-
 /-- One named reservation history and one roster's immutable interval. -/
 public structure Scope where
   /-- Authorized scheduler role. -/
@@ -41,9 +39,11 @@ public structure Scope where
   /-- Include the exact completion mode in both cursor and page reads. -/
   mode : Mode := .ordinary
 
-private def Scope.window (s : Scope) (through : UInt64) :=
+variable (tx : Hydra.Sql.Postgres.Transaction) (s : Scope)
+
+private def Scope.window (through : UInt64) :=
   HeldPage.window s.pin s.pool s.limits s.role.first through s.mode
-private def Scope.bytes (s : Scope) : ByteArray :=
+private def Scope.bytes : ByteArray :=
   let roster := match s.role with
     | .evaluation _ names => Lean.toJson ("evaluation", names.qsort (fun a b =>
       decide (a.1 < b.1) || (a.1 == b.1 && decide (a.2 < b.2))))
@@ -51,14 +51,14 @@ private def Scope.bytes (s : Scope) : ByteArray :=
   let binding := (s.window s.role.last).binding
   (Lean.toJson ("held-v1", s.pin.identity, Sql.encodeBlob binding, roster,
     toString s.role.first, toString s.role.last)).compress.toUTF8
-private def Scope.key (s : Scope) := Sql.encodeBlob s.bytes
+private def Scope.key := Sql.encodeBlob s.bytes
 
 /-- Serialize the checked position and fixed bound with the full scope. -/
-public def token (s : Scope) (p : HeldPage.Position) (through : UInt64) :=
+public def token (p : HeldPage.Position) (through : UInt64) :=
   s!"{s.key}:{p.key.request}:{p.key.generation}:{p.operation}:{through}"
 
 /-- A marker includes the complete canonical scope, position and bound. -/
-public def decode (s : Scope) (text : String) : Except String HeldPage.Cursor := do
+public def decode (text : String) : Except String HeldPage.Cursor := do
   let [_, request, generation, operation, high] := text.splitOn ":" | throw "invalid held marker"
   let id := fun n => (Hydra.Sql.parseUInt64 n).elim (.error "invalid held identifier") Except.ok
   let through ← id high
@@ -68,17 +68,17 @@ public def decode (s : Scope) (text : String) : Except String HeldPage.Cursor :=
   return ⟨s.window through, pos⟩
 
 /-- Retain the exact roster, binding and marker check for all cursor operations. -/
-public def Scope.cursor (s : Scope) : PostgresCursor.Scope :=
+public def Scope.cursor : PostgresCursor.Scope :=
   ⟨.held, s.pin, (s.window s.role.last).binding, s.bytes, decide (s.role.first ≤ s.role.last),
     fun text => discard (decode s text)⟩
 
 /-- Install the complete roster list once. Normal startup never initializes
 a missing cursor. The digest serves only as an index on the exact scope. -/
-public def provision (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : Array Limit)
+public def provision (pin : LedgerLineage) (pool : String) (limits : Array Limit)
     (roles : Array Role) (mode : Mode := .ordinary) : IO Unit :=
   PostgresCursor.provision tx .held (roles.map fun role => Scope.cursor ⟨role, pin, pool, limits, mode⟩)
 
-private def latest (tx : Tx) (s : Scope) : IO (Option UInt64) := do
+private def latest : IO (Option UInt64) := do
   let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
   let high ← tx s!"SELECT coalesce((SELECT max(request_id)::text FROM {table}.slot_grants
       WHERE held AND request_id BETWEEN {s.role.first} AND {s.role.last}), 'empty')
@@ -91,7 +91,7 @@ private def latest (tx : Tx) (s : Scope) : IO (Option UInt64) := do
 
 /-- The provider checks the physical window and charges before projection.
 The cursor observation and marker validation, not this page, fence the roster. -/
-public def page (tx : Tx) (s : Scope) (batch : Nat) (through : UInt64) (after : Option HeldPage.Cursor) :
+public def page (batch : Nat) (through : UInt64) (after : Option HeldPage.Cursor) :
     IO (Array (Grant s.role s.pin)) := do
   unless through ≤ s.role.last do throw (IO.userError "invalid held upper bound")
   let (rows, _) ← HeldPage.read tx s.pin s.pool s.limits s.role.first through after batch s.mode
@@ -99,7 +99,7 @@ public def page (tx : Tx) (s : Scope) (batch : Nat) (through : UInt64) (after : 
 
 /-- Continue under the existing high mark. Only a successful empty suffix
 allows a fresh bound. A fresh empty round leaves the revision untouched. -/
-public def read (tx : Tx) (s : Scope) (batch : Nat) (after : Option String) :
+public def read (batch : Nat) (after : Option String) :
     IO (Array (Grant s.role s.pin) × Option String) := do
   unless 0 < batch && batch ≤ 1024 do throw (IO.userError "invalid held batch")
   Hydra.Semantics.KeysetScan.readRound after (fun text => do
@@ -109,7 +109,7 @@ public def read (tx : Tx) (s : Scope) (batch : Nat) (after : Option String) :
 
 /-- Attach a previously provisioned reader to the common round.
 Reopening never repairs or resets a missing observer. -/
-public def openSource (tx : Tx) (s : Scope) (batch : Nat) : IO (Source s.role s.pin) := do
+public def openSource (batch : Nat) : IO (Source s.role s.pin) := do
   unless 0 < batch && batch ≤ 1024 do throw (IO.userError "invalid held batch")
   let observe := PostgresCursor.observe tx s.cursor
   discard observe

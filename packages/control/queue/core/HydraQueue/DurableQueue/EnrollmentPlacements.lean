@@ -13,8 +13,6 @@ namespace Hydra.Controller.DurableQueue
 
 open Lean (Json)
 
-local notation "Placement" => LiveAdmission.Placement UInt64 UInt64 String
-
 /-- Parsed form of a realization selection string: either a canonical joint
 selector over strictly ordered output names, or an opaque scalar selector. -/
 public inductive OutputSelector where
@@ -50,8 +48,9 @@ public def isJointSelection (value : String) : Bool :=
 a configurable log sink for ignored enrollments. -/
 public def placementsWithLog (log : String → IO Unit) (mode : Capacity.Mode) (binding : ByteArray)
     (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
-    (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) := do
-  let decoded : Except String (Array Placement) := do
+    (intent : Option RealizationHandoff.SelectedIntent := none) :
+    IO (Array (LiveAdmission.Placement UInt64 UInt64 String)) := do
+  let decoded : Except String (Array EnrollmentOffer) := do
     let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
     let json ← Json.parse text
     if (← json.getObj?).contains "jointReport" ||
@@ -76,7 +75,8 @@ For a named realization, filter by the supplied selection and citation.
 Invalid enrollments contribute no alternatives. -/
 public def placements (mode : Capacity.Mode) (binding : ByteArray)
     (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
-    (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) :=
+    (intent : Option RealizationHandoff.SelectedIntent := none) :
+    IO (Array (LiveAdmission.Placement UInt64 UInt64 String)) :=
   placementsWithLog IO.eprintln mode binding evaluation intent
 
 end Hydra.Controller.DurableQueue

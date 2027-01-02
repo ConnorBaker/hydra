@@ -377,11 +377,11 @@ With independent cache evidence, the actual publisher and reader are distinct, b
 :::
 
 :::definition "signed-grouped-recovery" (parent := "recovery-publication") (uses := "independent-cache-reader, fleet-settlement-evidence") (tags := "open-obligation") (lean := "Hydra.Controller.ManagedPublication.ColdRefusals, Hydra.Controller.ManagedPublication.SignedRecovery, Hydra.Controller.ManagedPublication.HostedRecovery, Hydra.Controller.ManagedPublication.RefusedDownload")
-*Open.* Require the exact dispatch, signed closure and one receiving receipt across publisher loss, empty local store, confirmed copy, lost installation reply and retained replay. Verify the read-only receiver, independent signer, namespace, version and every fetched object. A file mount or HTTP bridge is not by itself evidence of cloud durability or fencing.
+*Open.* Require the exact dispatch, signed closure and one receiving receipt across publisher loss. The provider must show the historical read finishes before import; the supplied order places its start before the receiving read. Import and retention writes are not new orchestration work. At the receiving cut before download, the root and every recorded closure path must be absent, not necessarily unrelated paths. Confirm the copy, lose the installation reply and recover the retained reference. Verify the read-only receiver, independent signer, namespace, version and every fetched object. A file mount or HTTP bridge is not by itself evidence of cloud durability or fencing.
 :::
 
 :::definition "retention-after-interruption" (parent := "recovery-publication") (uses := "independent-cache-reader") (tags := "open-obligation") (lean := "Hydra.Controller.ManagedPublication.ResumePending, Hydra.Controller.ManagedPublication.Released, Hydra.Controller.ManagedPublication.Continuous")
-*Open.* Distinguish interrupted installation from release. Verify continuity over all relevant provider effects, including collection and delayed writes, not just matching endpoints. After authorized release, a late installation must not revive the old reference.
+*Open.* Distinguish interrupted installation from release. Verify continuity over all relevant provider effects, including collection and delayed writes. The provider must supply the complete order. An IO state token is not a timestamp, and an omitted cut can hide a loss of trust despite matching endpoints. After authorized release, a late installation must not revive the old reference.
 :::
 
 # Which writer may act after promotion?

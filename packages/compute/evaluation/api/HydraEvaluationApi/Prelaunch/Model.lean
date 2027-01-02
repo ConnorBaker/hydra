@@ -32,11 +32,9 @@ public inductive Winner (Source Outcome : Type) where
 universe u
 variable {Source Outcome : Type} {Id : Type u}
 
-local notation "Binding" => Option (Winner Source Outcome)
-
 /-- A replacement can fill an unused attempt but must preserve any existing
 winner, including its original source and the origin of the terminal. -/
-@[expose] public def Extends (before after : Binding) : Prop :=
+@[expose] public def Extends (before after : Option (Winner Source Outcome)) : Prop :=
   ∀ winner, before = some winner → after = some winner
 
 /-- A page exposes a producer's ordinary terminal or the zero-report marker
@@ -50,33 +48,31 @@ installed by prelaunch. The page alone does not identify the winner. -/
 variable [DecidableEq Source]
 
 /-- Ordinary begin creates launch permission only for an unused attempt. -/
-@[expose] public def begin (before : Binding) (source : Source) : BeginResult × Binding :=
+@[expose] public def begin (before : Option (Winner Source Outcome)) (source : Source) :
+    BeginResult × type_of% before :=
   match before with
   | none => (.created, some (.producer source))
   | some (.producer original) | some (.stopped original _) =>
     (if source = original then .replayed else .conflict, before)
 
-
 variable [DecidableEq Outcome]
 
 /-- Binding, installing the zero-report seal and recording prelaunch
 provenance have a single linearization point. -/
-@[expose] public def prelaunch (before : Binding) (source : Source) (outcome : Outcome) :
-    PrelaunchResult × Binding :=
+@[expose] public def prelaunch (before : Option (Winner Source Outcome)) (source : Source)
+    (outcome : Outcome) : PrelaunchResult × type_of% before :=
   match before with
   | none => (.created, some (.stopped source outcome))
   | some (.producer original) => (if source = original then .occupied else .conflict, before)
   | some (.stopped original result) =>
     (if source = original ∧ outcome = result then .replayed else .conflict, before)
 
-
 variable [DecidableEq Id]
-
-local notation "Command" => Id × Winner Source Outcome
 
 /-- A command proposes the indicated winner for this attempt. Replay
 computes the committed binding using the same two authority operations. -/
-private def applyCommand (attempt : Id) (before : Binding) (command : Command) : Binding :=
+private def applyCommand (attempt : Id) (before : Option (Winner Source Outcome))
+    (command : Id × Winner Source Outcome) : type_of% before :=
   if command.1 = attempt then
     match command.2 with
     | .producer source => (begin before source).2
@@ -84,7 +80,7 @@ private def applyCommand (attempt : Id) (before : Binding) (command : Command) :
   else before
 
 /-- Recover one attempt's decision from the ordered authority journal. -/
-public def replay (attempt : Id) (log : List Command) : Binding :=
+public def replay (attempt : Id) (log : List (Id × Winner Source Outcome)) : Option (Winner Source Outcome) :=
   log.foldl (applyCommand attempt) none
 
 end Hydra.Evaluation.Prelaunch

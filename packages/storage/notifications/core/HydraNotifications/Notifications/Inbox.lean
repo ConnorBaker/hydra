@@ -15,15 +15,13 @@ namespace Hydra.Controller.Notifications.Inbox
 
 variable {Id Destination Payload Evidence : Type}
 
-local notation "Row" => Occurrence Id Destination Payload
-
 variable [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload]
 
 /-- Deposit a message, or recover the evidence of an earlier deposit.
 Check the exact occurrence against a fresh read even on replay. -/
 @[expose] public def receiver {m : Type → Type _} [Monad m]
     (inbox : StoreM m Id Destination Payload Evidence) :
-    ReceiverM m Id Destination Payload Row where
+    ReceiverM m Id Destination Payload (Occurrence Id Destination Payload) where
   deliver row := do
     match ← inbox.record row with
     | .recorded | .replayed => return some row

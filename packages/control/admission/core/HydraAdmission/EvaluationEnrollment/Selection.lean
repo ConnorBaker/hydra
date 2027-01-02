@@ -174,10 +174,8 @@ theorem compatible_offer {attempt : Journal.Attempt} {profile authority : String
   subst authority
   exact ⟨provisioned, rfl, work, built, decoded⟩
 
-local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
-
 /-- A read for each grant operation, allowing different observation cuts. -/
-@[expose] def readAt (state : UInt64 → Ledger) (attempt : Journal.Attempt)
+@[expose] def readAt (state : UInt64 → GrantRecovery.State UInt64 UInt64 String) (attempt : Journal.Attempt)
     (offer : GrantOffer) : GrantRead :=
   (offer.1, offer.2.1, (state offer.2.1).lookupGrantReceipt
     ⟨attempt.invocation, attempt.number⟩ offer.2.1 offer.2.2)
@@ -186,7 +184,7 @@ local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 that very request yields the registered evaluator inputs and the selected
 protected authority. No assertion about current dispatch follows. -/
 theorem selected_work {attempt : Journal.Attempt} {profile : String}
-    {binding token : ByteArray} {roster : List GrantOffer} (state : UInt64 → Ledger)
+    {binding token : ByteArray} {roster : List GrantOffer} (state : UInt64 → GrantRecovery.State UInt64 UInt64 String)
     (compatible : ∀ row ∈ roster, Compatible attempt profile binding token row)
     {authority : String} {op : UInt64} {n : Nat}
     (selected : selectGrant (roster.map (readAt state attempt)) = .ok (some (authority, op, n))) :
@@ -212,7 +210,7 @@ theorem selected_work {attempt : Journal.Attempt} {profile : String}
 
 /-- If a positive lookup is labelled with another route, the selector
 accepts the wrong label. The descriptor check in Compatible is essential. -/
-theorem relabelled {state : Ledger} {key : Key} {op : UInt64}
+theorem relabelled {state : GrantRecovery.State UInt64 UInt64 String} {key : Key} {op : UInt64}
     {request : GrantRecovery.Request UInt64 String} {n : Nat}
     (stored : state.records (key, op) = some ⟨request, .granted n⟩) (label : String) :
     selectGrant [(label, op, state.lookupGrantReceipt key op request)] =

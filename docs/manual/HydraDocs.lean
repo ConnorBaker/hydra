@@ -8,6 +8,7 @@ import HydraDocs.Implementation
 import HydraDocs.Interfaces
 import HydraDocs.Protocols
 import HydraDocs.Publishing.FormulaTests
+import HydraDocs.Publishing.Premises
 import HydraDocs.Publishing.SourcePages
 import HydraDocs.Recovery
 import HydraDocs.Review
@@ -20,6 +21,8 @@ import VersoBlueprint.Commands.Summary
 
 open Verso.Genre Manual
 open Informal
+
+run_cmd Lean.Elab.Command.liftTermElabM HydraDocs.Publishing.checkPremises
 
 #doc (Manual) "Hydra Denotational Design" =>
 %%%
@@ -36,7 +39,7 @@ The {ref "design"}[denotational design] specifies the allowed observations. Ever
 
 The grant authority can accept or refuse a proposal. The {bpref "worker-settlement-quiescence"}[worker’s start rule] checks the live grant. For {bpref "attributed-job-publication"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
 
-When the {bpref "grant-receipt-replay"}[dispatch journal] tracks exactly the successful grants, a controller can identify current assignments still awaiting acknowledgement. The gateway’s optional {bpref "notification-backend-refinement"}[build notifications] report terminal decisions.
+A {bpref "grant-receipt-replay"}[grant receipt] records a past comparison. It still replays after completion, when there is nothing to dispatch. To {bpref "grant-dispatch-eligibility"}[discover work], check the {bpref "current-grant-record"}[current assignment] against pending authority. Tracking which committed occurrences still lack {bpref "recoverable-dispatch"}[acknowledgement] answers a different question. The gateway’s optional {bpref "notification-backend-refinement"}[build notifications] report terminal decisions.
 
 See the {ref "system-architecture"}[deployment diagrams] for one host, remote evaluators and builders, and replicated databases. The {ref "semantics"}[publication diagram] traces the evidence behind an answer.
 

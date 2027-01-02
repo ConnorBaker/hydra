@@ -124,10 +124,6 @@ section AuthorityCuts
 
 variable {Allocation Context Operation Claimant Claim Work Resource Quantity : Type*}
 
-local notation "Authority" => ProposalRetirement.State Allocation Context Operation Claimant Claim Work
-local notation "Offer" => Call Operation Claimant (ReservedGrant.Placement Allocation Claim Work)
-local notation "Local" => Caller Operation Claimant (ReservedGrant.Placement Allocation Claim Work)
-
 variable [DecidableEq Allocation] [DecidableEq Operation] [DecidableEq Claimant]
   [DecidableEq Claim] [DecidableEq Work]
 variable [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]
@@ -135,12 +131,14 @@ variable (limit : Context → Resource → Quantity) (charge : Context → Alloc
 variable (authorize eligible :
   Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
 variable [DecidableRel authorize] [DecidableRel eligible]
+variable (state : ProposalRetirement.State Allocation Context Operation Claimant Claim Work)
 
 /-- If an earlier submission won authority, changing policy cannot turn its
 receipt into a withdrawal. A replacement caller can recover the comparison
 with a read, even after losing the retirement response. The hold remains
 charged and the exact dispatch is still the original winner. -/
-public theorem committed_offer_recovers_after_withdrawal (state : Authority) (offer : Offer)
+public theorem committed_offer_recovers_after_withdrawal
+    (offer : Call Operation Claimant (ReservedGrant.Placement Allocation Claim Work))
     (assignment : Authorized.Assignment) (missing : ProposalRetirement.lookup state offer = none)
     (ready : state.authority.reservation.admissible limit charge authorize eligible
       (ReservedGrant.State.reservationProposal offer.key offer.request))
@@ -148,7 +146,7 @@ public theorem committed_offer_recovers_after_withdrawal (state : Authority) (of
     (permitted : Bool) :
     let committed := (ProposalRetirement.submit limit charge authorize eligible state offer).2
     let retirement := ProposalRetirement.retire committed offer permitted
-    let localCaller : Local := ⟨offer, none⟩
+    let localCaller := Caller.mk offer none
     let recovered := localCaller.observe offer (.ok (ProposalRetirement.lookup retirement.2 offer) : Read Unit)
     recovered.resolution = some (.comparison (.granted assignment)) ∧
       retirement.2.authority.reservation = { state.authority.reservation with
@@ -165,7 +163,8 @@ public theorem committed_offer_recovers_after_withdrawal (state : Authority) (of
 /-- If withdrawal wins authority, a later read of the fence settles the
 pending obligation even after a lost retirement response. A separately keyed
 alternative can win, and the old operation stays fenced under later policy. -/
-public theorem withdrawn_offer_unblocks_alternative (state : Authority) (old replacement : Offer)
+public theorem withdrawn_offer_unblocks_alternative
+    (old replacement : Call Operation Claimant (ReservedGrant.Placement Allocation Claim Work))
     (oldMissing : ProposalRetirement.lookup state old = none)
     (replacementMissing : ProposalRetirement.lookup state replacement = none)
     (sameGeneration : replacement.key = old.key)
@@ -176,7 +175,7 @@ public theorem withdrawn_offer_unblocks_alternative (state : Authority) (old rep
     (assigned : (state.authority.completion.authority.assign
       replacement.key replacement.request.expected).1 = some assignment) :
     let withdrawn := (ProposalRetirement.retire state old true).2
-    let localCaller : Local := ⟨old, none⟩
+    let localCaller := Caller.mk old none
     let lost := localCaller.observe old (.error () : Read Unit)
     let recovered := lost.observe old (.ok (ProposalRetirement.lookup withdrawn old) : Read Unit)
     let next := ProposalRetirement.submit limit charge authorize eligible withdrawn replacement

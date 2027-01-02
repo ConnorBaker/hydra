@@ -1,3 +1,5 @@
+import Batteries.Tactic.OpenPrivate
+import HydraFoundation.Distinct
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistryLaws.Execution.ReleaseValidator
 import HydraRegistryLaws.StandingEvaluation.Release
@@ -308,6 +310,123 @@ private def missingFirst : Release.Read := fun a => if a == first then none else
 #guard replay reversed full (fun a _ => a != first) missingFirst == some [(later, [(x, 5), (y, 6)])]
 #guard replay reversed full (fun _ _ => false) (fun _ => none) == some []
 #guard replay {reversed with batches := reversed.batches ++ reversed.batches} == replay assembly
+
+-- Pin segmented names and registrations. Despite the reversed manifest, batches
+-- and scan, both rank-4 ties survive in policy order. These are finite observations,
+-- not evidence that an external provider supplied the complete history or graph.
+private def rowsAtRetry := [(["a.b"], receipt lib 3), (["a", "b"], receipt app 4)]
+private def ties := [(first, rowsAtFirst), (retry, rowsAtRetry)]
+
+-- Exercise both sides of the receipt-index cutoff. A misleading first
+-- copy has the right key but wrong artifact. Additional scans lack any
+-- matching registration; an expanded roster must not change the ties.
+#guard [5, 6].all fun extra =>
+  let more := (List.range extra).map fun i => (("peer", i, 0), src, 7)
+  let m := {expected with candidates := expected.candidates ++ more}
+  let packets : Release.Assembly := {reversed with
+    manifest.candidates := m.candidates.reverse
+    batches := ⟨revision, ⟨"registry", [badReceipt]⟩⟩ :: reversed.batches}
+  let run := Release.Assembly.validate m earlier approved cut original revision
+  let duplicate := {packets with manifest.candidates := (first, src, 4) :: packets.manifest.candidates}
+  run packets == some ties && (run {packets with batches := reversed.batches}).isNone &&
+    (run duplicate).isNone
+
+section
+open private context Registry.check_iff checkedContext Joint.candidates_eq
+  from HydraRegistryLaws.Execution.ReleaseValidator
+open private Release.Assembly.validate_eq Release.Assembly.sameInputs Release.Assembly.coherentAt
+  from HydraRegistryLaws.StandingEvaluation.Release
+
+-- Reduce through the list specifications, not the compiler's hash functions.
+private theorem valid : context expected full := by
+  simp only [context, Bool.and_eq_true, Registry.check_iff, List.allDistinctBy_eq_true_iff_nodup]
+  decide
+
+private theorem assembled :
+    Release.Assembly.validate expected full approved cut original revision reversed = some ties := by
+  rw [Release.Assembly.validate_eq, ite_eq_left, Joint.candidates_eq, valid]
+  · rfl
+  · unfold Release.Assembly.sameInputs Release.Assembly.coherentAt checkedContext
+    simp only [Thunk.get, valid]
+    refine ⟨by decide, by decide, by decide, rfl, rfl, rfl, rfl, rfl, by decide, ?_, by decide⟩
+    intro c
+    exact ⟨fun h => (by decide : reversed.receipts ⊆ full.batches.flatMap Batch.successes) h,
+      fun h => (by decide : full.batches.flatMap Batch.successes ⊆ reversed.receipts) h⟩
+
+-- Read references in receiver order, and resolve only addresses in the supplied view.
+private def references (name : String) : Set String :=
+  {address | address ∈ (reversed.receiver.objects.lookup name).getD []}
+private def installed := reversed.receiver.objects.map Prod.fst
+private def resolveAt (objects : List String) (address : String) : Option String :=
+  if address ∈ objects then some address else none
+
+private def Delivered (a : Attempt) (rs : List (Path × Receipt)) : Prop :=
+  (∃ family, (Joint.constrained expected full (Release.confirmed full approved cut original)).current
+    a (result (scan a)) family ∧ Joint.rows expected full family = rs) ∧
+  (∀ c ∈ reversed.batches, c.revision = ("policy", 17)) ∧ reversed.receiver.cut = ("receiver", 7) ∧
+  Release.Cited full ("journal", 42) original a rs ∧ (∀ row ∈ rs, row.2 ∈ reversed.receipts) ∧
+  usable references (resolveAt installed) {name | name ∈ installed} {"library", "application"}
+
+-- Same receipt count and artifacts. Repeat first's application instead of retry's.
+private def repeated : Release.Assembly := { reversed with batches := [
+  ⟨revision, ⟨"registry", [receipt app 6, receipt app 2, receipt app 2]⟩⟩, ⟨revision, leftBatch⟩] }
+#guard (replay repeated).isNone
+
+private theorem tiedDeliveries :
+    Delivered first rowsAtFirst ∧ Delivered retry rowsAtRetry ∧
+    Release.Assembly.validate expected full approved cut original revision repeated = none := by
+  have checked : ∀ x ∈ full.destination.objects.map Prod.fst,
+      x ∈ installed ∧ reversed.receiver.objects.lookup x = full.destination.objects.lookup x ∧
+      (full.destination.objects.lookup x).getD [] ⊆ installed := by decide
+  -- Every successful reconstruction must deliver every tied winner.
+  have transfer {input : Release.Assembly} {entries a rs}
+      (ok : Release.Assembly.validate expected full approved cut original revision input = some entries)
+      (selected : (a, rs) ∈ ties) :=
+    let winner := (Release.Assembly.winners assembled a rs).mp selected
+    Release.Assembly.received ok ((Release.Assembly.winners ok a rs).mpr winner)
+      references (resolveAt installed) {name | name ∈ installed}
+      (fun x h => (checked x h).1)
+      (fun x h => congrArg (fun ds => {a | a ∈ ds.getD []}) (checked x h).2.1) (by
+        intro _ ha
+        obtain ⟨s, h, edge⟩ := Set.mem_iUnion₂.mp ha
+        exact ite_eq_left ((checked s h).2.2 edge))
+  have deliver {a rs} (selected : (a, rs) ∈ ties) : Delivered a rs := by
+    have ranked : (a, rs) ∈ Joint.validate expected full (Release.confirmed full approved cut original) :=
+      (Release.Assembly.observed assembled).2 ▸ selected
+    obtain ⟨r, family, yes, order⟩ := (Joint.mem_validate expected full _).mp ranked
+    obtain rfl : result (scan a) = r := congrArg Prod.snd (Hydra.Release.Policy.exact_scan yes.1).1
+    obtain ⟨versions, dest, cited, issued, together⟩ := transfer assembled selected
+    have roots : {a | ∃ row ∈ rs, row.2.artifact = a} = {"library", "application"} := by
+      have outputs : ∀ entry ∈ ties,
+          entry.2.map (·.2.artifact) = ["library", "application"] := by decide
+      ext addr
+      rw [Set.mem_ofPred_eq, ← List.mem_map (f := fun row : Path × Receipt => row.2.artifact),
+        outputs _ selected]
+      exact List.mem_cons.trans (or_congr Iff.rfl List.mem_singleton)
+    exact ⟨⟨family, yes, order⟩, versions, dest, cited, issued, roots ▸ together⟩
+  have second : (retry, rowsAtRetry) ∈ ties := .tail _ (.head _)
+  refine ⟨deliver (.head _), deliver second, Option.eq_none_iff_forall_not_mem.mpr ?_⟩
+  intro entries ok
+  obtain ⟨_, _, _, issued, _⟩ := transfer ok second
+  exact (by decide : receipt app 4 ∉ repeated.receipts) (issued (y, receipt app 4) (.tail _ (.head _)))
+
+-- Keep both roots resolvable and runtime accepted; lose only its address resolution.
+private theorem unresolvedRuntime :
+    ¬ usable references (resolveAt ["library", "application"]) {name | name ∈ installed}
+      {"library", "application"} :=
+  not_usable_of_unresolved_root_reference (root := "library") (address := "runtime")
+    (Set.mem_insert _ _) (show "runtime" ∈ ["runtime"] from .head _) rfl
+
+-- Without the joint restriction, even the rank-4 loser needs a journal answer.
+private theorem missingLosingSeal :
+    Release.Assembly.validate expected full (fun _ _ => true) cut missingFirst revision reversed = none := by
+  apply Option.eq_none_iff_forall_not_mem.mpr
+  intro entries ok
+  have required := (Release.Assembly.observed ok).1.2 (first, rowsAtFirst) (by
+    rw [Joint.candidates_eq, valid]; decide)
+  exact Bool.false_ne_true required
+
+end
 
 -- Keep both ranks, every receipt and every address. Removing just the
 -- library edge leaves a locally closed receiver but breaks agreement.

@@ -14,9 +14,7 @@ namespace Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry
 
 open Hydra.Completion Hydra.Evaluator RemoteEvaluationWork DurableQueue
 open Lean (FromJson ToJson)
-
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Config" => PostgresAdmission.Identity.Config
+open Hydra.Sql.Postgres renaming Transaction → Tx
 
 /-- Use only a provisioned turnover ledger without a legacy held
 observer. The dedicated database role must exclude DDL by ordinary writers.
@@ -57,10 +55,12 @@ private def collides (next : GrantCall) (work : Descriptor) (row : String) : IO 
 private def unchanged (snapshot : String) : ResourceReservedPostgres.TurnoverGuard :=
   ⟨"LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;", s!"convert_to(({inventory}), 'UTF8') = {Hydra.Sql.Postgres.sqlUtf8Bytes snapshot}"⟩
 
+variable {ε : Type} {id : JournalAuthority.Id} (source writer : Tx) (c : PostgresAdmission.Identity.Config)
+
 /-- Check the original registration's retained abstention rule, explicit
 retry permission and empty materialization selection. Check for registered
 children independently. A retry instruction needs its own authorization. -/
-public def predecessor (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent) : IO PostgresAdmission.Expected :=
+public def predecessor (intent : JoinedRetry.Intent) : IO PostgresAdmission.Expected :=
   if intent.assignment = 0 then do
     let some item ← PostgresAdmission.Identity.checkedEnrollment source writer c intent.old
       | throw (IO.userError "missing original evaluator enrollment")
@@ -73,9 +73,9 @@ public def predecessor (source writer : Tx) (c : Config) (intent : JoinedRetry.I
     else throw (IO.userError "original evaluator already registered a realization")
   else throw (IO.userError "expected the original evaluator assignment")
 
-private def transaction (source writer : Tx) (c : Config) : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
+private def transaction : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
 
-private abbrev openStore (source writer : Tx) (c : Config) :=
+private abbrev openStore :=
   ResourceReservedPostgres.reopen (transaction source writer c) c.pool c.limits c.pin.identity
 
 private structure Citation where
@@ -103,11 +103,10 @@ public structure Provenance (intent : JoinedRetry.Intent) where
   candidate : (intent.successor failure.failure.val.descriptor).map (intent.call ∘ Prod.snd) =
     .ok successor
 
-private def origin (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
-    (item : PostgresAdmission.Expected) : String :=
+private def origin (intent : JoinedRetry.Intent) (item : PostgresAdmission.Expected) : String :=
   PostgresAdmission.Enrollment.encode (PostgresAdmission.Identity.scope source writer c) intent.old item
 
-private def encodeCitation (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
+private def encodeCitation (intent : JoinedRetry.Intent)
     (item : PostgresAdmission.Expected) (prior : Descriptor) (evidence : Seal) : Except String ByteArray := do
   unless evidence.call == intent.old && evidence.assignment == intent.assignment && evidence.descriptor == prior do
     throw "turnover evidence belongs to another evaluator grant"
@@ -146,7 +145,7 @@ private instance : DecidableEq Seal := fun a b => by
 /-- Admit a citation for the proposed successor only if the cold reader
 reconstructs the entire inspected seal under the same enrollment. This checks
 representation, assuming independent authentication of the observation. -/
-public def cite (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
+public def cite (intent : JoinedRetry.Intent)
     (item : PostgresAdmission.Expected) (evidence : Seal) (next : GrantCall) : Except String ByteArray := do
   let prior ← NamedCapacity.interpret intent.old.request.descriptor
   let raw ← encodeCitation source writer c intent item prior evidence
@@ -159,7 +158,7 @@ public def cite (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
 /-- Recover the exact joined predecessor and successor after checking the
 original enrollment and both grant receipts. The retained record belongs
 to the trusted history of the protected ledger. -/
-public def recover (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent) : IO (Option (Provenance intent)) := do
+public def recover (intent : JoinedRetry.Intent) : IO (Option (Provenance intent)) := do
   let item ← predecessor source writer c intent
   let prior ← IO.ofExcept (NamedCapacity.interpret intent.old.request.descriptor)
   let next ← IO.ofExcept (successor intent prior)
@@ -168,7 +167,7 @@ public def recover (source writer : Tx) (c : Config) (intent : JoinedRetry.Inten
   let evidence ← IO.ofExcept (decodeCitation intent prior (origin source writer c intent item) next.val next.property raw)
   return some evidence.val
 
-private def transfer (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
+private def transfer (intent : JoinedRetry.Intent)
     (item : PostgresAdmission.Expected) (evidence : Seal) (next : GrantCall) : IO Bool := do
   unless (← predecessor source writer c intent) = item do return false
   let citation ← IO.ofExcept (cite source writer c intent item evidence next)
@@ -182,7 +181,7 @@ private def transfer (source writer : Tx) (c : Config) (intent : JoinedRetry.Int
 registration. The caller authenticates the instruction and whole-attempt
 quiescence independently. A cold reply requires this exact same-transaction
 record. It repeats no turnover or physical evidence check. -/
-public def run {id : JournalAuthority.Id} (source writer : Tx) (c : Config) (route : Protected ε id)
+public def run (route : Protected ε id)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (intent : JoinedRetry.Intent)
     (authorize : JoinedRetry.Intent → Seal → Bool) : IO JoinedRetry.Result := do
   let item ← predecessor source writer c intent
@@ -215,13 +214,13 @@ public def dispatch {r : HeldRound.Role} {pin : LedgerLineage}
     (row : HeldRound.Grant r pin) : GrantRecovery.Dispatch UInt64 UInt64 String :=
   ⟨row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩
 
-private def transaction (source writer : Tx) (c : Config) : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
+private def transaction : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
 
 /-- Visit a single explicit successor of the original headless registration.
 Historical receipt recovery, route selection and the current charged
 dispatch each gate the visit. A true result reports a completed visit.
 Physical Start still uses the protected endpoint and its replay semantics. -/
-public def visit (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def visit (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (intent : JoinedRetry.Intent)
     (row : HeldRound.Grant (role routes) c.pin) : IO Bool := do
   let some history ← recover source writer c intent | return false
@@ -259,7 +258,7 @@ public def sealedJoined (evidence : Seal) : Bool :=
 /-- Compete with Begin on the selected journal, then reread the exact
 attributed terminal. A lost or conflicting fence reply cannot authorize a
 release. If Begin won, require the whole-execution check independently. -/
-public def confirm {id : JournalAuthority.Id} (route : Protected ε id)
+public def confirm (route : Protected ε id)
     (work : Descriptor) (authority : work.authority = id.val)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (call : GrantCall) (assignment : Authorized.Assignment) : IO (Option Evidence) := OptionT.run do
@@ -281,13 +280,13 @@ public inductive Result where
   | retired (evidence : Evidence)
       (decision : { d : Authorized.ResolveResult // d = .committed ∨ d = .alreadyCommitted }) (released : Bool)
 
-private def transaction (source writer : Tx) (c : Config) : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
+private def transaction : Tx := PostgresAdmission.Identity.enrolledLedger source writer c
 
 /-- Cancel the exact explicitly retried assignment when the operator
 authorizes cancellation and the producer boundary confirms retirement.
 The original request may remain held if the decision changed or a reply
 was lost. A cold cancel can finish release after losing its original reply. -/
-public def cancel (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def cancel (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (authorized : GrantCall → Authorized.Assignment → IO Bool)
     (intent : JoinedRetry.Intent) (row : HeldRound.Grant (role routes) c.pin) : IO Result := do
   let some history ← recover source writer c intent | return .refused

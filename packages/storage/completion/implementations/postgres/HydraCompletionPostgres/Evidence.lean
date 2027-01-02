@@ -315,33 +315,34 @@ public def Activation.install (a : Activation) (pool : ManagedPool) : IO Unit :=
 
 section
 
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-
-private opaque inputRepresentation (_ : Call) : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
+private opaque inputRepresentation (_ : GrantProposal.Call UInt64 UInt64 String) :
+    Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
 
 /-- A protected input admits operations only for its own comparison. -/
-public def Input (call : Call) := (inputRepresentation call).1
+public def Input (call : GrantProposal.Call UInt64 UInt64 String) := (inputRepresentation call).1
 
-public def Input.store {call : Call} (i : Input call) :=
+variable {call : GrantProposal.Call UInt64 UInt64 String}
+
+public def Input.store (i : Input call) :=
   ((inputRepresentation call).2.symm i).store
 
 /-- Reserve this generation. -/
-public def Input.reserve {call : Call} (i : Input call) := i.store.reserve call.key
+public def Input.reserve (i : Input call) := i.store.reserve call.key
 /-- Submit the bound comparison exactly. -/
-public def Input.grant {call : Call} (i : Input call) := i.store.grant call.key call.operation call.request
+public def Input.grant (i : Input call) := i.store.grant call.key call.operation call.request
 /-- Observe the original comparison receipt. -/
-public def Input.receipt {call : Call} (i : Input call) := i.store.lookupGrantReceipt call.key call.operation call.request
+public def Input.receipt (i : Input call) := i.store.lookupGrantReceipt call.key call.operation call.request
 /-- Observe the dispatch for this generation. -/
-public def Input.dispatch {call : Call} (i : Input call) := i.store.dispatch call.key
+public def Input.dispatch (i : Input call) := i.store.dispatch call.key
 /-- The winner or terminal assignment of this input's generation. -/
-public def Input.authority {call : Call} (i : Input call) := i.store.authority call.key
+public def Input.authority (i : Input call) := i.store.authority call.key
 /-- The historical decision bytes at this input's generation. -/
-public def Input.read {call : Call} (i : Input call) := i.store.read call.key
+public def Input.read (i : Input call) := i.store.read call.key
 /-- Membership of this generation and assignment in the charged slots. -/
-public def Input.held {call : Call} (i : Input call) (assignment : Authorized.Assignment) : IO Bool :=
+public def Input.held (i : Input call) (assignment : Authorized.Assignment) : IO Bool :=
   return (← i.store.held).contains (call.key, assignment)
 
-private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call)
+private def Activation.guards (a : Activation) (pool : ManagedPool) (call : GrantProposal.Call UInt64 UInt64 String)
     (input : ByteArray) : IO (String × String × String) := do
   let values ← a.values pool
   let check := s!"DO $activation$ BEGIN
@@ -354,7 +355,7 @@ private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call
   return (check, row, Hydra.Sql.Postgres.sqlBytes input)
 
 /-- Guard every operation by the exact original input and worker activation. -/
-public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : Call)
+public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : GrantProposal.Call UInt64 UInt64 String)
     (input : ByteArray) : IO (Input call) := do
   let (check, row, evidence) ← a.guards pool call input
   let adapter := pool.pool.adapter
@@ -367,7 +368,7 @@ public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : Call)
   return (inputRepresentation call).2 <| representation.2 ⟨adapter.lineage, execute⟩
 
 /-- Retain a single canonical input per destination generation before reservation. -/
-public def Activation.retain (a : Activation) (pool : ManagedPool) (call : Call)
+public def Activation.retain (a : Activation) (pool : ManagedPool) (call : GrantProposal.Call UInt64 UInt64 String)
     (input : ByteArray) : IO (Input call) := do
   let (check, row, evidence) ← a.guards pool call input
   let adapter := pool.pool.adapter

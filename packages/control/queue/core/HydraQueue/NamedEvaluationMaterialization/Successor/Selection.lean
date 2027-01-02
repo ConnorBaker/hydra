@@ -76,12 +76,10 @@ def extendsPrefix (decode : Decode) (rule : Rule) (old work : Descriptor)
       suffix.reports.size = 1) &&
     suffix.terminal.all (fun marker => decide (marker.outcome = .completed))
 
-local notation "Row" => Journal.ReportAt (Iets.Report × String)
-
 /-- Cite the successor's actual operation, assignment, source and raw
 line. Keep the original binding and grant as separate bridge evidence. -/
 def citation (render : Render) (policy : ByteArray) (rule : Rule)
-    (original : Grant) (successor : GrantCall) (work : Descriptor) (row : Row)
+    (original : Grant) (successor : GrantCall) (work : Descriptor) (row : Journal.ReportAt (Iets.Report × String))
     (job : Iets.Job) : Except String ByteArray := do
   let report : ReportMaterialization.AcceptedReport GrantCall ByteArray String :=
     ⟨work.attempt, ⟨successor, work.source, work.authority⟩, row.ordinal, rule.name, job⟩

@@ -265,12 +265,13 @@ supporting reason in the standing policy has expired by `now`:
 - If all supporting reasons for `work` have expired by `now`, a delayed batch
   record leaves `(key, occ)` pending with no fabricated acknowledgement, yet
   removes `work` from the live `owing policy (journal.record batch) now` relation.
-- Otherwise, some supporting reason remains live past `now`, and on a maximal
+- Otherwise, some reason has not yet expired (it may not be open). On a maximal
   execution under explicit fairness and a qualifying first-fit registration
   window, request `key` reaches its first eligible winning visit, selects an
   offered alternative, prepares the exact candidate, settles the caller with
-  `.granted 0`, and retains live `records`, `pendingDispatch`, and `held`
-  prior to every terminal cut. -/
+  `.granted 0`, and exhibits `records`, `pendingDispatch` and `held` at that
+  response. The observed cycle starts before any terminal cut. Identifying
+  the policy work, occurrence and watch is the caller's obligation. -/
 public theorem class_resolution_or_fulfillment
     {Occurrence Work : Type*}
     (policy : Policy Occurrence Work)

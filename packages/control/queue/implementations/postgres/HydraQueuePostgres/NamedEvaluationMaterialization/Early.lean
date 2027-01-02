@@ -15,25 +15,25 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Early
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
 open ReportMaterialization (observeJob)
 open RealizationHandoff (SelectedIntent)
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open ResourceReservedPostgres.Decision (Call)
 
-local notation "Config" => PostgresAdmission.Identity.Config
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+variable {ε : Type} (source writer : Tx) (c : PostgresAdmission.Identity.Config)
 
 /-- One pinned selection for this ordinary ledger. -/
-public def policy (c : Config) (rule : Rule) : Scope :=
+public def policy (rule : Rule) : Scope :=
   ⟨c.pin, c.pool, c.limits, .ordinary, (Lean.toJson ("first-report-v1", rule)).compress.toUTF8⟩
 /-- Check the evaluator source, roster and caller enrollment on each checkpoint transaction. -/
-public def ledger (source writer : Tx) (c : Config) : Tx :=
+public def ledger : Tx :=
   PostgresAdmission.Identity.enrolledLedger source writer c
 /-- Provision one first-report observer before admitting the evaluation. -/
-public def install (source writer : Tx) (c : Config) (rule : Rule) : IO Unit := do
+public def install (rule : Rule) : IO Unit := do
   (PostgresAdmission.Identity.scope source writer c).binding.verify
   unless JournalAuthority.valid rule.authority && Profiles.validKey rule.profile &&
       rule.placements.size == 1 do throw (IO.userError "expected one protected evaluation selection")
   provision (ledger source writer c) (policy c rule)
 /-- Read the checkpoint without assuming the evaluation remains held. -/
-public def cursor (source writer : Tx) (c : Config) (rule : Rule) (g : Grant) : IO Position :=
+public def cursor (rule : Rule) (g : Grant) : IO Position :=
   position (ledger source writer c) (policy c rule) g
 
 /-- Classify one positive row at a supplied checkpoint frontier. The
@@ -61,13 +61,13 @@ public def classify (g : Grant) (rule : Rule) (render : Render) (page : Page) :
     Except String SelectedIntent := classifyAt 0 g rule render page
 /-- Request the original child under the same source and allocator check
 as the registration reads. Never provision a missing registry. -/
-public def ensure (source : Tx) (c : Config) (item : SelectedIntent) :
+public def ensure (item : SelectedIntent) :
     IO Hydra.Realization.Registration.Result :=
   PostgresRealizationRegistration.ensureUsing (PostgresAdmission.Identity.sourceTx source c) item
 
 /-- Recover the registered evaluator and the retained assignment with its
 original policy before polling. -/
-public def prepareAgainst (source writer : Tx) (c : Config) (rule : Rule) (state : Scope) (g : Grant)
+public def prepareAgainst (rule : Rule) (state : Scope) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor := do
   discard <| IO.ofExcept (NamedEvaluationConsumer.Postgres.select #[.bound route] g.call g.assignment)
   let work ← IO.ofExcept g.work
@@ -81,12 +81,12 @@ public def prepareAgainst (source writer : Tx) (c : Config) (rule : Rule) (state
   return work
 
 /-- Check the ordinary, same-source first-report policy before polling. -/
-public def prepare (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
+public def prepare (rule : Rule) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor :=
   prepareAgainst source writer c rule (policy c rule) g route
 
 /-- Decode one charged offer and compare the pinned worker configuration. -/
-public def validateOffer (c : Config) (rule : Rule) (item : SelectedIntent) :
+public def validateOffer (rule : Rule) (item : SelectedIntent) :
     IO (LiveAdmission.Placement UInt64 UInt64 String) := do
   let #[placement] := rule.placements | throw (IO.userError "expected one placement")
   let #[offer] ← (PostgresEnrollment.Entry.realization item).offers c.limits | throw (IO.userError "missing attributed offer")
@@ -101,14 +101,14 @@ public def validateOffer (c : Config) (rule : Rule) (item : SelectedIntent) :
   return offer
 
 /-- Require a confirmed first-generation key on the selected realization source. -/
-public def confirm (source : Tx) (c : Config) (item : SelectedIntent) : IO Key := do
+public def confirm (item : SelectedIntent) : IO Key := do
   let .registered key ← ensure source c item | throw (IO.userError "unconfirmed original child")
   unless firstRealization ≤ key.request && key.generation == 0 do throw (IO.userError "unexpected child key")
   return key
 
 /-- Ordinary delivery requires an existing registration after seal or
 prior progress, even before the replay. -/
-public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : Config)
+public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : PostgresAdmission.Identity.Config)
     (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool := do
   let p ← position tx state g
   let row : Range := ⟨⟨0, none⟩, {page with terminal := none}⟩
@@ -121,20 +121,18 @@ public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : Config)
   return p.next == 0
 
 /-- Check the checkpoint and child on the ordinary ledger and source. -/
-public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (item : SelectedIntent) (page : Page) : IO Bool :=
+public def needsAppend (rule : Rule) (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool :=
   needsAppendUsing (ledger source writer c) (policy c rule) source c g item page
 private def predecessor (needed : Bool) : Option Position := if needed then some ⟨0, none⟩ else none
 /-- Read back the exact original bytes of the first row. This deliberately
 asks only about that row, independently of any later terminal marker. -/
-public def retained (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (page : Page) : IO (Option Position) :=
+public def retained (rule : Rule) (g : Grant) (page : Page) : IO (Option Position) :=
   readback (ledger source writer c) (policy c rule) g ⟨⟨0, none⟩, {page with terminal := none}⟩
 
 /-- Deliver a single selected first report. A retry reads exactly ordinal
 zero again, including after a missing child receipt or checkpoint reply.
 This action retains the child for admission without dispatching a worker. -/
-public def deliver (source writer : Tx) (c : Config) (rule : Rule) (render : Render) (g : Grant)
+public def deliver (rule : Rule) (render : Render) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO (SelectedIntent × Call) := do
   let (tx, state) := (ledger source writer c, policy c rule)
   let some result ← Delivery.deliverM {

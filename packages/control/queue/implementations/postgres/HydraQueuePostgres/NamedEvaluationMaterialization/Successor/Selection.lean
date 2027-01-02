@@ -20,8 +20,7 @@ open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoi
 open RealizationHandoff (SelectedIntent)
 open ManagedWarm (Link GroupLink Transfer)
 open ResourceReservedPostgres (table)
-
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open ResourceReservedPostgres.Decision (Call)
 
 /-- Provision explicitly on an evaluator ledger already supporting transfers.
 The second immutable record distinguishes completed delivery from repair. -/

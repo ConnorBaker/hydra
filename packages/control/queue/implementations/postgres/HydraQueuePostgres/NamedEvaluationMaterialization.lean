@@ -17,8 +17,6 @@ open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
 open Hydra.Evaluator Checkpoint DurableQueue
 open Lean (fromJson? Json)
 
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-
 /-- The same authorized pool, ledger and selection used on every operation. -/
 public structure Scope where
   /-- Identity obtained from the original reservation authority. -/
@@ -32,14 +30,16 @@ public structure Scope where
   /-- Exact encoded selection policy. -/
   policy : ByteArray
 
-private def pool (scope : Scope) : Except String String := do
+variable (tx : Hydra.Sql.Postgres.Transaction) (scope : Scope) (g : Grant)
+
+private def pool : Except String String := do
   let identity ← PostgresSql.verifyLineage scope.lineage table "invalid report ledger"
   let w := HeldPage.window scope.lineage scope.pool scope.limits 0 0 scope.mode
   return s!"p.singleton AND uuid_send(p.lineage) = {Hydra.Sql.Postgres.sqlBytes identity} AND p.binding = {Hydra.Sql.Postgres.sqlBytes w.binding}"
 
 /-- Install once on the named ledger. Normal reads and writes never recreate
 tables or acquire a new policy. Protect this history together with the pool. -/
-public def provision (tx : Tx) (scope : Scope) : IO Unit := do
+public def provision : IO Unit := do
   let guard ← IO.ofExcept (pool scope)
   Hydra.Sql.checkReply tx s!"
     CREATE TABLE {table}.report_policy (singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL, binding bytea NOT NULL, policy bytea NOT NULL);
@@ -62,11 +62,11 @@ public def provision (tx : Tx) (scope : Scope) : IO Unit := do
       IF NOT FOUND THEN RAISE EXCEPTION 'missing named pool or changed binding'; END IF;
     END $install$; SELECT 'installed'" "installed" "unconfirmed checkpoint installation"
 
-private def key (g : Grant) := s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
-private def atKey (g : Grant) (qualifier : String) :=
+private def key := s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
+private def atKey (qualifier : String) :=
   s!"({qualifier}.request_id, {qualifier}.generation, {qualifier}.operation) = ({key g})"
 
-private def exact (scope : Scope) (g : Grant) : Except String String := do
+private def exact : Except String String := do
   let guard ← pool scope
   let _ ← g.work
   return s!"EXISTS (SELECT 1 FROM {table}.pool p JOIN {table}.report_policy b
@@ -81,7 +81,7 @@ private def marker (p : Position) : String × String :=
   | none => ("NULL", "NULL")
   | some m => (toString m.reportCount, Hydra.Sql.Postgres.sqlBytes (IetsJournal.encodeTerminal m.outcome))
 
-private def cursorAt (g : Grant) (before : Position) : String :=
+private def cursorAt (before : Position) : String :=
   let (prior, previous) := marker before
   s!"{atKey g "c"} AND c.frontier = {before.next}
     AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}"
@@ -94,14 +94,14 @@ public def canonical (r : Range) : Bool :=
   r.page.reports.all (fun row =>
     decide ((IetsJournal.decodeReport row.report.2.toUTF8).toOption = some row.report))
 
-private def validate (g : Grant) (r : Range) : Except String Unit := do
+private def validate (r : Range) : Except String Unit := do
   unless r.page.reports.size ≤ 256 && canonical r && r.valid (← g.work) do throw "invalid report checkpoint range"
 
 /-- Observe the provisioned report format and column permissions on the
 actual write route. The original schema supports ordinal-zero readback
 but lacks the name bytes and generated predecessor used by new appends.
 Assume a protected, unchanged schema and writer across the later effects. -/
-public def writerStatement (scope : Scope) (g : Grant) : Except String String := do
+public def writerStatement : Except String String := do
   let guard ← exact scope g
   return s!"SELECT 'appendable' WHERE {guard} AND current_setting('transaction_read_only') = 'off'
     AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
@@ -119,12 +119,12 @@ public def writerStatement (scope : Scope) (g : Grant) : Except String String :=
 
 /-- Refuse an unsupported ledger before requesting a child registration
 when a new report row is needed. Replay skips the report writer check. -/
-public def preflight (tx : Tx) (scope : Scope) (g : Grant) (needed : Bool) : IO Unit := do
+public def preflight (needed : Bool) : IO Unit := do
   if needed then
     let sql ← IO.ofExcept (writerStatement scope g)
     unless (← tx sql false) == "appendable" do throw (IO.userError "unsupported report checkpoint writer")
 
-private def winner (g : Grant) :=
+private def winner :=
   s!"PERFORM FROM {table}.recoverable_requests
        WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}
          AND winning_operation = {g.call.operation} FOR UPDATE;"
@@ -139,8 +139,7 @@ private def ticket (page : Page) (citation : ByteArray) := Hydra.Sql.Postgres.sq
 /-- Recover an open selection across a later seal. Compare the full open
 ticket before dropping that marker. Missing columns on old, read-only
 histories give no ticket. This observation alone never authorizes a write. -/
-public def originalPage (tx : Tx) (scope : Scope) (g : Grant) (page : Page)
-    (citation : ByteArray) : IO Page := do
+public def originalPage (page : Page) (citation : ByteArray) : IO Page := do
   if page.terminal.isNone then return page
   let guard ← IO.ofExcept (exact scope g)
   let earlier := {page with terminal := none}
@@ -152,8 +151,7 @@ public def originalPage (tx : Tx) (scope : Scope) (g : Grant) (page : Page)
 /-- Accept before external registration. Only the current winner can
 create a ticket. An existing ticket admits only its exact replay, even
 when the producer has since been replaced. The frontier stays put. -/
-public def acceptStatement (scope : Scope) (g : Grant) (r : Range)
-    (citation : ByteArray) : Except String String := do
+public def acceptStatement (r : Range) (citation : ByteArray) : Except String String := do
   validate g r
   let guard ← exact scope g
   let value := ticket r.page citation
@@ -167,14 +165,13 @@ public def acceptStatement (scope : Scope) (g : Grant) (r : Range)
     END $accept$; SELECT 'accepted'"
 
 /-- A completed replay needs only the existing receipt and readback. -/
-public def accept (tx : Tx) (scope : Scope) (g : Grant) (before : Option Position)
-    (page : Page) (citation : ByteArray) : IO Unit := do
+public def accept (before : Option Position) (page : Page) (citation : ByteArray) : IO Unit := do
   preflight tx scope g before.isSome
   if let some p := before then
     let sql ← IO.ofExcept (acceptStatement scope g ⟨p, page⟩ citation)
     unless (← tx sql false) == "accepted" do throw (IO.userError "unconfirmed report acceptance")
 
-private def updateWith (scope : Scope) (g : Grant) (r : Range) (citation : Option ByteArray) : Except String String := do
+private def updateWith (r : Range) (citation : Option ByteArray) : Except String String := do
   let (fence, pending) := match citation with
     | none => (s!"{winner g} IF NOT FOUND THEN RAISE EXCEPTION 'stale report producer'; END IF;", "c.pending IS NULL")
     | some bytes => ("", s!"c.pending = {ticket r.page bytes}")
@@ -195,12 +192,11 @@ private def updateWith (scope : Scope) (g : Grant) (r : Range) (citation : Optio
     END $append$; SELECT 'advanced'"
 
 /-- Unselected reports and marker-only updates require the live winner. -/
-public def update (scope : Scope) (g : Grant) (r : Range) : Except String String :=
+public def update (r : Range) : Except String String :=
   updateWith scope g r none
 
 /-- Consume the exact accepted ticket after the destination receipt. -/
-public def finish (tx : Tx) (scope : Scope) (g : Grant) (before : Option Position)
-    (page : Page) (citation : ByteArray) : IO Unit := do
+public def finish (before : Option Position) (page : Page) (citation : ByteArray) : IO Unit := do
   if let some p := before then
     let r : Range := ⟨p, page⟩
     IO.ofExcept (validate g r)
@@ -211,7 +207,7 @@ public def finish (tx : Tx) (scope : Scope) (g : Grant) (before : Option Positio
 the frontier in one transaction. The caller must have obtained the required
 realization receipts before attempting this step. Never infer rollback from
 an error returned by the transaction client. -/
-public def append (tx : Tx) (scope : Scope) (g : Grant) (r : Range) : IO Unit := do
+public def append (r : Range) : IO Unit := do
   IO.ofExcept (validate g r)
   let sql ← IO.ofExcept (update scope g r)
   let result ← tx sql false
@@ -224,7 +220,7 @@ public structure Snapshot where
   /-- Exact ordinal and original bytes in ascending order. -/
   rows : Rows
 
-private def snapshotQuery (scope : Scope) (g : Grant) (condition : String) (withPending := false) : Except String String := do
+private def snapshotQuery (condition : String) (withPending := false) : Except String String := do
   let guard ← exact scope g
   let snapshot := s!"json_build_array(coalesce(c.frontier::text,'0'), c.total::text, encode(c.outcome,'hex'),
       coalesce((SELECT json_agg(json_build_array(r.ordinal::text, encode(r.report,'hex')) ORDER BY r.ordinal)
@@ -233,15 +229,15 @@ private def snapshotQuery (scope : Scope) (g : Grant) (condition : String) (with
   return s!"SELECT {result} FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKey g "c"} WHERE {guard}"
 
 /-- Restrict a protected checkpoint read to the requested half-open range. -/
-public def statement (scope : Scope) (g : Grant) (start stop : Nat) : Except String String :=
+public def statement (start stop : Nat) : Except String String :=
   snapshotQuery scope g s!"r.ordinal >= {start} AND r.ordinal < {stop}"
 /-- Read the last retained row at the same observation as the cursor.
 This query also works on older checkpoints without a name index. -/
-public def latestStatement (scope : Scope) (g : Grant) : Except String String :=
+public def latestStatement : Except String String :=
   snapshotQuery scope g "r.ordinal = c.frontier - 1"
 /-- Select the earliest retained occurrence for each exact encoded name.
 The digest only narrows the index search. -/
-public def priorNamesStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String :=
+public def priorNamesStatement (names : Array (List String)) : Except String String :=
   let values := String.intercalate "," (names.toList.map fun name =>
     s!"({Hydra.Sql.Postgres.sqlBytes (Lean.toJson name).compress.toUTF8})")
   snapshotQuery scope g s!"r.ordinal IN (
@@ -274,13 +270,13 @@ public def parse (reply : String) : Except String Snapshot := do
 /-- Inspect the protected selection and latest row in one snapshot.
 Old read-only cursors have no pending column. A missing grant or
 malformed reply is an error, even for a zero frontier. -/
-public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) : IO (Bool × Snapshot) := do
+public def selectionStatus : IO (Bool × Snapshot) := do
   let sql ← IO.ofExcept (snapshotQuery scope g "r.ordinal = c.frontier - 1" true)
   let #[pending, snapshot] ← Hydra.Config.decodeJsonArr "missing scheduled checkpoint status" (← tx sql true)
     | throw (IO.userError "missing scheduled checkpoint status")
   IO.ofExcept do return (← fromJson? pending, ← parse snapshot.compress)
 
-private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) : Except String (Range × ByteArray) := do
+private def decodePending (before : Position) (bytes : ByteArray) : Except String (Range × ByteArray) := do
   let work ← g.work
   let (_, start, rows, terminal, evidence) ← Hydra.Config.parseUtf8Json
     (α := String × Nat × Array (Nat × String) × Option (Nat × String) × String) "invalid selection ticket" bytes
@@ -297,7 +293,7 @@ private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) : 
 /-- Recover one accepted row and its predecessor in one snapshot. The
 caller must still reconstruct the selected intent under the installed
 policy. No ticket means no permission to register a child. -/
-public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) : IO (Option (Range × ByteArray)) := do
+public def pendingSelection : IO (Option (Range × ByteArray)) := do
   let guard ← IO.ofExcept (exact scope g)
   let reply ← tx s!"SELECT json_build_array(json_build_array(c.frontier::text, c.total::text, encode(c.outcome,'hex'), '[]'::json),
       encode(c.pending,'hex')) FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}" true
@@ -309,7 +305,7 @@ public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) : IO (Option (
 
 /-- Check the reconstructed selection against the protected writer.
 Unlike acceptance this comparison cannot install or replace a ticket. -/
-public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citation : ByteArray) : IO Unit := do
+public def checkPending (r : Range) (citation : ByteArray) : IO Unit := do
   preflight tx scope g true
   let guard ← IO.ofExcept (exact scope g)
   Hydra.Sql.checkReply tx s!"SELECT 'matched' FROM {table}.report_cursor c
@@ -317,12 +313,12 @@ public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citat
     "matched" "changed pending selection"
 
 /-- Read the frontier without retrieving the producer history. -/
-public def position (tx : Tx) (scope : Scope) (g : Grant) : IO Position := do
+public def position : IO Position := do
   return (← IO.ofExcept (parse (← tx (← IO.ofExcept (statement scope g 0 0)) true))).position
 
 /-- Recheck an interrupted append on the original grant. A matching range
 can have been supplied by another writer. Mismatch gives no write permission. -/
-public def readback (tx : Tx) (scope : Scope) (g : Grant) (r : Range) : IO (Option Position) := do
+public def readback (r : Range) : IO (Option Position) := do
   IO.ofExcept (validate g r)
   let observed ← IO.ofExcept (parse (← tx (← IO.ofExcept (statement scope g r.before.next r.after.next)) true))
   return if r.matchesAt observed.position observed.rows then some observed.position else none

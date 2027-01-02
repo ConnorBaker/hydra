@@ -26,8 +26,6 @@ open Hydra.Completion Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoi
 open RealizationHandoff (SelectedIntent)
 open ManagedWarm (GroupLink)
 
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-
 namespace Reconcile
 
 private def readOnlyLedgerTx (e : ManagedWarm.Ledger) : Hydra.Sql.Postgres.Transaction :=

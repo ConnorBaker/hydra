@@ -24,8 +24,6 @@ open DurableQueue
 open ManagedWarm (Transfer)
 open ResourceReservedPostgres (table)
 
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-
 /-- Render a `RemoteEvaluationWork.Error` for operator diagnostics. -/
 public def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
   | .invalidDescriptor msg => s!"invalid descriptor: {msg}" | .wrongEndpoint => "wrong endpoint"
@@ -111,7 +109,8 @@ private def recordedWith (l : Transfer grouped) (evidenceLink : Transfer grouped
 private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool := recordedWith l l i r
 
 private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
-    (inventory : ResourceReservedPostgres.TurnoverGuard) (lease : Option String) : Tx := fun sql ro => do
+    (inventory : ResourceReservedPostgres.TurnoverGuard) (lease : Option String) :
+    Hydra.Sql.Postgres.Transaction := fun sql ro => do
   let (g, address, successor) := (r.original, parent r, r.successor.operation)
   l.tx s!"{ResourceReservedPostgres.lock} {inventory.lock}
     {lease.elim "" (GroupEvaluationBudget.Postgres.permitSwap g.call.key g.call.operation successor)}

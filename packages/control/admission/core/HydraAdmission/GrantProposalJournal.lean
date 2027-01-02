@@ -41,21 +41,19 @@ public abbrev Model (OperationId Claimant Descriptor : Type) :=
 
 section
 variable {OperationId Claimant Descriptor : Type}
-local notation "Call" => GrantProposal.Call OperationId Claimant Descriptor
-local notation "State" => GrantProposal.State OperationId Claimant Descriptor
-
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+variable (state : Model OperationId Claimant Descriptor) (call : GrantProposal.Call OperationId Claimant Descriptor)
 
 /-- The disposition of an exact stored call, shared by preparation and
 recovery. Absence is a read result but never a successful preparation. -/
-@[expose, inline] public def Preparation.observe (call : Call) : State → Option Preparation
+@[expose, inline] public def Preparation.observe :
+    GrantProposal.State OperationId Claimant Descriptor → Option Preparation
   | .unprepared => none
   | .pending stored => some (if stored = call then .pending else .conflict)
   | .settled stored receipt => some (if stored = call then .settled receipt else .conflict)
 
 /-- Only replay of a matching binding needs the historical receipt. -/
-@[expose] public def Model.prepare (state : Model OperationId Claimant Descriptor) (call : Call) :
-    Preparation × Model OperationId Claimant Descriptor :=
+@[expose] public def Model.prepare : Preparation × type_of% state :=
   let key := (call.key, call.operation)
   let (outcome, next) := state.record key call.request
   let answer : Preparation := match outcome with
@@ -65,8 +63,7 @@ recovery. Absence is a read result but never a successful preparation. -/
   (answer, next)
 
 /-- Pure `settle` transition via `TwoStageLedger.Keyed.State.acknowledge`. -/
-@[expose] public def Model.settle (state : Model OperationId Claimant Descriptor) (call : Call)
-    (result : ReservedGrant.Result) : Settlement × Model OperationId Claimant Descriptor :=
+@[expose] public def Model.settle (result : ReservedGrant.Result) : Settlement × type_of% state :=
   match result with
   | .grant (.recorded receipt) =>
     let (res, next) := state.acknowledge (call.key, call.operation) call.request receipt
@@ -78,7 +75,8 @@ recovery. Absence is a read result but never a successful preparation. -/
   | _ => (.notRecorded, state)
 
 /-- A settlement readback must match the full call and receipt. -/
-@[expose] public def classifySettled (call : Call) (receipt : GrantRecovery.Receipt) : State → Settlement
+@[expose] public def classifySettled (receipt : GrantRecovery.Receipt) :
+    GrantProposal.State OperationId Claimant Descriptor → Settlement
   | .unprepared => .unknown
   | .pending _ => .conflict
   | .settled stored prior => if stored = call ∧ prior = receipt then .settled else .conflict

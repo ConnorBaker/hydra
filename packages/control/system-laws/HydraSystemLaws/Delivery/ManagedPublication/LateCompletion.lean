@@ -153,11 +153,14 @@ local notation "View" => JobPublication.DestinationObservation Artifact String
 /-- Open positive case, including the fresh cache import and replay after
 loss of the install reply. Each supplied cut is a *required* successful
 observation, not an implication from a successful read. `work` observes all
-Hydra effects of this request (including delayed ones); authority, daemon,
-cache, filesystem, retry and trust correspondence remain external. `lost`
-marks committed effects whose reply was lost and `later` orders cuts of
-that same deployment. Pair with `IndependentReader` on this exact copy to
-require access to one backing release; locator strings are client-local. The two force lookups are alternative probes. -/
+new orchestration work (including delayed submissions), not the receiver's
+import and retention writes. `lost` marks committed effects whose reply
+was lost. `later` orders supplied cuts of the same deployment: `cold` starts
+`HistoricalResult`, not the gateway GET or the return at `a`. Relating the
+intervening IO (including completion of the read before import) to those
+cuts and establishing authority, durability and trust remain external. Pair
+with `IndependentReader` on this exact copy for one backing release; locator
+strings are client-local. The two force lookups are alternative probes. -/
 public def SignedRecovery {Issue : Type} (setup : Setup.Config Issue) (fleet : Setup.FleetHandle)
     (e d : DurableQueue.PostgresAdmission.Identity.Config) (election barrier : Bool)
     (psql nix nixStore : System.FilePath) (profile : Json) (p : PublishedRecovery)
@@ -196,7 +199,8 @@ public def SignedRecovery {Issue : Type} (setup : Setup.Config Issue) (fleet : S
   (∃ a json b, run.verifyRegistration standby.registry.lookup "missing scheduled trigger" "invalid scheduled binding"
      "changed scheduled registration" true a = .ok (raw, json) b) ∧
   SignedCommit worker read workerNix target bundle answer complete signing signed committed ledger ∧
-  [complete, signing, copy.publishing, signed, committed, cold].Pairwise later ∧
+  [complete, signing, copy.publishing, signed, committed, cold, copy.reading,
+    copy.downloaded, copy.installed, retry].Pairwise later ∧
   NativeResult.captureWithClosureIn .named workerNix h r.result.evidence bundle signing =
     .ok (some (r, origin)) copy.publishing ∧
   origin.roots = #[r.result.artifact] ∧ r.closureSha256 = closureSha256 origin.table ∧
@@ -211,8 +215,8 @@ public def SignedRecovery {Issue : Type} (setup : Setup.Config Issue) (fleet : S
     DurablePublication.recover nix ⟨nixStore, cache⟩ client ⟨p.receiver, key, "/nix/store"⟩
       r.result.artifact (some r.closureSha256) (some pub) false y = .ok copy.received copy.downloaded ∧
     reg.ensureWithVerifyOptions key copy.received opts none copy.downloaded = .ok pin t ∧
-    Received p key answer origin reg pin (view t) (roots t) ∧ lost t ∧ later t retry ∧
-    later cold t ∧ work cold t = [] ∧ Winner (ledger t) h r ∧
+    Received p key answer origin reg pin (view t) (roots t) ∧ lost t ∧
+    work cold t = [] ∧ Winner (ledger t) h r ∧
     (∃ text, String.fromUTF8? pin.handle.reference = some text) ∧
     ∃ a' b' x' y' current t' release',
       (∃ w, IO.FS.realPath p.directory w = .ok ⟨p.directory⟩ retry) ∧

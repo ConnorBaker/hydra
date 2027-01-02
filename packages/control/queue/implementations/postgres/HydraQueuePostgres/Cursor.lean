@@ -36,7 +36,6 @@ end Hydra.Controller.DurableQueue.PostgresSql
 namespace Hydra.Controller.DurableQueue.PostgresCursor
 
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres PostgresSql
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 /-- Independent installations for distinct scheduler observations. -/
 public inductive Stream where
@@ -68,20 +67,22 @@ public structure Scope where
   /-- Validate the complete scoped marker. -/
   validate : String → Except String Unit
 
-private def header (s : Scope) : Except String String := do
+variable (tx : Hydra.Sql.Postgres.Transaction) (s : Scope)
+
+private def header : Except String String := do
   let bytes ← verifyLineage s.pin table "invalid cursor ledger"
   unless s.valid do throw "invalid cursor scope"
   return s!"p.singleton AND uuid_send(p.lineage) = {Hydra.Sql.Postgres.sqlBytes bytes} AND p.binding = {Hydra.Sql.Postgres.sqlBytes s.binding}"
 
 /-- Pin one cursor row to its pool and exact scope. -/
-public def guardScope (s : Scope) : Except String String := do
+public def guardScope : Except String String := do
   let guard ← header s
   let k := Hydra.Sql.Postgres.sqlBytes s.key
   return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding AND c.id = sha256({k}) AND c.scope = {k}"
 
 /-- Install the complete roster list once. Normal startup never initializes
 a missing cursor. The digest serves only as an index on the exact scope. -/
-public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Unit := do
+public def provision (stream : Stream) (scopes : Array Scope) : IO Unit := do
   if scopes.isEmpty then throw (IO.userError "missing cursor scopes")
   let inserts ← scopes.mapM fun scope => do
     unless scope.stream = stream do throw (IO.userError "mixed cursor streams")
@@ -99,7 +100,7 @@ public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Uni
 
 /-- Prepare the revision comparison for the exact observed predecessor.
 Only a matching pool and cursor can return a lost comparison. -/
-public def update (s : Scope) (revision : Nat) (before : Option String) (next : String) :
+public def update (revision : Nat) (before : Option String) (next : String) :
     Except String String := do
   let guard ← guardScope s
   s.validate next
@@ -119,18 +120,18 @@ private def answer (reply : String) : Except String Bool :=
   else .error "unconfirmed cursor comparison"
 
 /-- Compare once. An uncertain reply requires observing the cursor again. -/
-public def advance (tx : Tx) (s : Scope) (revision : Nat) (before : Option String) (next : String) : IO Bool := do
+public def advance (revision : Nat) (before : Option String) (next : String) : IO Bool := do
   let sql ← IO.ofExcept (update s revision before next)
   IO.ofExcept (answer (← tx sql false))
 
 /-- A scope match is mandatory even when there is no saved marker. -/
-public def statement (s : Scope) : Except String String := do
+public def statement : Except String String := do
   let guard ← guardScope s
   return s!"SELECT c.revision::text || ':' || coalesce(encode(c.marker, 'hex'), '')
     FROM {table}.{s.stream.relation} c, {table}.pool p WHERE {guard}"
 
 /-- Require a scoped, bounded marker for every positive revision. -/
-public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) := do
+public def snapshot (reply : String) : Except String (Nat × Option String) := do
   let invalid := "missing or malformed cursor"
   let [rev, raw] := reply.splitOn ":" | throw invalid
   let revision ← Hydra.Sql.parseCanonicalNat invalid invalid rev
@@ -142,7 +143,7 @@ public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option 
   return (revision, before)
 
 /-- Recover the marker and capture its revision for this single observer. -/
-public def observe (tx : Tx) (s : Scope) : IO WindowCursor := do
+public def observe : IO WindowCursor := do
   let sql ← IO.ofExcept (statement s)
   let (revision, before) ← IO.ofExcept (snapshot s (← tx sql true))
   return ⟨before, advance tx s revision before, true⟩

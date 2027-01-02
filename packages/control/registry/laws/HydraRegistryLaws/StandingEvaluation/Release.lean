@@ -14,6 +14,8 @@ import all HydraRegistryLaws.Execution.ReleaseValidator
 import all HydraAuthority.AuthorityPromotion
 import all HydraEvaluationSession.Protocol.EvaluationPages
 import all HydraIngestion.Remote
+import Std.Data.HashSet.Lemmas
+import HydraFoundation.Distinct
 
 /-! Projection into an accepted standing scope and recovery of direct release
 citations from a completed evaluator cursor. A preferred release for display
@@ -176,28 +178,50 @@ variable (revision : String × Nat) (input : Assembly)
 /-- All delivered receipts, independently of retries or batch boundaries. -/
 @[expose] public def receipts := Contribution.allReceipts input.batches
 
-/-- Even an empty result needs the right scopes, valid registry,
-closed receiving certificate and complete scan history for every candidate. -/
-public def coherent : Bool :=
-  Hydra.Release.Validator.context m o && decide ((names m).Nodup ∧ names m ≠ []) &&
+private def coherentAt (valid : Thunk Bool) : Bool :=
+  valid.get && decide ((names m).Nodup ∧ names m ≠ []) &&
     m.candidates.all fun row =>
       let s := o.scan row.1
       decide (s.attempt = row.1 ∧ s.source = row.2.1 ∧ o.history row.1 = some s ∧
         names m ⊆ s.coverage)
 
+/-- Even an empty result needs the right scopes, valid registry,
+closed receiving certificate and complete scan history for every candidate. -/
+public def coherent : Bool := coherentAt m o (checkedContext m o)
+
+-- Copies may repeat but cannot change the support of the delivered receipts.
+private def sameSupport {α : Type} (xs ys : List α) := ∀ c, c ∈ xs ↔ c ∈ ys
+private instance {α : Type} [DecidableEq α] [Hashable α] (xs ys : List α) : Decidable (sameSupport xs ys) :=
+  decidable_of_iff (Std.HashSet.ofList xs == Std.HashSet.ofList ys) (by
+    rw [Std.HashSet.beq_iff_equiv, Std.HashSet.equiv_iff_forall_mem_iff]
+    simp only [Std.HashSet.mem_ofList, List.contains_iff_mem, sameSupport])
+
+-- Unlike receipts, a reordered roster must keep multiplicities. For a
+-- duplicate-free original, support and length determine the permutation.
+private def reorder {α : Type} [DecidableEq α] [Hashable α] (xs ys : List α) : Decidable (xs.Perm ys) :=
+  if h : xs = ys then isTrue (h ▸ List.Perm.refl ys)
+  else if unique : ys.allDistinct then
+    decidable_of_iff (xs.length = ys.length ∧ sameSupport xs ys)
+      ⟨fun ⟨len, same⟩ => ((List.subperm_of_subset ((List.allDistinct_eq_true_iff_nodup ys).mp unique)
+        (fun _ mem => (same _).mpr mem)).perm_of_length_le len.le).symm,
+       fun perm => ⟨perm.length_eq, fun _ => perm.mem_iff⟩⟩
+  else inferInstance
 /-- Compare the entire independently admitted roster, not just the displayed row. -/
-private def sameInputs : Prop :=
+private def sameInputs (valid : Thunk Bool) : Prop :=
   (∀ c ∈ input.batches, c.revision = revision ∧ c.batch.scope = m.registry) ∧
   input.manifest.selection.Perm m.selection ∧ input.manifest.candidates.Perm m.candidates ∧
   input.manifest.registry = m.registry ∧ input.journal = cut ∧
   input.manifest.destination = m.destination ∧ input.receiver.cut = m.destination ∧
   o.destination.cut = m.destination ∧ input.receiver.objects.Perm o.destination.objects ∧
-  input.receipts ⊆ o.batches.flatMap Batch.successes ∧ o.batches.flatMap Batch.successes ⊆ input.receipts ∧
-  coherent m o = true
-private instance : Decidable (sameInputs m o cut revision input) := by unfold sameInputs; infer_instance
+  sameSupport input.receipts (o.batches.flatMap Batch.successes) ∧
+  coherentAt m o valid = true
+private instance (valid) : Decidable (sameInputs m o cut revision input valid) := by
+  letI := reorder input.manifest.candidates m.candidates
+  unfold sameInputs
+  infer_instance
 /-- Require a definite citation answer for every otherwise qualifying family.
 Absence of a higher journal cannot promote a lower row. -/
-public def Agrees : Prop := sameInputs m o cut revision input ∧
+public def Agrees : Prop := sameInputs m o cut revision input (checkedContext m o) ∧
   ∀ row ∈ Joint.candidates m o check, (citations o cut read row.1 row.2).isSome
 
 /-- An unknown answer aborts; a negative answer skips only that entry. -/
@@ -209,22 +233,27 @@ private theorem positive_eq {α : Type} {test : α → Option Bool} {xs ys : Lis
   | nil => simp
   | cons x xs ih =>
     rcases h : test x with _ | (_ | _) <;> simp [h, Option.bind_eq_some_iff, ih]
-/-- Rank in the protected manifest order. A failed reconstruction is
-unavailable, distinct from a complete observation with no winners. -/
+/-- Rank in the protected manifest order. Reuse the same context decision
+for coherence and collection; an unavailable reconstruction is not an empty verdict. -/
 public def validate : Option (List (Attempt × List (Path × Receipt))) :=
-  if sameInputs m o cut revision input then
-    (positive (Function.uncurry (citations o cut read)) (Joint.candidates m o check)).map (greatest (rank m ·.1))
+  let valid := checkedContext m o
+  if sameInputs m o cut revision input valid then
+    (positive (Function.uncurry (citations o cut read)) (Joint.candidatesAt m o check valid)).map (Joint.winners m)
   else none
+private theorem validate_eq : validate m o check cut read revision input =
+    if sameInputs m o cut revision input (checkedContext m o) then
+      (positive (Function.uncurry (citations o cut read)) (Joint.candidates m o check)).map (greatest (rank m ·.1))
+    else none := by rw [validate, Joint.winners_eq]; rfl
 variable {m o check cut read revision input} {entries : List (Attempt × List (Path × Receipt))}
 
 /-- Every otherwise qualifying family has a positive or negative journal
 answer at the designated producer cut before rank comparison. -/
 public theorem observed (ok : validate m o check cut read revision input = some entries) :
     Agrees m o check cut read revision input ∧ entries = Joint.validate m o (confirmed o check cut read) := by
-  simp only [validate, Option.ite_none_right_eq_some, Option.map_eq_some_iff, positive_eq, Function.uncurry] at ok
+  simp only [validate_eq, Option.ite_none_right_eq_some, Option.map_eq_some_iff, positive_eq, Function.uncurry] at ok
   obtain ⟨agrees, _, ⟨complete, rfl⟩, rfl⟩ := ok
   refine ⟨⟨agrees, complete⟩, ?_⟩
-  simp only [Joint.validate, Joint.candidates, List.filter_filterMap, Option.filter_filter]; rfl
+  simp only [Joint.validate_eq, Joint.candidates_eq, List.filter_filterMap, Option.filter_filter]; rfl
 
 /-- Preserve the complete constituent witnesses when interpreting all
 deliveries under the standing policy. -/
@@ -239,12 +268,12 @@ public theorem complete (ok : validate m o check cut read revision input = some 
     p.Compatible input.delivery revision ∧
       ∀ a r family, (p.delivered input.delivery).accepts a r family ↔ p.accepts a r family := by
   intro p
-  obtain ⟨batchChecks, _, _, _, _, _, _, _, _, issued, all, _⟩ := (observed ok).1.1
+  obtain ⟨batchChecks, _, _, _, _, _, _, _, _, agree, _⟩ := (observed ok).1.1
   have same (w) : (∃ entry ∈ input.delivery.batches, w ∈ entry.2) ↔ ∃ s ∈ p.batches, w ∈ s := by
     simp only [delivery, p, Joint.constrained, policy, List.mem_map, exists_exists_and_eq_and,
       Set.mem_image, Set.mem_ofPred_eq]
     have eq : (∃ r ∈ input.receipts, r.witness = w) ↔ ∃ r ∈ o.batches.flatMap Batch.successes, r.witness = w :=
-      exists_congr fun _ => and_congr_left fun _ => ⟨fun h => issued h, fun h => all h⟩
+      exists_congr fun c => and_congr_left fun _ => agree c
     simp only [receipts, Contribution.allReceipts, List.mem_flatMap, ← exists_and_right, and_assoc] at eq
     simp only [← exists_and_left]; exact exists_comm.trans (eq.trans exists_comm)
   have support : p.Compatible input.delivery revision :=
@@ -281,7 +310,7 @@ public theorem received (ok : validate m o check cut read revision input = some 
     (∀ row ∈ rows, row.2 ∈ input.receipts) ∧
     AddressedClosure.usable declared resolve available
       {artifact | ∃ row ∈ rows, row.2.artifact = artifact} := by
-  obtain ⟨batchChecks, _, _, _, _, _, dest, _, _, _, all, _⟩ := (observed ok).1.1
+  obtain ⟨batchChecks, _, _, _, _, _, dest, _, _, agree, _⟩ := (observed ok).1.1
   obtain ⟨_, family, yes, order, cited, _⟩ := (winners ok a rows).mp winner
   refine ⟨fun c hc => (batchChecks c hc).1, dest, cited, fun row mem => ?_,
     Joint.received m o (confirmed o check cut read)
@@ -292,15 +321,7 @@ public theorem received (ok : validate m o check cut read revision input = some 
   obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
   obtain ⟨r, hr, eq⟩ := hmem
   change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
-  rw [← eq]; exact all (List.mem_flatMap_of_mem hb hr)
-
-private theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
-    {key : α} {value : β} (unique : (xs.map Prod.fst).Nodup) (member : (key, value) ∈ xs) :
-    xs.lookup key = some value := by
-  obtain ⟨l, r, rfl⟩ := List.mem_iff_append.mp member
-  rw [List.map_append, List.map_cons, List.nodup_append] at unique
-  exact List.lookup_eq_some_iff.mpr ⟨l, r, rfl, fun p h => bne_iff_ne.mpr
-    (unique.2.2 _ (List.mem_map_of_mem h) _ List.mem_cons_self).symm⟩
+  rw [← eq]; exact (agree _).mpr (List.mem_flatMap_of_mem hb hr)
 
 public def Usable (d : Destination) (rows : List (Path × Receipt)) : Prop :=
   AddressedClosure.usable (fun x => {y | y ∈ (d.objects.lookup x).getD []}) some
@@ -311,9 +332,9 @@ private theorem at_receiver {m : Manifest} {o : Observations} {check : Joint.Che
     {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
     (ok : validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries) :
     input.receiver.cut = m.destination ∧ (∀ row ∈ rows, row.2 ∈ input.receipts) ∧ Usable input.receiver rows := by
-  obtain ⟨_, _, _, _, _, _, _, _, perm, _, _, coherent⟩ := (observed ok).1.1
-  simp only [Assembly.coherent, Hydra.Release.Validator.context, closed, Bool.and_eq_true, decide_eq_true_eq] at coherent
-  have distinct : (o.destination.objects.map Prod.fst).Nodup := coherent.1.1.1.2.1; have keys := perm.map Prod.fst
+  obtain ⟨_, _, _, _, _, _, _, _, perm, _, coherent⟩ := (observed ok).1.1
+  have valid := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp coherent).1).1
+  have distinct := (of_decide_eq_true (validInfo m o valid).2.1).1; have keys := perm.map Prod.fst
   have refs : Set.EqOn (fun x => {y | y ∈ (input.receiver.objects.lookup x).getD []})
       (policy m o).destination.references (policy m o).destination.accepted := fun path inside => by
     obtain ⟨⟨key, deps⟩, member, rfl⟩ := List.mem_map.mp (show path ∈ o.destination.objects.map Prod.fst from inside)
@@ -616,7 +637,7 @@ private theorem preview_job {J : Type} [DecidableEq J] {m : Manifest} {p : Previ
   obtain ⟨_, _, eq, _⟩ := List.lookup_eq_some_iff.mp selected
   have hit := (same name (some job)).mp (List.mem_filter.mpr
     ⟨List.mem_map.mpr ⟨bytes, List.mem_of_getElem? atRow, by simp [decoded]⟩, by simp [names, eq]⟩)
-  exact Assembly.lookup_member (by simpa [Function.comp_def] using distinct) (by simpa using hit)
+  exact lookup_member (by simpa [Function.comp_def] using distinct) (by simpa using hit)
 public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M] {m : Manifest} {p : Preview ByteArray J}
     {decode : ByteArray → Option (Path × Option J)} {direct : J → String → Option (String × String)} {success : ByteArray}
     {encode : Source → ByteArray} {producer : String} {epoch : Nat} {id : JournalAuthority.Id}
@@ -646,7 +667,7 @@ public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M]
   rw [found] at read; obtain ⟨_, _, _, _, _, binding, _, _, _, _, agree, _⟩ := complete m direct storage served read
   obtain ⟨dest, issued, usable⟩ := Assembly.at_receiver built selected
   refine ⟨bound, key, candidate, binding, encoded, source, done, by rw [← order]; simp [Joint.rows, Function.comp_def],
-    (mem_greatest.mp ((Assembly.observed built).2 ▸ selected)).2,
+    by rw [(Assembly.observed built).2, Joint.validate_eq] at selected; exact (mem_greatest.mp selected).2,
     dest, usable, fun row member => ?_⟩
   obtain ⟨bytes, job, pos, parsed, output, decl⟩ := cited row member
   obtain ⟨_, roots, available, _⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp usable

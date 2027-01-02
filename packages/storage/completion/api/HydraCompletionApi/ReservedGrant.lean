@@ -66,14 +66,15 @@ variable (authorized eligible :
   Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
 variable [DecidableRel authorized] [DecidableRel eligible]
 
-local notation "Scope" => State Allocation Context OperationId Claimant Claim Descriptor Decision
-local notation "Request" => GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)
+variable (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
+  (key : Key) (operation : OperationId)
+  (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
 
 /-- Only a vacant slot is eligible for reservation. A refusal here is not a
 receipt; once admitted even an unsuccessful comparison must be remembered. -/
-@[expose, inline] public def reserveFresh (state : Scope) (key : Key) (operation : OperationId)
-    (request : Request) (_fresh : state.completion.records (key, operation) = none) :
-    Option (GrantRecovery.Receipt × Scope) :=
+@[expose, inline] public def reserveFresh
+    (_fresh : state.completion.records (key, operation) = none) :
+    Option (GrantRecovery.Receipt × type_of% state) :=
   let reservation := state.reservation.reserve limit charge authorized eligible (reservationProposal key request)
   if reservation.1 then
     let (receipt, next) := state.completion.remember key operation request
@@ -85,8 +86,7 @@ receipt; once admitted even an unsuccessful comparison must be remembered. -/
 
 /-- Record new capacity and dispatch authority together. Recovering a recorded
 operation consults its historical receipt and leaves the current state intact. -/
-@[expose] public def reserveGrant (state : Scope) (key : Key) (operation : OperationId)
-    (request : Request) : Result × Scope :=
+@[expose] public def reserveGrant : Result × type_of% state :=
   let prior := state.completion.records (key, operation)
   if fresh : prior = none then
     match state.reserveFresh limit charge authorized eligible key operation request fresh with
@@ -95,10 +95,6 @@ operation consults its historical receipt and leaves the current state intact. -
   else
     let row := prior.get (Option.isSome_iff_ne_none.mpr fresh)
     (.grant (GrantRecovery.Record.classify row request), state)
-
-variable (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-  (key : Key) (operation : OperationId)
-  (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
 
 /-- In the absence of a receipt, admission performs exactly the ordinary
 comparison. Only its successful assignments consume the reservation. -/
@@ -143,7 +139,7 @@ public theorem replay
 /-- Reusing an operation with a changed placement conflicts even if both
 proposals carry the original claimant. -/
 public theorem operation_conflict
-    {original request : Request}
+    {original request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)}
     (receipt : GrantRecovery.Receipt)
     (recorded : state.completion.records (key, operation) = some ⟨original, receipt⟩)
     (sameClaimant : request.claimant = original.claimant)

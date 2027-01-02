@@ -18,13 +18,11 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
 open RealizationHandoff (SelectedIntent)
 open ManagedWarm (Ledger Link)
-
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open ResourceReservedPostgres.Decision (Call)
 
 namespace Scheduled
 
-local notation "Registry" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
-local notation "Run" => JobsetRunRegistry.Run ByteArray ByteArray
+open JobsetRunRegistry (Registry Run)
 
 /-- The exact submitted trigger in one scope. Keep the entire registry row,
 including placement fields omitted by a typed jobset display. -/
@@ -34,12 +32,12 @@ public structure Trigger where
   /-- Original retry identity. -/
   token : ByteArray
   /-- Original request, launch bytes and allocated attempt. -/
-  run : Run
+  run : Run ByteArray ByteArray
 
 /-- Reopen the dedicated trigger registry without provisioning. Recheck the
 pinned pair and allocation in every source transaction, including Ensure.
 A working ledger is required when opening the handle. -/
-public def registry (e : Ledger) : IO Registry := do
+public def registry (e : Ledger) : IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
   let guarded := PostgresAdmission.Identity.sourceTx e.source e.config
   let stored ← match e.config.allocation with
@@ -51,7 +49,7 @@ public def registry (e : Ledger) : IO Registry := do
 
 /-- A point read must reproduce the full row at the original token before
 any proposal is derived. A trigger retry need not resolve its inputs again. -/
-public def lookup (e : Ledger) (trigger : Trigger) : IO Run := do
+public def lookup (e : Ledger) (trigger : Trigger) : IO (Run ByteArray ByteArray) := do
   unless e.config.scopes.contains trigger.scope do throw (IO.userError "unserved evaluator scope")
   let some run ← (← registry e).lookup trigger.scope.toUTF8 trigger.token | throw (IO.userError "missing scheduled trigger")
   unless run.attempt = trigger.run.attempt ∧ run.request = trigger.run.request ∧
@@ -67,13 +65,13 @@ public def decodePlacement (binding : ByteArray) : Except String (Lean.Json × E
 /-- Look up a scheduled trigger, decode its single placement and verify it against
 the expected placement. -/
 public def lookupPlacement (e : Ledger) (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) : IO (Run × Lean.Json) := do
+    (placement : EvaluationEnrollment.Placement) : IO (Run ByteArray ByteArray × Lean.Json) := do
   let some run ← (← registry e).lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
   let (registration, enrolled) ← IO.ofExcept (decodePlacement run.binding)
   unless enrolled == placement do throw (IO.userError "changed scheduled evaluation placement")
   return (run, registration)
 
-private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : Run) :
+private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : Run ByteArray ByteArray) :
     IO (LiveAdmission.Placement UInt64 UInt64 String) := do
   let _ ← IO.ofExcept (decodePlacement run.binding)
   IO.ofExcept (verifySelections run.binding #[l.rule])
@@ -84,10 +82,11 @@ private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : 
 /-- Reconstruct the first comparison for one protected authority and
 claimant. No evaluator transport or Start capability is needed. -/
 public def proposalAt (l : ManagedWarm.Transfer grouped) (trigger : Trigger) (id : JournalAuthority.Id)
-    (claimant : UInt64) : IO (Call × PostgresAdmission.Expected) := do
+    (claimant : UInt64) : IO (GrantCall × PostgresAdmission.Expected) := do
   let run ← lookup l.evaluator trigger
   let offer ← offerFor l trigger.scope run
-  let call : Call := ⟨⟨run.attempt.invocation, run.attempt.number⟩, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+  let call : GrantCall :=
+    ⟨⟨run.attempt.invocation, run.attempt.number⟩, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
   let work ← IO.ofExcept (PostgresEnrollment.evaluationWork call)
   unless work.authority == id.val && offer.claimant == claimant &&
       work.authority == l.rule.authority && work.profile == l.rule.profile do
@@ -96,13 +95,13 @@ public def proposalAt (l : ManagedWarm.Transfer grouped) (trigger : Trigger) (id
 
 /-- Use the exact protected endpoint selected for subsequent admission. -/
 public def proposal (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (Call × PostgresAdmission.Expected) :=
+    (route : Protected ε id) : IO (GrantCall × PostgresAdmission.Expected) :=
   proposalAt l trigger id route.claimant
 
 /-- Retain the evaluator expectation on its original ledger before ordinary
 admission. This operation neither compares a grant nor starts a producer. -/
 public def enroll (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO Call := do
+    (route : Protected ε id) : IO GrantCall := do
   let (call, original) ← proposal l trigger route
   let e := l.evaluator
   PostgresAdmission.Identity.retain e.source e.writer e.config call original
@@ -112,13 +111,13 @@ public def enroll (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : J
 -- The winner and the independent enrollment still need caller-specific checks.
 @[inline] private def withDecision (l : ManagedWarm.Transfer grouped) (trigger : Trigger)
     (id : JournalAuthority.Id) (claimant : UInt64)
-    (k : Call → PostgresAdmission.Expected → ResourceReservedPostgres.Decision.View → IO α) : IO α := do
+    (k : GrantCall → PostgresAdmission.Expected → ResourceReservedPostgres.Decision.View → IO α) : IO α := do
   let (call, expected) ← proposalAt l trigger id claimant
   let e := l.evaluator; let c := e.config
   k call expected (← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
 
 private def originalWinner (id : JournalAuthority.Id)
-    (call : Call) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View)
+    (call : GrantCall) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View)
     (saved : IO (Option PostgresAdmission.Expected)) (invalid : String) : IO (Option Grant) := do
   if view.winner.isNone then return none
   let item ← saved
@@ -234,7 +233,7 @@ public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
   return #[← IO.ofExcept (Hydra.Config.parseJsonAs (α := UInt64 × Nat) answer)]
 
 private def historicalWinner (e : Ledger) (id : JournalAuthority.Id) (invalid : String)
-    (call : Call) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View) :=
+    (call : GrantCall) (original : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View) :=
   Scheduled.originalWinner id call original view
     (PostgresAdmission.Identity.observeEnrollment e.source e.writer e.config .ordinary call) invalid
 

@@ -38,22 +38,17 @@ private def addForecast (forecast : Forecast) (request : Snapshot.Request) :
 
 private theorem splitMapM_eq {α β γ : Type} (xs : Array α) (f : α → Option (β × γ)) :
     splitMapM xs f = (xs.mapM f).map fun pairs => (pairs.map Prod.fst, pairs.map Prod.snd) := by
-  suffices ∀ (ys : List α) (l : Array β) (r : Array γ),
-      ys.foldlM (fun (l, r) x => do let (a, b) ← f x; return (l.push a, r.push b)) (l, r) =
-        (ys.mapM f).map fun pairs => (l ++ (pairs.map Prod.fst).toArray, r ++ (pairs.map Prod.snd).toArray) by
-    rw [splitMapM, ← Array.foldlM_toList, Array.mapM_eq_mapM_toList, this]
-    cases xs.toList.mapM f <;> simp
-  intro ys; induction ys with
-  | nil => intro l r; simp
-  | cons x ys ih =>
-    intro l r
-    simp only [List.foldlM_cons, List.mapM_cons]
-    cases f x with
-    | none => rfl
-    | some p =>
-      simp only [bind, Option.bind, Option.pure_def]
-      erw [ih]
-      cases ys.mapM f <;> simp
+  simp only [splitMapM, Array.emptyWithCapacity_eq, Array.mapM_eq_foldlM]
+  rw [← Array.toArray_toList (xs := xs)]
+  induction xs.toList using List.reverseRecOn with
+  | nil =>
+    rw [Array.foldlM_empty, Array.foldlM_empty]
+    simp only [Option.pure_def, Option.map_some, Array.map_empty]
+  | append_singleton xs x ih =>
+    rw [← List.push_toArray, Array.foldlM_push, Array.foldlM_push, ih]
+    simp only [← Array.mapM_eq_foldlM]
+    cases xs.toArray.mapM f <;> cases f x <;>
+      simp only [bind, Functor.map, Option.bind, Option.map, Option.pure_def, Array.map_push]
 
 -- Preserve the selected source requests in incumbent order. Keep no lookup
 -- table alive over the planner call.
@@ -141,71 +136,74 @@ public theorem checkProposal_eq (snapshot : Snapshot) (incumbent plan : Snapshot
   · split <;> simp_all
   · simp_all
 
+-- Keep the input membership with the pointwise result. The outer traversal
+-- relates selections to request pairs; the inner one relates whole offers.
 private theorem map_rows {α β : Type} {xs : Array α} {ys : Array β} {f : α → Option β}
-    (ok : xs.mapM f = some ys) : List.Forall₂ (fun x y => f x = some y) xs.toList ys.toList := by
-  have eq := Array.toList_mapM (f := f) (xs := xs)
-  rw [ok] at eq
-  exact List.mapM_eq_some_iff_forall₂.mp eq.symm
-
--- A member of a successfully mapped array comes from an actual input row.
-private theorem origin {α β : Type} {xs : Array α} {ys : Array β} {f : α → Option β}
-    (ok : xs.mapM f = some ys) {b : β} (mem : b ∈ ys.toList) :
-    ∃ a ∈ xs.toList, f a = some b := by
-  obtain ⟨len, relate⟩ := List.forall₂_iff_get.mp (map_rows ok)
-  obtain ⟨⟨i, h⟩, rfl⟩ := List.mem_iff_get.mp mem
-  exact ⟨_, List.get_mem .., relate i (len.symm ▸ h) h⟩
-
-private theorem prepared_rows {c : Comparison} {input} (sent : c.inputs = some input) :
-    ∃ forecast rows, (c.incumbent.selected.mapM fun x => do
-        let r ← c.snapshot.requests.find? (·.id == x.requestId)
-        return (r, ← addForecast forecast r)) = some rows ∧
-      input.2.check = .ok () ∧ input = (rows.map Prod.fst,
-        ⟨c.snapshot.id ++ "/forecast", c.snapshot.resources ++ forecast.dimensions, rows.map Prod.snd⟩) := by
-  obtain ⟨_, built⟩ := c.projected
-  have projected := built.symm.trans sent
-  simp only [project, splitMapM_eq, Snapshot.requestLookup, Array.lookupByKey_eq, bind, Option.map_eq_some_iff,
-    Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at projected
-  obtain ⟨_, _, _, _, _, ⟨_, rows, rfl⟩, _, good, rfl⟩ := projected
-  have lift {x : Except String Unit} {y} (h : x.toOption = some y) : x = .ok () := by
-    cases x <;> cases h; rfl
-  exact ⟨_, _, rows, lift good, rfl⟩
+    (ok : xs.mapM f = some ys) :
+    List.Forall₂ (fun y x => x ∈ xs.toList ∧ f x = some y) ys.toList xs.toList := by
+  apply List.Forall₂.flip
+  refine (List.forall₂_and_left ..).mpr ⟨fun _ h => h, List.mapM_eq_some_iff_forall₂.mp ?_⟩
+  rw [← Array.toList_mapM, ok]; rfl
 
 -- Specification only. The answer is read from the aligned original offers.
 private noncomputable def hardPlan (s : Snapshot) (p : Snapshot.Plan) : Snapshot.Plan :=
   ⟨s.id, p.selected.map fun x =>
     { x with alternative.charges := x.alternative.charges.take s.resources.size }⟩
 
--- Even a reordered subset is feasible on the hard dimensions. Its order is
--- a separate condition of advice, not a premise of the capacity argument.
-private theorem hard_valid {c : Comparison} {p : Snapshot} {reply : Snapshot.Plan}
-    (sent : c.projection = some p) (ok : p.validate reply = .ok ()) :
-    c.snapshot.validate (hardPlan c.snapshot reply) = .ok () := by
-  obtain ⟨⟨_, _⟩, picked, rfl⟩ := Option.map_eq_some_iff.mp sent
-  obtain ⟨forecast, rows, mapped, _, pair⟩ := prepared_rows picked
-  cases pair
+-- Both order and hard feasibility come from the same checked projection.
+-- Feasibility applies even to a reordered subset, independently of order.
+private theorem checkedInputs {c : Comparison} {p : Snapshot} {source : Array Snapshot.Request}
+    (sent : c.inputs = some (source, p)) :
+    p.check = .ok () ∧ p.requests.map Snapshot.Request.id = work c.incumbent ∧
+    source.map Snapshot.Request.id = work c.incumbent ∧ source.toList ⊆ c.snapshot.requests.toList ∧
+    ∀ {reply}, p.validate reply = .ok () → c.snapshot.validate (hardPlan c.snapshot reply) = .ok () := by
+  obtain ⟨_, built⟩ := c.projected
+  have projected := built.symm.trans sent
+  simp only [project, splitMapM_eq, Snapshot.requestLookup, Array.lookupByKey_eq, bind, Option.map_eq_some_iff,
+    Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq, Prod.mk.injEq] at projected
+  obtain ⟨_, _, _, _, _, ⟨rows, mapped, rfl⟩, _, good, rfl, rfl⟩ := projected
   have checked := ((Snapshot.validate_iff_constraints ..).mp c.valid).1
+  -- Truncation recovers each source row's full ordered list of offers.
+  obtain ⟨offers, order⟩ : (∀ row ∈ rows.toList, row.1 ∈ c.snapshot.requests.toList ∧
+      row.1.id = row.2.id ∧ row.1.kind = row.2.kind ∧ row.2.alternatives.toList.map (fun a =>
+        { a with charges := a.charges.take c.snapshot.resources.size }) = row.1.alternatives.toList) ∧
+      (rows.map Prod.snd).map Snapshot.Request.id = work c.incumbent := by
+    simp only [work, ← Array.toList_inj, Array.toList_map, ← List.forall₂_eq_eq_eq (α := String),
+      List.forall₂_map_left_iff, List.forall₂_map_right_iff, ← List.forall₂_and_left]
+    refine (map_rows mapped).imp fun _ _ hit => ?_
+    simp only [addForecast, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at hit
+    obtain ⟨_, r, found, _, ⟨_, charges, rfl⟩, rfl⟩ := hit
+    have mem := Array.mem_def.mp (Array.mem_of_find?_eq_some found)
+    refine ⟨⟨mem, rfl, rfl, ?_⟩, by simpa using Array.find?_some found⟩
+    rw [← List.forall₂_eq_eq_eq, List.forall₂_map_left_iff]
+    refine (map_rows charges).imp fun _ a row => ?_
+    obtain ⟨_, _, applied⟩ := Option.bind_eq_some_iff.mp row.2
+    split at applied; · cases applied
+    cases Option.some.inj applied
+    have width := (c.snapshot.checked_alternatives checked r mem).2 a row.1
+    simp only [← width, Array.take_eq_extract, Array.extract_append_left, Array.extract_size]
+  refine ⟨?_, order, ?_, ?_, ?_⟩
+  · cases h : Snapshot.check _ with
+    | error => rw [h] at good; cases good
+    | ok => rfl
+  · rw [← order, Array.map_map, Array.map_map]
+    exact Array.map_congr_left fun y hy => (offers y (Array.mem_def.mp hy)).2.1
+  · rw [Array.toList_map]
+    exact List.forall_mem_map.mpr fun y hy => (offers y hy).1
+  -- Transfer the validated reply, not the incumbent, to the hard prefix.
+  intro reply ok
   obtain ⟨_, unique, offered⟩ := Snapshot.validate_selections _ _ ok
   rw [Snapshot.validate_iff_constraints, Snapshot.bounded_iff]
   simp only [hardPlan, Array.toList_map, List.map_map, List.forall_mem_map, Function.comp_def, true_and]
   refine ⟨checked, unique, ?_, ?_⟩
   · intro x hx
     obtain ⟨_, hr, id, kind, ha⟩ := offered x hx
-    change _ ∈ (rows.map Prod.snd).toList at hr
     rw [Array.toList_map] at hr
-    obtain ⟨⟨_, _⟩, member, rfl⟩ := List.mem_map.mp hr
-    obtain ⟨_, _, got⟩ := origin mapped member
-    simp only [bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq, Prod.mk.injEq] at got
-    obtain ⟨r, found, _, expanded, rfl, rfl⟩ := got
-    have mem := Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some found)
-    simp only [addForecast, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at expanded
-    obtain ⟨_, charges, rfl⟩ := expanded
-    obtain ⟨a, member, estimate⟩ := origin charges ha
-    obtain ⟨_, _, applied⟩ := Option.bind_eq_some_iff.mp estimate
-    split at applied; · cases applied
-    refine ⟨r, mem, id, kind, ?_⟩
-    have width := (c.snapshot.checked_alternatives checked r mem).2 a member
-    simpa only [← Option.some.inj applied, ← width, Array.take_eq_extract,
-      Array.extract_append_left, Array.extract_size] using member
+    obtain ⟨y, member, rfl⟩ := List.mem_map.mp hr
+    obtain ⟨mem, same, role, charges⟩ := offers y member
+    refine ⟨_, mem, same.trans id, role.trans kind, ?_⟩
+    rw [← charges]
+    exact List.mem_map_of_mem ha
   · intro i
     have keep (xs : Array Nat) : (xs.take c.snapshot.resources.size)[i.val]? = xs[i.val]? := by
       rw [← Array.getElem?_toList, Array.take_eq_extract, Array.toList_extract]
@@ -218,44 +216,13 @@ private theorem hard_valid {c : Comparison} {p : Snapshot} {reply : Snapshot.Pla
 -- A valid answer determines one original alternative per request. The
 -- pair of identifiers is sufficient *only* after full validation.
 private theorem findUnique {α : Type} {xs : Array α} {key : α → String}
-    (unique : (xs.toList.map key).Nodup) {x : α} (member : x ∈ xs.toList) :
+    (unique : (xs.toList.map key).Nodup) {x : α} (member : x ∈ xs) :
     xs.find? (fun y => key y == key x) = some x := by
   cases found : xs.find? (fun y => key y == key x) with
-  | none => exact (Array.find?_eq_none.mp found x (Array.mem_def.mpr member) (by simp)).elim
+  | none => exact (Array.find?_eq_none.mp found x member (beq_self_eq_true _)).elim
   | some y => exact congrArg some (List.inj_on_of_nodup_map unique
-      (Array.mem_def.mp (Array.mem_of_find?_eq_some found)) member (by simpa using Array.find?_some found))
-
--- A projection was checked before dispatch. Its rows and source requests
--- are in work order. The hard snapshot itself need not be in this order.
-private theorem projection_work {c : Comparison} {p : Snapshot} {source : Array Snapshot.Request}
-    (sent : c.inputs = some (source, p)) :
-    p.check = .ok () ∧ p.requests.map Snapshot.Request.id = work c.incumbent ∧
-    source.map Snapshot.Request.id = work c.incumbent ∧ source.toList ⊆ c.snapshot.requests.toList := by
-  obtain ⟨_, rows, mapped, good, eq⟩ := prepared_rows sent
-  cases eq
-  have positions : List.Forall₂ (fun x (y : Snapshot.Request × Snapshot.Request) =>
-      y.1.id = x.requestId ∧ y.2.id = x.requestId) c.incumbent.selected.toList rows.toList := by
-    refine (map_rows mapped).imp fun x y hit => ?_
-    simp only [bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at hit
-    obtain ⟨r, found, _, expanded, rfl⟩ := hit
-    obtain ⟨_, _, eq⟩ := Option.bind_eq_some_iff.mp expanded
-    cases Option.some.inj eq
-    have id : r.id = x.requestId := by simpa using Array.find?_some found
-    exact ⟨id, id⟩
-  refine ⟨good, ?_, ?_, ?_⟩
-  · rw [work, ← Array.toList_inj, Array.toList_map, Array.toList_map, Array.toList_map,
-      eq_comm, ← List.forall₂_eq_eq_eq, List.map_map]
-    exact List.rel_map (fun _ _ hit => hit.2.symm) positions
-  · rw [work, ← Array.toList_inj, Array.toList_map, Array.toList_map, Array.toList_map,
-      eq_comm, ← List.forall₂_eq_eq_eq, List.map_map]
-    exact List.rel_map (fun _ _ hit => hit.1.symm) positions
-  · intro x hx
-    rw [Array.toList_map] at hx
-    obtain ⟨_, mem, rfl⟩ := List.mem_map.mp hx
-    obtain ⟨_, _, hit⟩ := origin mapped mem
-    simp only [bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at hit
-    obtain ⟨_, found, _, _, rfl⟩ := hit
-    exact Array.mem_def.mp (Array.mem_of_find?_eq_some found)
+      (Array.mem_def.mp (Array.mem_of_find?_eq_some found)) (Array.mem_def.mp member)
+      (by simpa using Array.find?_some found))
 
 /-- A dispatched projection is already checked and in the incumbent's order,
 not necessarily in the order of the hard snapshot. -/
@@ -263,7 +230,7 @@ public theorem Comparison.projection_checked {c : Comparison} {p : Snapshot}
     (sent : c.projection = some p) :
     p.check = .ok () ∧ p.requests.map Snapshot.Request.id = c.incumbent.selected.map Snapshot.Selection.requestId := by
   obtain ⟨⟨_, _⟩, built, rfl⟩ := Option.map_eq_some_iff.mp sent
-  have ⟨valid, ids, _⟩ := projection_work built
+  have ⟨valid, ids, _⟩ := checkedInputs built
   exact ⟨valid, ids⟩
 
 -- The source is an ordered restriction, not necessarily a prefix. An offer
@@ -279,9 +246,9 @@ private theorem aligned {s : Snapshot} {p : Snapshot.Plan} {rs : Array Snapshot.
   simp only [work, Array.ext_iff, Array.size_map, Array.getElem_map] at order
   refine ⟨order.1.symm, fun i => ?_⟩
   have lt : i.val < p.selected.size := order.1.symm ▸ i.isLt
-  obtain ⟨r, mem, key, kind, offer⟩ := offers _ (Array.mem_def.mp (Array.getElem_mem lt))
+  obtain ⟨r, mem, key, kind, offer⟩ := offers _ (Array.getElem_mem_toList lt)
   have same := List.inj_on_of_nodup_map (s.checked_requests schema) mem
-    (included (Array.mem_def.mp (Array.getElem_mem i.isLt))) (key.trans (order.2 i lt i.isLt))
+    (included (Array.getElem_mem_toList i.isLt)) (key.trans (order.2 i lt i.isLt))
   subst r
   exact ⟨key, kind, Array.mem_def.mpr offer⟩
 
@@ -296,11 +263,9 @@ private def recover (s : Snapshot) (reply : Snapshot.Plan) (rs : Array Snapshot.
     let x := reply.selected[i.val]'(size ▸ i.isLt)
     rs[i.val].alternatives.find? (·.id == x.alternative.id)
   have source (i : Fin rs.size) : offer i = some ((hardPlan s reply).selected[i.val]'(rows.choose ▸ i.isLt)).alternative := by
-    have chosen := (rows.choose_spec i).2.2
     have unique := (s.checked_alternatives ((Snapshot.validate_iff_constraints ..).mp valid).1 _
-      (included (Array.mem_def.mp (Array.getElem_mem i.isLt)))).1
-    have result := findUnique unique (Array.mem_def.mp chosen)
-    simpa only [hardPlan, Array.getElem_map] using result
+      (included (Array.getElem_mem_toList i.isLt))).1
+    simpa only [hardPlan, Array.getElem_map] using findUnique unique (rows.choose_spec i).2.2
   let selections := Array.ofFn fun i : Fin rs.size =>
     (⟨rs[i.val].id, rs[i.val].kind, (offer i).get (Option.isSome_of_eq_some (source i))⟩ : Snapshot.Selection)
   ⟨⟨s.id, selections⟩, by
@@ -322,27 +287,25 @@ private def ordered (s : Snapshot) (p : Snapshot.Plan) : Bool :=
 
 private theorem ordered_iff {s : Snapshot} (checked : s.check = .ok ()) (p : Snapshot.Plan) :
     ordered s p ↔ s.validate p = .ok () ∧ work p = s.requests.map Snapshot.Request.id := by
-  have unique := s.checked_requests checked
-  rw [Snapshot.validate_iff_constraints]
-  simp only [ordered, Bool.and_eq_true, beq_iff_eq, checked, true_and, work]
+  simp only [ordered, Bool.and_eq_true, beq_iff_eq]
   constructor
   · rintro ⟨⟨id, rows⟩, capacity⟩
     split at rows <;> [rename_i h; contradiction]
     simp only [decide_eq_true_eq] at rows
     have same : p.selected.map Snapshot.Selection.requestId = s.requests.map Snapshot.Request.id := by
-      refine Array.ext (by simp [h]) fun i hi _ => ?_
-      rw [Array.getElem_map, Array.getElem_map]
-      exact (rows ⟨i, by simpa [h] using hi⟩).1.symm
-    refine ⟨⟨id, ?_, ?_, capacity⟩, same⟩
-    · rwa [← Array.toList_map, same, Array.toList_map]
+      simp only [Array.ext_iff, Array.size_map, Array.getElem_map]
+      exact ⟨h.symm, fun i _ hi => (rows ⟨i, hi⟩).1.symm⟩
+    refine ⟨(Snapshot.validate_iff_constraints ..).mpr ⟨checked, id, ?_, ?_, capacity⟩, same⟩
+    · rw [← Array.toList_map, same, Array.toList_map]
+      exact s.checked_requests checked
     · intro x hx
       obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem (Array.mem_def.mpr hx)
       have lt : i < s.requests.size := h.symm ▸ hi
       have row := rows ⟨i, lt⟩
-      exact ⟨_, Array.mem_def.mp (Array.getElem_mem lt), row.1, row.2.1, Array.mem_def.mp row.2.2⟩
-  · rintro ⟨⟨id, unique', rows, capacity⟩, same⟩
+      exact ⟨_, Array.getElem_mem_toList lt, row.1, row.2.1, Array.mem_def.mp row.2.2⟩
+  · rintro ⟨valid, same⟩
+    obtain ⟨_, id, _, _, capacity⟩ := (Snapshot.validate_iff_constraints ..).mp valid
     refine ⟨⟨id, ?_⟩, capacity⟩
-    have valid := (Snapshot.validate_iff_constraints ..).mpr ⟨checked, id, unique', rows, capacity⟩
     obtain ⟨size, exactRows⟩ := aligned valid (List.Subset.refl _) same
     rw [dite_eq_left size, decide_eq_true_eq]
     exact exactRows
@@ -350,11 +313,10 @@ private theorem ordered_iff {s : Snapshot} (checked : s.check = .ok ()) (p : Sna
 private def restore (c : Comparison) (source : Array Snapshot.Request) (projection : Snapshot)
     (built : c.inputs = some (source, projection)) (reply : Snapshot.Plan) :
     Option (Proposal c.snapshot c.incumbent) :=
-  have sent : c.projection = some projection := by simp [Comparison.projection, built]
   if checked : ordered projection reply then
-    have ⟨valid, ids, aligned, sub⟩ := projection_work built
+    have ⟨valid, ids, aligned, sub, hardValid⟩ := checkedInputs built
     have ⟨ok, same⟩ := (ordered_iff valid reply).mp checked
-    have hard := hard_valid sent ok
+    have hard := hardValid ok
     have work_eq := same.trans ids
     let a := recover c.snapshot reply source hard sub (work_eq.trans aligned.symm)
     some ⟨a.val, a.property.symm ▸
@@ -386,6 +348,16 @@ private def Advice.observed : Advice snapshot incumbent → Snapshot.Plan × Opt
   | .declined => (incumbent, some .declined)
   | .preserved _ => (incumbent, some .preserved)
   | .changed plan _ => (plan.val, some .changed)
+
+-- Direct and forecast decisions observe only the checked proposal's value.
+private theorem observed_judge (checked : Option (Proposal snapshot incumbent)) :
+    (judge checked).observed = (checked.map Subtype.val).elim (incumbent, some .declined)
+      (fun plan => (plan, some (if plan = incumbent then .preserved else .changed))) := by
+  cases checked with
+  | none => rfl
+  | some p =>
+    simp only [judge, Option.map_some, Option.elim]
+    split <;> rename_i eq <;> simp only [eq, Advice.observed]
 
 private theorem Advice.observed_refines (advice : Advice snapshot incumbent)
     (valid : snapshot.validate incumbent = .ok ()) :
@@ -442,19 +414,10 @@ public theorem finishObserved_eq (c : Comparison) (reply : Option Snapshot.Plan)
     cases reply with
     | none => rfl
     | some plan =>
-      obtain ⟨valid, ids, aligned, sub⟩ := projection_work built
-      have eq : ordered p plan ↔ p.validate plan = .ok () ∧ work plan = work c.incumbent := by
-        rw [ordered_iff valid, ids]
-      simp only [restore]
-      split <;> rename_i ok
-      · have src := (recover c.snapshot plan _ (hard_valid sent (eq.mp ok).1) sub
-          ((eq.mp ok).2.trans aligned.symm)).property
-        have e := eq.mp ok
-        unfold work at e
-        simp only [ite_eq_left e, judge, src, hardPlan]
-        split <;> rename_i same <;> simp only [same, Advice.observed, Option.getD]
-      · unfold work at eq
-        simp only [ite_eq_right (mt eq.mpr ok)]; rfl
+      obtain ⟨valid, ids⟩ := Comparison.projection_checked sent
+      simp only [observed_judge, restore, Option.map_dite, Subtype.property (recover ..),
+        dite_eq_ite, ordered_iff valid, ids, work, hardPlan, apply_ite Option.elim]
+      split <;> rfl
 
 /-- A reported change means exactly that the final proposed plan differs from
 the incumbent. It does not establish that a placement was granted. -/
@@ -524,7 +487,9 @@ public theorem finishObserved_valid {c : Comparison} {p : Snapshot} {reply : Sna
           c.incumbent.selected.map Snapshot.Selection.requestId then
         (hard, if hard = c.incumbent then .preserved else .changed)
       else (c.incumbent, .declined) := by
-  refine ⟨hard_valid sent valid, ?_⟩
+  obtain ⟨⟨_, _⟩, built, rfl⟩ := Option.map_eq_some_iff.mp sent
+  obtain ⟨_, _, _, _, hardValid⟩ := checkedInputs built
+  refine ⟨hardValid valid, ?_⟩
   simp only [finishObserved_eq, sent, valid, true_and]
 
 private theorem prepared_inputs {comparison : Comparison}
@@ -572,8 +537,9 @@ public theorem Advice.compared_result (comparison : Comparison)
   change (resolve _ reply).result = _
   unfold finishObserved resolve
   split
-  · unfold judge; split; · rfl
-    split <;> rfl
+  · unfold result
+    rw [observed_judge]
+    cases Option.map Subtype.val _ <;> rfl
   · rfl
 
 /-- A change requires the actual projected reply to have passed validation. -/
@@ -606,13 +572,9 @@ public theorem Advice.direct_result
           snapshot.validate proposed = .ok () then
         (proposed, some (if proposed = incumbent then .preserved else .changed))
       else (incumbent, some .declined) := by
-  simp only [direct, result, nonempty, Bool.false_eq_true, ↓reduceIte]
-  have claim := checkProposal_eq snapshot incumbent proposed
-  cases h : checkProposal snapshot incumbent proposed <;> rw [h] at claim <;>
-    split <;> rename_i accepted <;> simp only [accepted, ↓reduceIte] at claim <;> try contradiction
-  · rfl
-  · cases Option.some.inj claim
-    unfold judge; dsimp only; split <;> rename_i same <;> simp only [same, observed]
+  simp only [direct, result, nonempty, Bool.false_eq_true, ↓reduceIte, observed_judge, checkProposal_eq,
+    apply_ite Option.elim]
+  split <;> rfl
 
 /-- Unavailable advice keeps the original placement, even for an empty batch. -/
 public theorem Advice.unavailable_plan :

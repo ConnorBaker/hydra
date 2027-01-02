@@ -13,8 +13,6 @@ namespace Hydra.Controller.DurableQueue
 
 open Lean (FromJson Json ToJson fromJson? toJson)
 
-local notation "Work" => LiveAdmission.Work UInt64 UInt64 String
-
 /-- Persisted registration scan over sorted scopes and one realization source. -/
 structure PagePosition where
   /-- Index of the next source, including sources with no rows. -/
@@ -52,7 +50,7 @@ structure RegistrationSource (m : Type → Type := IO) where
   /-- Greatest committed request at this source, if any. -/
   latest : m (Option UInt64)
   /-- Project work strictly after the anchor, through the inclusive cut. -/
-  readPage : (after through : UInt64) → m (Array Work)
+  readPage : (after through : UInt64) → m (Array (LiveAdmission.Work UInt64 UInt64 String))
 
 /-- Work observed for a single source turn and its uncommitted cut. -/
 structure RegistrationPage where
@@ -61,7 +59,7 @@ structure RegistrationPage where
   /-- Updated cuts before consideration. -/
   position : PagePosition
   /-- This source’s placements, in registration order. -/
-  work : Array Work
+  work : Array (LiveAdmission.Work UInt64 UInt64 String)
 
 /-- Open an append-only source interval. Query the high water mark only at
 round boundaries and reject regression, including at wrap. Only `none`
@@ -81,7 +79,7 @@ represents an empty history. -/
 /-- A missing retained suffix is a failed read, not permission to wrap. -/
 def RegistrationSource.turn {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
     (source : RegistrationSource m) (previous retained : UInt64) :
-    m (UInt64 × Array Work) := do
+    m (UInt64 × Array (LiveAdmission.Work UInt64 UInt64 String)) := do
   let (after, cut) ← registrationInterval previous retained source.latest
     "registration zero is reserved for the initial anchor" "registration history behind retained cursor"
   let work ← if cut == 0 then pure #[] else source.readPage after cut

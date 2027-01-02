@@ -410,8 +410,6 @@ namespace Hydra.Scheduler.Grpc.Unary
 
 open Hydra.Scheduler.Envelope (Limits)
 
-local notation "Result" => _root_.Grpc.CallResult
-
 /-- The owned connection's attempt at the Plan method. An exception here
 does not establish whether any bytes reached the planner. -/
 def attempt (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat) (limits : Limits) :=

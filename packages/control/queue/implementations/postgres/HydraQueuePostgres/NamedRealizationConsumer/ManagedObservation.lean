@@ -17,10 +17,9 @@ namespace Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation
 open Hydra.Completion ResourceReservedPostgres Hydra.Agent.Control
 open DurableQueue PostgresAdmission NamedEvaluationMaterialization
 open RealizationHandoff (SelectedIntent)
-
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Input" => PlacementSet.Discovery.Input
-local notation "Scope" => PostgresRegistration.Cursor.Scope
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open PlacementSet.Discovery (Input)
+open PostgresRegistration.Cursor (Scope)
 
 /-- Protected destination connections and original roster. The caller
 supplies the selection and call previously authenticated at the producer. -/

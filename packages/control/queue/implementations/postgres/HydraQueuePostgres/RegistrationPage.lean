@@ -41,8 +41,6 @@ public def page (read : String → IO String) (binding : RegistrationBinding)
 
 namespace Cursor
 
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-
 /-- Fixed deployment parameters for fresh admission. -/
 public structure Scope where
   /-- Independently pinned scheduler ledger. -/
@@ -86,21 +84,23 @@ public structure Identity where
   policy? : Option RegistrationAdmission.ManagedPolicy
   deriving FromJson, ToJson, DecidableEq
 
-private def Scope.poolBinding (s : Scope) :=
+variable (tx : Hydra.Sql.Postgres.Transaction) (s : Scope)
+
+private def Scope.poolBinding :=
   (HeldPage.window s.pin s.pool s.limits 0 0 s.mode).binding
 /-- Bind the same order as the common registration reader. -/
-public def Scope.identity (s : Scope) : Identity :=
+public def Scope.identity : Identity :=
   let auth := s.binding.expected
   let stream := "registration-v2"
   ⟨stream, s.pin.identity, Sql.encodeBlob s.poolBinding, s.scopes.qsort (· < ·),
    (firstRealization, lastRealization), auth.origin.evaluation, auth.origin.realization,
    auth.activation, s.binding.pinned, s.policy⟩
 /-- Full key bytes. The database digest alone never identifies a roster. -/
-public def Scope.key (s : Scope) := (toJson s.identity).compress.toUTF8
+public def Scope.key := (toJson s.identity).compress.toUTF8
 private def decodeIdentity (bytes : ByteArray) : Except String Identity :=
   Hydra.Config.parseUtf8Json "invalid registration scope" bytes
 /-- Require a canonical round trip and a duplicate-free roster. -/
-public def Scope.valid (s : Scope) : Bool :=
+public def Scope.valid : Bool :=
   s.policy.all (fun p => s.mode == .managedWarm && s.scopes.isEmpty && p.valid) &&
     s.scopes.allDistinct && s.identity.evaluations.size == s.scopes.size &&
     decide ((decodeIdentity s.key).toOption = some s.identity)
@@ -109,7 +109,7 @@ private def inRole (evaluation : Bool) (key : UInt64) : Bool :=
 
 /-- Validate all saved positions, including sources not active this turn.
 This new table has no legacy markers without cuts. -/
-public def decode (s : Scope) (text : String) : Except String PagePosition := do
+public def decode (text : String) : Except String PagePosition := do
   let position : PagePosition ← Hydra.Config.parseJsonAs text
   let some cuts := position.through | throw "missing registration cuts"
   let width := s.scopes.size + 1
@@ -123,36 +123,36 @@ public def decode (s : Scope) (text : String) : Except String PagePosition := do
   return position
 
 /-- The stored envelope retains the scope even for equal-width rosters. -/
-public def envelope (s : Scope) (text : String) :=
+public def envelope (text : String) :=
   (toJson (Sql.encodeBlob s.key, text)).compress
 /-- Remove the envelope only after comparing its scope against the
 configured key and checking the shape of the entire position. -/
-public def unpack (s : Scope) (stored : String) : Except String String := do
+public def unpack (stored : String) : Except String String := do
   let (_, text) : String × String ← Hydra.Config.parseJsonAs stored
   unless envelope s text == stored do throw "crossed registration marker"
   let _ ← decode s text
   return text
 /-- Only the registration stream uses this marker codec. -/
-public def Scope.cursor (s : Scope) : PostgresCursor.Scope :=
+public def Scope.cursor : PostgresCursor.Scope :=
   ⟨.registration, s.pin, s.poolBinding, s.key, s.valid, fun m => discard (unpack s m)⟩
 /-- Explicit setup on the original ledger. Reopening never installs a row. -/
-public def provision (tx : Tx) (s : Scope) : IO Unit := do
+public def provision : IO Unit := do
   s.binding.verify
   PostgresCursor.provision tx .registration #[s.cursor]
 /-- Wrap the generic planner marker and recheck the binding before the
 revision comparison. The caller must supply the actual considered prefix. -/
-public def advance (s : Scope) (saved : WindowCursor) (next : String) : IO Bool := do
+public def advance (saved : WindowCursor) (next : String) : IO Bool := do
   s.binding.verify
   saved.advance (envelope s next)
 /-- Preserve the exact revision closure while exposing the common marker
 to the scheduler. -/
-public def observe (tx : Tx) (s : Scope) : IO WindowCursor := do
+public def observe : IO WindowCursor := do
   let saved ← PostgresCursor.observe tx s.cursor
   let after ← IO.ofExcept (saved.after.mapM (unpack s))
   return ⟨after, advance s saved, true⟩
 /-- One bounded turn using the original ledger, binding, roster and limits.
 The supplied reader must guard the source histories in each transaction. -/
-public def page (tx : Tx) (s : Scope) (read : String → IO String) (limit : Nat) : IO RegistrationPage :=
+public def page (read : String → IO String) (limit : Nat) : IO RegistrationPage :=
   PostgresRegistration.page read s.binding s.limits s.scopes limit (observe tx s) s.allocation
 
 end Cursor

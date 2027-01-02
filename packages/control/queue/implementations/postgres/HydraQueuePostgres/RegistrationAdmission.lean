@@ -15,10 +15,9 @@ namespace Hydra.Controller.DurableQueue.PostgresAdmission
 
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
 open Lean (Json fromJson? toJson FromJson ToJson)
-
-local notation "Scope" => PostgresRegistration.Cursor.Scope
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open PostgresRegistration.Cursor (Scope)
+open ResourceReservedPostgres.Decision (Call)
 
 /-- Retain this information independently of the grant proposal. An
 identical call can be offered for a different registration. -/
@@ -468,8 +467,7 @@ namespace Enrollment
 
 open NamedEvaluationMaterialization
 open RealizationHandoff (SelectedIntent)
-
-local notation "Input" => PlacementSet.Discovery.Input
+open PlacementSet.Discovery (Input)
 
 private def value (s : Scope) (row : Input) : Except String String := do
   let item : Expected := ⟨.realization row.intent, row.id, row.worker⟩

@@ -9,9 +9,7 @@ import HydraFoundation.Distinct
 namespace Hydra.Controller.NamedEvaluationConsumer.Postgres
 
 open Hydra.Evaluator Hydra.Completion Hydra.Controller.DurableQueue RemoteEvaluationWork
-
-local notation "Config" => PostgresAdmission.Identity.Config
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
+open Hydra.Sql.Postgres renaming Transaction → Tx
 
 /-- Interpret an ordinary registration or require its explicit accepted rule. -/
 public inductive PolicyMode where
@@ -42,11 +40,12 @@ The common consumer separately recovers the receipt and the attributed seal. -/
 public def FailureRule.port (rule : FailureRule) : FailurePolicy call assignment := fun _ =>
   pure (match rule with | .oneShot => .definitive | .abstain => .abstain)
 
+variable {ε : Type} (source writer : Tx) (c : PostgresAdmission.Identity.Config)
+
 /-- Compare one exact accepted row under the ledger and registration pins
 before choosing a policy. The legacy path only serves registrations without
 an explicit rule. Missing marked policy cannot select the legacy default. -/
-public def policyAt (source writer : Tx) (c : Config)
-    (call : GrantCall) (assignment : Authorized.Assignment) (mode : PolicyMode) :
+public def policyAt (call : GrantCall) (assignment : Authorized.Assignment) (mode : PolicyMode) :
     IO (Option (FailurePolicy call assignment)) := do
   let some item ← DurableQueue.PostgresAdmission.Identity.checkedEnrollment source writer c call
     | throw (IO.userError "unconfirmed original evaluation enrollment")
@@ -70,12 +69,12 @@ public def validate (routes : Array (Endpoint ε)) : IO Unit := do
   for endpoint in routes do
     let .bound _ := endpoint | throw (IO.userError "a protected evaluator endpoint is required")
 
-private def guarded (source writer : Tx) (c : Config) : Tx :=
+private def guarded : Tx :=
   PostgresAdmission.Identity.enrolledLedger source writer c
 
 /-- Install the evaluation observer once on this ordinary named ledger.
 The installation may include other roles that also need held cursors. -/
-public def provision (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def provision (routes : Array (Endpoint ε))
     (others : Array HeldRound.Role := #[]) : IO Unit := do
   validate routes
   (PostgresAdmission.Identity.scope source writer c).binding.verify
@@ -97,7 +96,7 @@ public def select (routes : Array (Endpoint ε)) (call : GrantCall) (assignment 
 /-- Recheck the retained enrollment and its source before any journal
 effect. The common consumer confirms the receipt and current dispatch
 before Start and requires positive quiescence before ordinary release. -/
-public def visitWithPolicy (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def visitWithPolicy (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (store : ResourceReservation.Store)
     (row : HeldRound.Grant (role routes) c.pin) (mode : PolicyMode) (probeBoundOpen := false) : IO Unit := do
   let endpoint ← IO.ofExcept (select routes row.call row.assignment)
@@ -105,14 +104,14 @@ public def visitWithPolicy (source writer : Tx) (c : Config) (routes : Array (En
   advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy (probeBoundOpen := probeBoundOpen)
 
 /-- Advance a legacy enrollment with the original one-shot interpretation. -/
-public def visit (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def visit (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (store : ResourceReservation.Store)
     (row : HeldRound.Grant (role routes) c.pin) : IO Unit :=
   visitWithPolicy source writer c routes decode quiescent store row .legacy
 
 /-- Reopen the same store and held cursor for one bounded evaluation
 round. Failed visits report an error even if the marker has advanced. -/
-public def runOnceWithPolicy (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def runOnceWithPolicy (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (batch : Nat) (mode : PolicyMode) : IO Unit := do
   validate routes
   let verify := (PostgresAdmission.Identity.scope source writer c).binding.verify
@@ -123,7 +122,7 @@ public def runOnceWithPolicy (source writer : Tx) (c : Config) (routes : Array (
   HeldRound.run held (fun row => visitWithPolicy source writer c routes decode quiescent store row mode) verify true
 
 /-- Run the legacy round for registrations carrying no explicit policy. -/
-public def runOnce (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+public def runOnce (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (batch : Nat) : IO Unit :=
   runOnceWithPolicy source writer c routes decode quiescent batch .legacy
 

@@ -13,10 +13,9 @@ and preserving the respective histories are deployment obligations. -/
 namespace Hydra.Controller.Notifications.Subscribers
 
 variable {Event Subscriber Payload Evidence : Type}
-local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
-
 /-- Each subscriber has its own acknowledgement slot for the event. -/
-public def occurrence (event : Event) (subscriber : Subscriber) (payload : Payload) : Row :=
+public def occurrence (event : Event) (subscriber : Subscriber) (payload : Payload) :
+    Occurrence (Event × Subscriber) Subscriber Payload :=
   ⟨(event, subscriber), subscriber, payload⟩
 
 variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
@@ -25,7 +24,8 @@ variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
 cannot cause a deposit or verify an acknowledgement. -/
 @[expose] public def receiver {m : Type → Type _} [Monad m]
     (route : Subscriber → StoreM m (Event × Subscriber) Subscriber Payload Evidence) :
-    ReceiverM m (Event × Subscriber) Subscriber Payload Row where
+    ReceiverM m (Event × Subscriber) Subscriber Payload
+      (Occurrence (Event × Subscriber) Subscriber Payload) where
   deliver row :=
     if row.id.2 = row.binding.destination then (Inbox.receiver (route row.id.2)).deliver row
     else pure none

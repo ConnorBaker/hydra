@@ -15,9 +15,8 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
 open RealizationHandoff (SelectedIntent)
 open Lean (toJson)
-
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open ResourceReservedPostgres.Decision (Call)
 
 /-- One source-bound reservation history. -/
 public structure Ledger where
@@ -118,7 +117,7 @@ public structure SuccessorTicket where
 
 /-- Encode a canonical successor selection ticket to UTF-8 JSON bytes. -/
 public def encodeRawTicket (scope : String) (token request binding : ByteArray)
-    (policy : ByteArray) (prior succ : Call) (retained compared suffix : Page)
+    (policy : ByteArray) (prior succ : GrantCall) (retained compared suffix : Page)
     (evidence : ByteArray) : ByteArray :=
   let launch := (scope, Hydra.Sql.encodeBlob token, Hydra.Sql.encodeBlob request,
     Hydra.Sql.encodeBlob binding)
@@ -167,9 +166,11 @@ private def prepare (l : Link) (g : Grant) {id : JournalAuthority.Id} (route : P
   let e := l.evaluator
   Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route
 
-local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
-private def proposal (key : Key) (offer : Offer) : Call := ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
-private def expected (item : SelectedIntent) (offer : Offer) : PostgresAdmission.Expected := ⟨.realization item, offer.id, offer.worker⟩
+private def proposal (key : Key) (offer : LiveAdmission.Placement UInt64 UInt64 String) : Call :=
+  ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+private def expected (item : SelectedIntent) (offer : LiveAdmission.Placement UInt64 UInt64 String) :
+    PostgresAdmission.Expected :=
+  ⟨.realization item, offer.id, offer.worker⟩
 private def writer (l : Link) :=
   PostgresAdmission.Identity.scopedLedger l.destination.source l.destination.writer l.destination.config .managedWarm
 private def check (l : Link) (child : Call) (original : PostgresAdmission.Expected) : IO Unit := do

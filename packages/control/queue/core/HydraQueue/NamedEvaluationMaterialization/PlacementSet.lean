@@ -19,9 +19,6 @@ namespace Hydra.Controller.NamedEvaluationMaterialization
 open DurableQueue Hydra.Completion Hydra.Agent.LaunchDescriptor
 open RealizationHandoff (SelectedIntent)
 
-local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-
 /-- Each identity selects at most one preference index. -/
 abbrev PlacementSet.Separated (a b : Placement) :=
   a.id ≠ b.id ∧ a.operation ≠ b.operation ∧ a.worker ≠ b.worker ∧ a.claimant ≠ b.claimant
@@ -61,7 +58,7 @@ def validate (r : Rule) : Except String (PlacementSet r) :=
 
 /-- Require the complete cited array before any eligibility filtering. -/
 def decode (bounds : Array ResourceReservation.Limit) (item : SelectedIntent) :
-    Except String (RealizationEnrollment.Citation × Array Offer) := do
+    Except String (RealizationEnrollment.Citation × Array EnrollmentOffer) := do
   let some text := String.fromUTF8? item.evidence | throw "invalid placement evidence"
   let json ← Lean.Json.parse text
   if (← json.getObj?).contains "jointReport" || isJointSelection item.origin.selection then
@@ -71,7 +68,7 @@ def decode (bounds : Array ResourceReservation.Limit) (item : SelectedIntent) :
 
 /-- Match the charged descriptor as well as the identity fields. -/
 def agrees (r : Rule) (item : SelectedIntent) (report : RealizationEnrollment.Citation)
-    (p : Placement) (o : Offer) : Bool :=
+    (p : Placement) (o : EnrollmentOffer) : Bool :=
   match NamedCapacity.interpret o.descriptor with
   | .error _ => false
   | .ok (inner, work) =>
@@ -88,7 +85,7 @@ structure Discovery (r : Rule) (bounds : Array ResourceReservation.Limit)
   exact : saved = original
   selected : saved.origin.name = r.name ∧ saved.origin.selection = r.output
   report : RealizationEnrollment.Citation
-  offers : Array Offer
+  offers : Array EnrollmentOffer
   decoded : decode bounds saved = .ok (report, offers)
   size : offers.size = r.placements.size
   checked : ∀ i : Fin r.placements.size,
@@ -115,11 +112,11 @@ namespace Discovery
 variable (d : Discovery rule limits expected retained)
 
 /-- The original offer at a policy index, with no replanning or filtering. -/
-def offer (i : Fin rule.placements.size) : Offer :=
+def offer (i : Fin rule.placements.size) : EnrollmentOffer :=
   d.offers[i.val]'(d.size.symm ▸ i.isLt)
 
 /-- No decoded offer is omitted, even if another worker is preferred. -/
-theorem covers (o : Offer) : o ∈ d.offers ↔ ∃ i, d.offer i = o := by
+theorem covers (o : EnrollmentOffer) : o ∈ d.offers ↔ ∃ i, d.offer i = o := by
   rw [Array.mem_iff_getElem]
   constructor
   · rintro ⟨i, hi, rfl⟩
@@ -154,7 +151,7 @@ structure Input where
   intent : SelectedIntent
   id : String
   worker : String
-  call : Call
+  call : GrantProposal.Call UInt64 UInt64 String
 
 /-- Group by the original first-generation realization key. The caller
 checks that the registry allocated this key to the retained intent. -/

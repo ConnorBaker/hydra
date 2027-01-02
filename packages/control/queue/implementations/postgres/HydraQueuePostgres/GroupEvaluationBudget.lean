@@ -29,11 +29,10 @@ open Lean (Json FromJson toJson fromJson?)
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Canonical Charge Limit)
 open Hydra.Sql (ConnTx Session SqlParam)
-open Hydra.Sql.Postgres (Transaction sqlBytes sqlUtf8Text sqlHex? immutableTableTriggerSql withSchemaLockSql)
+open Hydra.Sql.Postgres (sqlBytes sqlUtf8Text sqlHex? immutableTableTriggerSql withSchemaLockSql)
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open ResourceReservedPostgres (table)
 open Hydra.Controller.GroupEvaluationBudget
-
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "table" => ResourceReservedPostgres.table
 
 /-- Validate and canonicalize a charge vector (nonblank distinct names, sorted). -/
 public def canonicalDemand (demand : Array Charge) : Except String (Array Charge) := do

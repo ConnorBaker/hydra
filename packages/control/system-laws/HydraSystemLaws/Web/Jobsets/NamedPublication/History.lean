@@ -465,8 +465,9 @@ open Std.Async (ContextAsync EAsync)
 
 /-- Pair the ordinary POST continuation with the historical response for its
 returned invocation. Their common registration forces agreement on the epoch.
-A published row fixes the assigned enrollment and receiving observation at that index.
-The lookup premise is local to the actual scheduler input state. -/
+A published row identifies the selection and observer call at that index.
+Linking the assignment to the protected registration also needs a serving
+lookup at the scheduler input. The report and observer callbacks are parameters. -/
 public theorem trigger_publication {first front : Jobset.Service} {initial : DurableService}
     {wake} {old current registry : Port} {issued : Issued} {before : Log} {pageView : View}
     {p n token epoch segment : String} {body bytes : ByteArray} {id : Nat} {replayed : Bool}

@@ -339,6 +339,12 @@ private def joint (nix bash : System.FilePath) (directory : System.FilePath)
   require (← authority.release other.handle) "could not release the second binding"
   require (← registry.observeSelected handles "retired").isNone "a retired selection still passed"
 
+-- A failed capture or unrelated IO failure is not a rejected comparison.
+private def refuses (reason : String) (action : IO Unit) (message : String) : IO Unit :=
+  Hydra.TestSupport.rejectWith action (fun
+    | .userError s => s == reason
+    | _ => false) message
+
 open Hydra.Store.MutablePublication Hydra.Fencing in
 private def publication (directory : System.FilePath) (registry : Registry)
     (authority : ReleaseAuthority) (live : Retained) : IO Unit := do
@@ -350,20 +356,22 @@ private def publication (directory : System.FilePath) (registry : Registry)
   let initial : Update Release := ⟨id, 3, none, first⟩
   let write := publish registry id
   write initial live
-  rejects (write initial live) "old incumbent acknowledged another write"
+  let refused := refuses "publication comparison refused"
+  refused (write initial live) "old incumbent acknowledged another write"
   let delayed : Update Release := ⟨id, 3, some first, releaseOf 4 live⟩
   let second := releaseOf 2 live
   write {delayed with next := second} live
-  rejects (write delayed live) "higher rank hid a stale incumbent"
+  refused (write delayed live) "higher rank hid a stale incumbent"
   let replace := {delayed with incumbent := some second}
-  rejects (write {replace with next := first} live) "publication rolled back the rank"
+  refused (write {replace with next := first} live) "publication rolled back the rank"
   let duplicate ← registry.ensure "same-bytes" live.observation
   let other := releaseOf 2 duplicate
   require (other.roots == second.roots && other.reference != second.reference)
     "expected equal output metadata at distinct bindings"
-  rejects (write {replace with next := other} duplicate) "equal rank replaced another release"
-  rejects (write {replace with incumbent := some other} live) "equal bytes replaced a different incumbent"
-  rejects (write replace duplicate) "another retention handle substituted for the requested one"
+  refused (write {replace with next := other} duplicate) "equal rank replaced another release"
+  refused (write {replace with incumbent := some other} live) "equal bytes replaced a different incumbent"
+  refuses "publication differs from the selected retained release" (write replace duplicate)
+    "another retention handle substituted for the requested one"
   let before ← read registry id
   require (before.epoch == 3 && before.observation == some second) "unexpected incumbent before install"
   install registry id 5
@@ -374,16 +382,19 @@ private def publication (directory : System.FilePath) (registry : Registry)
   let repeated ← read registry id
   require (repeated.epoch == installed.epoch && repeated.observation == installed.observation)
     "a delayed installation changed the head"
-  rejects (write replace live) "delayed old writer published at a new epoch"
+  refused (write replace live) "delayed old writer published at a new epoch"
   let fresh := {replace with epoch := 5}
   let rival ← create registry "other" 5
-  rejects (write {fresh with destination := rival} live) "different destination affected the pointer"
+  refused (write {fresh with destination := rival} live) "different destination affected the pointer"
   let stale := {id with history := rival.history}
-  rejects (publish registry stale {fresh with destination := stale} live)
+  refused (write {fresh with destination.name := rival.name} live) "another name passed"
+  refused (write {fresh with destination := stale} live) "another history passed"
+  refuses "publication history changed" (publish registry stale {fresh with destination := stale} live)
     "changed name history accepted the old serving record"
   let lost := {fresh with next := releaseOf 4 duplicate}
   require (← authority.release duplicate.handle) "could not drop the alternate binding"
-  rejects (write lost duplicate) "retired protection published with equal live metadata"
+  refuses "retention key has been released" (write lost duplicate)
+    "retired protection published with equal live metadata"
   let head ← read registry id
   require (head.epoch == 5 && head.observation == some second) "failed comparison changed the head"
   write fresh live
@@ -395,7 +406,7 @@ private def publication (directory : System.FilePath) (registry : Registry)
   let prior ← IO.FS.readFile (file registry unsafeName.name)
   install registry unsafeName 5
   publish registry unsafeName ⟨unsafeName, 5, none, second⟩ live
-  rejects (publish registry unsafeName old live) "stale writer succeeded before rollback"
+  refused (publish registry unsafeName old live) "stale writer succeeded before rollback"
   let higher ← read registry unsafeName
   require (higher.epoch == 5 && higher.observation == some second) "expected the newer head"
   IO.FS.writeFile (file registry unsafeName.name) prior
@@ -629,7 +640,7 @@ private def release (nix nixStore : System.FilePath) (directory : System.FilePat
   require (head.epoch == 5 && head.observation == some (releaseOf 4 live)) "replacement lost current head"
   require (← authority.release handle) "release lost the durable binding"
   require (← authority.release handle) "release should accept an exact retry"
-  rejects (publish registry id ⟨id, 5, head.observation, releaseOf 5 live⟩ live)
+  refuses "retention key has been released" (publish registry id ⟨id, 5, head.observation, releaseOf 5 live⟩ live)
     "historical acknowledgment allowed publication after release"
   require ((← read registry id).observation == head.observation) "release rewrote historical pointer"
   let late ← run nixStore directory #["--realise", "--add-root",
@@ -656,7 +667,7 @@ private def release (nix nixStore : System.FilePath) (directory : System.FilePat
   let fenced ← read replacement id
   require (fenced.epoch == 6 && fenced.observation == historical.observation)
     "fencing a collected release changed its identity"
-  rejects (publish replacement id ⟨id, 6, fenced.observation, releaseOf 5 live⟩ live)
+  refuses "retention key has been released" (publish replacement id ⟨id, 6, fenced.observation, releaseOf 5 live⟩ live)
     "a fresh writer republished the collected incumbent"
 
 -- A cooperating release uses the same lock file. Replacing its directory

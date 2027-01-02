@@ -19,10 +19,11 @@ open Hydra.Agent.LaunchDescriptor
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Lean (Json FromJson fromJson?)
 
-local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
+/-- A registration offer retains the operation, claimant and serialized launch. -/
+abbrev EnrollmentOffer := LiveAdmission.Placement UInt64 UInt64 String
 
 /-- A first-grant proposal must repeat an entire registered alternative. -/
-def hasExactOffer (offers : Array Offer) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : Bool :=
+def hasExactOffer (offers : Array EnrollmentOffer) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : Bool :=
   call.request.expected.isNone && offers.any (fun offer =>
     offer.operation == call.operation && offer.claimant == call.request.claimant &&
     offer.descriptor == call.request.descriptor)
@@ -108,15 +109,15 @@ private def agrees (intent : SelectedIntent) (report : Citation) (descriptor : S
 
 /-- A cited job must have a matching exact launch. Direct enrollments
 can use opaque selection identities, including a destination or policy. -/
-def filter (intent : SelectedIntent) (report : Option Citation) (offers : Array Offer) :
-    Array Offer :=
+def filter (intent : SelectedIntent) (report : Option Citation) (offers : Array EnrollmentOffer) :
+    Array EnrollmentOffer :=
   match report with
   | none => offers
   | some c => offers.filter fun p => agrees intent c p.descriptor
 
 /-- The exact first-grant check on filtered placements retains the original
 operation, claimant and charged descriptor and enforces the citation. -/
-theorem exact_offer_iff (intent : SelectedIntent) (report : Citation) (offers : Array Offer)
+theorem exact_offer_iff (intent : SelectedIntent) (report : Citation) (offers : Array EnrollmentOffer)
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
     hasExactOffer (filter intent (some report) offers) call = true ↔
       call.request.expected = none ∧

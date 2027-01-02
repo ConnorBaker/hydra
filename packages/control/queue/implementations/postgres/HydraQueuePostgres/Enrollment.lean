@@ -14,9 +14,7 @@ import HydraQueue.DurableQueue.RealizationEnrollment
 namespace Hydra.Controller.DurableQueue.PostgresEnrollment
 
 open Hydra.Completion Hydra.Evaluator
-
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
+open RemoteEvaluationWork (GrantCall Descriptor)
 
 /-- The expected registration, independently retained from the grant call.
 A selected intent includes its parent attempt and exact evidence. -/
@@ -40,17 +38,19 @@ public def lookup (read : String → IO String) (key : Key)
 
 /-- Expand the retained producer or check the selection's report citation
 using the same named placement decoder as admission. -/
-public def Entry.offers (limits : Array ResourceReservation.Limit) : Entry → IO (Array Offer)
+public def Entry.offers (limits : Array ResourceReservation.Limit) :
+    Entry → IO (Array (LiveAdmission.Placement UInt64 UInt64 String))
   | .evaluation _ _ binding attempt => placements (.named limits) binding (some attempt)
   | .realization intent => placements (.named limits) intent.evidence (intent := some intent)
 
 /-- Compare worker and placement on the very alternative carrying the grant. -/
-public def matchesOffer (offers : Array Offer) (id worker : String) (call : Call) : Bool :=
+public def matchesOffer (offers : Array (LiveAdmission.Placement UInt64 UInt64 String))
+    (id worker : String) (call : GrantProposal.Call UInt64 UInt64 String) : Bool :=
   hasExactOffer (offers.filter fun p => p.id == id && p.worker == worker) call
 
 /-- Explicit headless placements may encode arbitrary attempts. Accept
 only a first evaluation for the allocated invocation and generation. -/
-public def evaluationWork (call : Call) : Except String RemoteEvaluationWork.Descriptor := do
+public def evaluationWork (call : GrantCall) : Except String Descriptor := do
   let work ← RemoteEvaluationWork.NamedCapacity.interpret call.request.descriptor
   unless 0 < call.key.request ∧ call.key.request ≤ lastEvaluation ∧
       call.key.generation = 0 ∧ call.request.expected = none ∧
@@ -58,7 +58,7 @@ public def evaluationWork (call : Call) : Except String RemoteEvaluationWork.Des
     throw "expected the registered evaluation attempt"
   return work
 
-private def compatible (expected : Entry) (call : Call) : Bool :=
+private def compatible (expected : Entry) (call : GrantProposal.Call UInt64 UInt64 String) : Bool :=
   match expected with
   | .evaluation _ _ _ attempt =>
     match evaluationWork call with
@@ -73,7 +73,7 @@ authorization must stay fixed through any subsequent effect. This check
 does not establish that the grant won or that a worker can start. -/
 public def check (read : String → IO String) (binding : RegistrationBinding)
     (limits : Array ResourceReservation.Limit) (expected : Entry)
-    (id worker : String) (call : Call)
+    (id worker : String) (call : GrantProposal.Call UInt64 UInt64 String)
     (allocation : Option JobsetRunRegistry.Assignment := none) : IO Bool := do
   unless compatible expected call do return false
   unless (← lookup read call.key allocation) = some expected do return false

@@ -207,10 +207,8 @@ public def capture (members : List Identity) (owner : Owner UInt64) (reference :
   guard (members.all canonical && decide members.Nodup)
   return ⟨first, others, owner, reference⟩
 
-local notation "Member" => Authority UInt64 UInt64 String ByteArray
-
 private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
-    List Identity → IO (List Member)
+    List Identity → IO (List (Authority UInt64 UInt64 String ByteArray))
   | [] => pure []
   | id :: ids => do
     let some path := locate id | throw (IO.userError "missing retention roster route")

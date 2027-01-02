@@ -34,11 +34,8 @@ leaves the other writer's position intact. -/
 
 namespace RegistrationAdmission
 
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-
-local notation "Journal" => GrantProposalJournal.Journal UInt64 UInt64 String
-
-local notation "Observations" => Array (AdmissionLoop.Observation UInt64 UInt64 String)
+/-- The complete call checked by registration, readiness and admission. -/
+abbrev EnrollmentCall := GrantProposal.Call UInt64 UInt64 String
 
 /-- The fresh-work page is independent of pending proposal recovery.
 The checker must cover either source of calls, including after restart. -/
@@ -46,10 +43,10 @@ structure Port where
   /-- Read one turn for this ledger and roster. -/
   page : IO RegistrationPage
   /-- Verify the original enrollment and current authorization. -/
-  check : Call → IO Bool
+  check : EnrollmentCall → IO Bool
 
 /-- Withhold preparation unless the exact original first grant is allowed. -/
-def authorizeUsing (check : Call → IO Bool) : AdmissionLoop.Authorize UInt64 UInt64 String :=
+def authorizeUsing (check : EnrollmentCall → IO Bool) : AdmissionLoop.Authorize UInt64 UInt64 String :=
   fun call submit => do
     if call.request.expected.isSome then return none
     unless ← check call do return none
@@ -78,7 +75,7 @@ def classifyContention (err : IO.Error) : Option ContentionReason :=
 /-- Live admission reserves after preparing. Recheck between that reserve
 and the actual grant. A failed check leaves the preparation pending.
 The authority must still protect the checked facts through commit. -/
-def guardGrant (check : Call → IO Bool) (store : ReservedStore UInt64 UInt64 String Decision Read) :
+def guardGrant (check : EnrollmentCall → IO Bool) (store : ReservedStore UInt64 UInt64 String Decision Read) :
     ReservedStore UInt64 UInt64 String Decision Read :=
   { store with grant := fun key operation request => do
       unless ← check ⟨key, operation, request⟩ do
@@ -122,8 +119,8 @@ def ManagedPolicy.valid (p : ManagedPolicy) : Bool :=
 /-- Offer capture may share a reader for one planning batch. Authorization
 and the post-reserve grant check must each make a fresh observation. -/
 structure Eligibility where
-  offers : IO (Call → IO Bool)
-  allows : Call → IO Bool
+  offers : IO (EnrollmentCall → IO Bool)
+  allows : EnrollmentCall → IO Bool
   /-- Absent for an unbound, per-process check. -/
   policy : Option ManagedPolicy
 
@@ -137,12 +134,13 @@ def Port.admission (port : Port) (eligibility : Eligibility) : Port :=
 /-- One local named pass. The loop recovers prior receipts before asking
 for new work. It validates the planner reply before invoking the page
 completion callback. Policy replanning reuses the same consideration. -/
-def runUsing (port : Port) (journal : Journal)
+def runUsing (port : Port) (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
     (authority : ReservedStore UInt64 UInt64 String Decision Read)
     (capacity : IO (LiveAdmission.CapacityView String))
     (routes : IO (LiveAdmission.Routes UInt64 UInt64 String))
     (id : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (observe : Observations → IO Unit) (eligibility : Option Eligibility := none) :
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit)
+    (eligibility : Option Eligibility := none) :
     IO AdmissionLoop.Exit := do
   let port := (eligibility.map port.admission).getD port
   let current ← IO.mkRef (none : Option RegistrationPage)
@@ -160,9 +158,10 @@ def runUsing (port : Port) (journal : Journal)
       (eligible := eligibility.map (·.offers)) (routes := routes)
 
 /-- An ordinary local pass has no additional route filter. -/
-def runOnce (port : Port) (journal : Journal) (store : ResourceReservation.Store)
+def runOnce (port : Port) (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
+    (store : ResourceReservation.Store)
     (id : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (observe : Observations → IO Unit) : IO AdmissionLoop.Exit :=
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) : IO AdmissionLoop.Exit :=
   runUsing port journal store.authority (Capacity.observeNamed store) (pure fun _ => true) id planner observe
 
 end RegistrationAdmission

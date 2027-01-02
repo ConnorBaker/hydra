@@ -65,6 +65,20 @@ Also check two and four waiting requests against three; both cursors can advance
 
 AWS, Azure and GCP adapters attest only accepted intent, current membership and actual termination for a particular incarnation ([host capability](../../packages/control/elasticity/laws/HydraElasticityLaws/HostCapacity/Hosted.lean)). Pods need their own evidence. A storage adapter must independently attest access, version, complete visibility and fencing through the receiving observation. Hydra decides what these facts permit. A mount, HTTP bridge, TLS connection, scale request, timeout or partition alone proves none of those deployment guarantees.
 
+### Order is supplied, not inferred
+
+`SignedRecovery` orders commitment and the start of the cold history check (`cold`)
+before the receiving read, download, installation and retry of the same `ColdCopy`.
+`cold` is neither the gateway GET (`history`) nor the return of `HistoricalResult` (`a`).
+The provider must establish that the check completed before import. No new orchestration
+work (`work = []`) still permits the receiver to import and retain the closure.
+Previously, `signed < committed < cold < installed` and `signed < reading < downloaded < installed`
+also allowed downloading before commitment. That is a counterexample to the order constraints,
+not a demonstrated IO execution. The provider must relate the ordered cuts to the actual effects:
+Lean's opaque IO tokens are not timestamps. `Continuous.accepted` only covers a cut if both
+comparisons to the endpoints are supplied. A timeline omitting collection between two matching
+reads is not evidence of preservation. The completeness obligation is still open.
+
 ## Checking the register
 
 Follow [Verification](../manual/HydraDocs/Verification.lean) for the pinned Lake, Blueprint and native checks. After building the manual, use `lake exe vbp query --site _out/site/html-multi status LABEL`. Inspect the named proposition and its dependencies, not just the status of its declaration. Preserve the historical controls, distinguish fixture ordering from a real outage, and independently recheck any changed premise before closing an obligation.

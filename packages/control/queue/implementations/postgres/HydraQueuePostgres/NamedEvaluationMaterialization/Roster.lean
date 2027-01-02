@@ -115,10 +115,10 @@ public def reopen (c : Traversal) : IO Unit := do
 
 end Traversal
 
-local notation "Entry" => ByteArray × JobsetRunRegistry.Run ByteArray ByteArray
-
 /-- Take exactly one original row in the suffix through the saved cut. -/
-public def select (after through : UInt64) (rows : Array Entry) : Except String Entry := do
+public def select (after through : UInt64)
+    (rows : Array (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray)) :
+    Except String (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray) := do
   let #[row] ← boundedRegistrations (·.2.attempt.invocation) 1 lastEvaluation after through 1 rows
     | throw "missing scheduled trigger below retained cut"
   return row

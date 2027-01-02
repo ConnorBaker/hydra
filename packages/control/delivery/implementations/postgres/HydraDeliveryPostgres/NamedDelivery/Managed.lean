@@ -22,8 +22,6 @@ open Lean Hydra.Agent Hydra.Completion Hydra.Store
 
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres
 
-local notation "Proposal" => ResourceReservedPostgres.Decision.Call
-
 /-- Recover the original supervisor instance for the retired occurrence.
 A successful assignment alone supplies no evidence of quiescence. -/
 public def retired (pool : WarmPool.Postgres.Managed.Pool) (h : Control.DispatchHandle) :
@@ -44,7 +42,7 @@ public structure Original where
   /-- Complete enrolled report and placement. -/
   item : RealizationHandoff.SelectedIntent
   /-- Winning charged comparison. -/
-  proposal : Proposal
+  proposal : ResourceReservedPostgres.Decision.Call
   /-- Winning assignment number (0 initially, or successor after unused retirement). -/
   assignment : Authorized.Assignment
   /-- Checked receipt indexed by the exact winning dispatch. -/

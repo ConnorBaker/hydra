@@ -15,11 +15,10 @@ namespace Hydra.Controller.NamedRealizationConsumer.Postgres
 
 open Hydra.Completion Hydra.Agent DurableQueue ResourceReservedPostgres
 open Hydra.Completion.Postgres.Evidence (Activation ManagedPool Input)
-
-local notation "Config" => PostgresAdmission.Identity.Config
-local notation "Scope" => PostgresRegistration.Cursor.Scope
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
-local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+open Hydra.Sql.Postgres renaming Transaction → Tx
+open PostgresAdmission.Identity (Config)
+open PostgresRegistration.Cursor (Scope)
+open ResourceReservedPostgres.Decision (Call)
 
 /-- One dedicated destination. Retain this binding independently of both
 pools and use only its authenticated listener. -/

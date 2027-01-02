@@ -68,14 +68,12 @@ section
 
 variable {Allocation Context Operation Claimant Claim Work Resource Quantity : Type*}
 
-local notation "S" => State Allocation Context Operation Claimant Claim Work
-local notation "Call" => GrantProposal.Call Operation Claimant
-  (ReservedGrant.Placement Allocation Claim Work)
-
-local notation "Authority" => ReservedGrant.State Allocation Context Operation Claimant Claim Work
+variable [DecidableEq Claimant] [DecidableEq Allocation] [DecidableEq Claim] [DecidableEq Work]
+variable (state : State Allocation Context Operation Claimant Claim Work)
+  (call : GrantProposal.Call Operation Claimant (ReservedGrant.Placement Allocation Claim Work))
 
 /-- Project the grant-comparison slice of `decisions` into a `GrantRecovery.State`. -/
-@[expose] public def State.completionSlice (state : S) :
+@[expose] public def State.completionSlice :
     GrantRecovery.State Operation Claimant (ReservedGrant.Placement Allocation Claim Work) where
   authority := state.assigned
   records := fun key => match state.decisions key with
@@ -84,47 +82,47 @@ local notation "Authority" => ReservedGrant.State Allocation Context Operation C
   latest := state.latest
 
 /-- Project the authority view as a `ReservedGrant.State`. -/
-@[expose] public def State.authority (state : S) : Authority :=
+@[expose] public def State.authority :
+    ReservedGrant.State Allocation Context Operation Claimant Claim Work :=
   ⟨state.reservation, state.completionSlice⟩
 
 /-- Project the retirement slice of `decisions`. -/
-@[expose] public def State.retirements (state : S) (key : Key × Operation) :
+@[expose] public def State.retirements (key : Key × Operation) :
     Option (GrantRecovery.Request Claimant (ReservedGrant.Placement Allocation Claim Work)) :=
   match state.decisions key with
   | some ⟨req, .inl ()⟩ => some req
   | _ => none
 
 /-- A generation and operation identity form one retirement and grant key. -/
-public def address (call : Call) : Key × Operation := (call.key, call.operation)
+public def address : Key × Operation := (call.key, call.operation)
 
 /-- Start before any retirement, retaining every comparison including refusals. -/
-public def State.initial (authority : Authority) : S where
+public def State.initial (authority : ReservedGrant.State Allocation Context Operation Claimant Claim Work) :
+    State Allocation Context Operation Claimant Claim Work where
   reservation := authority.reservation
   assigned := authority.completion.authority
   latest := authority.completion.latest
   decisions := fun key => (authority.completion.records key).map fun r => ⟨r.request, .inr r.receipt⟩
 
-variable [DecidableEq Claimant] [DecidableEq Allocation] [DecidableEq Claim]
-  [DecidableEq Work]
-
 /-- Absence is an observation of the current state. It gives no fence against
 an earlier submission that can still reach the authority. -/
-public def lookup (state : S) (call : Call) : Option Observation :=
+public def lookup : Option Observation :=
   (state.decisions (address call)).map fun row =>
     match row.receipt with
     | .inl () => if row.request = call.request then .retired else .conflict
     | .inr receipt => .comparison (GrantRecovery.Record.classify ⟨row.request, receipt⟩ call.request)
 
-private theorem lookup_missing (state : S) (call : Call) :
+private theorem lookup_missing :
     lookup state call = none ↔ state.decisions (address call) = none :=
   Option.map_eq_none_iff
 
-private theorem grant_missing {state : S} {call : Call} (missing : lookup state call = none) :
+private theorem grant_missing {state : type_of% state} {call : type_of% call}
+    (missing : lookup state call = none) :
     state.authority.completion.records (call.key, call.operation) = none := by
   change state.completionSlice.records (address call) = none
   simp [State.completionSlice, (lookup_missing ..).mp missing]
 
-private theorem lookup_retirement {state : S} (call : Call) {request}
+private theorem lookup_retirement {state : type_of% state} (call : type_of% call) {request}
     (stored : state.retirements (address call) = some request) :
     lookup state call = some (if request = call.request then .retired else .conflict) := by
   unfold State.retirements at stored
@@ -133,11 +131,12 @@ private theorem lookup_retirement {state : S} (call : Call) {request}
   rw [lookup, found]; rfl
 
 variable [DecidableEq Operation]
+variable (state : type_of% state) (call : type_of% call)
 
 /-- Retire an exact operation under the current policy. The authority checks
 for a known decision before testing permission to make a fresh retirement.
 The caller identity in the request is assumed established by the interface. -/
-public def retire (state : S) (call : Call) (permitted : Bool) : Retirement × S :=
+public def retire (permitted : Bool) : Retirement × type_of% state :=
   match lookup state call with
   | some seen => (.observed seen, state)
   | none =>
@@ -146,14 +145,14 @@ public def retire (state : S) (call : Call) (permitted : Bool) : Retirement × S
       (.observed .retired, { state with decisions })
     else (.declined, state)
 
-private theorem fresh_retirement_state (state : S) (call : Call) (missing : lookup state call = none) :
+private theorem fresh_retirement_state (missing : lookup state call = none) :
     retire state call true = (.observed .retired,
       { state with decisions := updateKey state.decisions (address call) (some ⟨call.request, .inl ()⟩) }) := by
   simp [retire, missing]
 
 /-- Recording or replaying retirement leaves the whole reservation and
 assignment authority intact, including every hold. -/
-public theorem retire_preserves_authority (state : S) (call : Call) (permitted : Bool) :
+public theorem retire_preserves_authority (permitted : Bool) :
     (retire state call permitted).2.authority = state.authority := by
   unfold retire
   split
@@ -166,19 +165,19 @@ public theorem retire_preserves_authority (state : S) (call : Call) (permitted :
     · rfl
 
 /-- Declining a fresh retirement supplies no evidence that submission is fenced. -/
-public theorem retirement_declined (state : S) (call : Call) (missing : lookup state call = none) :
+public theorem retirement_declined (missing : lookup state call = none) :
     retire state call false = (.declined, state) := by
   simp [retire, missing]
 
 /-- If `lookup` already finds a decision, `retire` observes it without changing state. -/
-public theorem retire_of_lookup_some (state : S) (call : Call) (permitted : Bool) {seen : Observation}
+public theorem retire_of_lookup_some (permitted : Bool) {seen : Observation}
     (found : lookup state call = some seen) :
     retire state call permitted = (.observed seen, state) := by
   simp [retire, found]
 
 /-- A fresh authorized retirement records the exact binding. An exact retry
 observes the same retirement even if permission for a fresh retirement changes. -/
-public theorem retire_fresh (state : S) (call : Call) (missing : lookup state call = none) :
+public theorem retire_fresh (missing : lookup state call = none) :
     let retired := retire state call true
     retired.1 = .observed .retired ∧
       lookup retired.2 call = some .retired ∧
@@ -189,7 +188,7 @@ public theorem retire_fresh (state : S) (call : Call) (missing : lookup state ca
     fun p => retire_of_lookup_some _ _ p seen⟩
 
 /-- A later retirement action preserves every previously bound retirement. -/
-public theorem retire_preserves_existing (state : S) (call : Call) (permitted : Bool)
+public theorem retire_preserves_existing (permitted : Bool)
     (key : Key × Operation)
     (binding : GrantRecovery.Request Claimant (ReservedGrant.Placement Allocation Claim Work))
     (recorded : state.retirements key = some binding) :
@@ -214,10 +213,12 @@ variable (limit : Context → Resource → Quantity)
     Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
   [DecidableRel authorize] [DecidableRel eligible]
 
+variable (state : type_of% state) (call : type_of% call)
+
 /-- A single lookup handles both kinds of replay. Only a fresh comparison
 can change authority; retain its actual reply, including rejection, without
 reading back or copying an earlier receipt on every retry. -/
-public def submit (state : S) (call : Call) : Submission × S :=
+public def submit : Submission × type_of% state :=
   match seen : lookup state call with
   | some .retired => (.retired, state)
   | some .conflict => (.conflict, state)
@@ -233,7 +234,7 @@ public def submit (state : S) (call : Call) : Submission × S :=
 
 /-- A retired operation cannot grant even if a delayed call reaches the
 authority after the placement becomes eligible. The whole state is preserved. -/
-public theorem submit_retired (state : S) (call : Call)
+public theorem submit_retired
     (retired : lookup state call = some .retired) :
     submit limit charge authorize eligible state call = (.retired, state) := by
   unfold submit
@@ -242,7 +243,7 @@ public theorem submit_retired (state : S) (call : Call)
 
 /-- Reusing a retired operation key with a changed binding neither replays a
 retirement nor attempts a fresh grant. -/
-public theorem changed_retirement_conflicts (state : S) (call changed : Call)
+public theorem changed_retirement_conflicts (changed : type_of% call)
     (sameKey : address changed = address call)
     (stored : state.retirements (address call) = some call.request)
     (different : call.request ≠ changed.request) :
@@ -256,7 +257,7 @@ public theorem changed_retirement_conflicts (state : S) (call changed : Call)
   rfl
 
 /-- Grant operations do not change the retirement map. -/
-public theorem submit_preserves_retirements (state : S) (call : Call) :
+public theorem submit_preserves_retirements :
     (submit limit charge authorize eligible state call).2.retirements = state.retirements := by
   unfold submit
   split <;> try rfl
@@ -268,7 +269,7 @@ public theorem submit_preserves_retirements (state : S) (call : Call) :
 
 /-- Erasing retirements commutes with the entire submission when no fence
 applies, including replays, conflicts and both kinds of refusal. -/
-private theorem submit_authority_of_not_retired (state : S) (call : Call)
+private theorem submit_authority_of_not_retired
     (notRetired : state.retirements (address call) = none) :
     let submitted := submit limit charge authorize eligible state call
     let grant := state.authority.reserveGrant limit charge authorize eligible call.key call.operation call.request
@@ -296,7 +297,7 @@ private theorem submit_authority_of_not_retired (state : S) (call : Call)
 
 /-- If the grant commits first, a later retirement observes its original
 receipt and leaves its hold in place. -/
-public theorem grant_then_retire (state : S) (call : Call) (assignment : Authorized.Assignment)
+public theorem grant_then_retire (assignment : Authorized.Assignment)
     (missing : lookup state call = none)
     (ready : state.authority.reservation.admissible limit charge authorize eligible
       (ReservedGrant.State.reservationProposal call.key call.request))
@@ -333,7 +334,7 @@ public theorem grant_then_retire (state : S) (call : Call) (assignment : Authori
 /-- If retirement commits first, any delayed original remains fenced.
 A separately keyed replacement can still win under the ordinary guards
 in the same generation. Its grant leaves the old retirement readable. -/
-public theorem retire_then_alternative (state : S) (old replacement : Call)
+public theorem retire_then_alternative (old replacement : type_of% call)
     (oldMissing : lookup state old = none) (replacementMissing : lookup state replacement = none)
     (sameGeneration : replacement.key = old.key) (differentOperation : replacement.operation ≠ old.operation)
     (assignment : Authorized.Assignment)

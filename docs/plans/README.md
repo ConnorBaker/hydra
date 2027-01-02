@@ -15,6 +15,17 @@ optimizations from the reproduced launch-store reopen cycle (L10). Neither route
 
 The [L5](postgres-progress.md#l4-and-l5--waiting-for-a-writer-versus-losing-its-reply), [L6](postgres-progress.md#l6-and-l7--recovery-cuts) and [L14](postgres-progress.md#l14--returned-actor-did-not-identify-the-inserted-occurrence) entries distinguish a consumed execution claim, an interrupted copy and a changed insertion. The [operator procedure](../manual/HydraDocs/Deployment/Queue.lean#L126) requires the original admitted supervisor and protected boundary. [Restart evidence](../manual/HydraDocs/Deployment.lean#L287) now ties recovery and progress to one successor. Forecast comparisons validate the full projected reply before reusing original offers. A grouped PostgreSQL observation shares one generation header; an earlier assignment retains its own charge.
 
+## Checking the premises together (parent `700661c0c`)
+
+The manual challenges cited theorems for direct contradictions. It cannot establish reachability.
+Run the [standalone proofs and packaged core checks](../manual/HydraDocs/Verification.lean#L85):
+
+- [One-cut handoff](../../lean-tests/control/PromotedService.lean) carries the recovered state into the response proof. [Stopped-writer recovery](../../lean-tests/control/RestartHistory.lean) instead includes a committed unanswered tail. [Partition handoff](../../lean-tests/control/PartitionHandoff.lean) needs a separate supervisor stop.
+- [Standing grant](../../lean-tests/control/StandingGrant.lean) supplies an actual unpaid live occurrence on a finite run. [Backend response](../../lean-tests/control/ServiceOpportunity.lean) distinguishes recurring opportunities from unrelated traffic.
+- [Trigger replay](../../lean-tests/gateways/ProtectedReplay.lean) checks both handlers on one protected row, including a different-epoch refusal. [Release assembly](../../lean-tests/control/ReleaseValidator.lean) transfers both ties at one receiving cut. [Publication order](../../lean-tests/storage/PublicationOrder.lean) distinguishes a bare epoch check from a guarded update.
+
+These are model cases, not physical deployment evidence. Keep the [provider obligations](recovery-contracts.md) explicit. The change to the signed recovery contract strengthens the supplied order, not the runtime protocol. The forecast proof shares one correspondence over ordered rows. The [offline release checker](../../packages/control/registry/laws/HydraRegistryLaws/Execution/ReleaseValidator.lean) tests support for a complete receipt, not just a key. Repeated deliveries do not change support. Candidate manifests, unlike deliveries, must still agree with multiplicity. Runtime identifiers no longer require a local syntax declaration; use ordinary binders or an existing type name before adding grammar.
+
 ## Source-bound observations (parent `fed8cadcb`)
 
 - [Forecasts and roster pricing](../manual/HydraDocs/Implementation/Placement.lean): keep source requests in
