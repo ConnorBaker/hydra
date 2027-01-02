@@ -20,8 +20,9 @@ public inductive TriggerResult where
   | exhausted
   /-- Observe a new run, or the active run when `reused` is true. -/
   | accepted (runId : Nat) (reused : Bool)
-  /-- Observe the durable registration of an explicit trigger or its exact replay. -/
-  | registered (runId : Nat) (replayed : Bool) (epoch : Option String := none)
+  /-- Observe the durable registration of an explicit trigger or its exact replay.
+  An absent epoch is an unaddressable receipt, not an unspecified epoch. -/
+  | registered (runId : Nat) (replayed : Bool) (epoch : Option String)
   deriving Repr
 
 /-- How this gateway delegates work. The mode does not assert controller health. -/

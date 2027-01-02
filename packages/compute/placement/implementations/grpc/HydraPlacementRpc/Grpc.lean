@@ -125,7 +125,7 @@ def handlePlan (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Pl
   match decodeRequest bytes with
   | .error cause => return (ByteArray.empty, .invalidArgument cause)
   | .ok snapshot =>
-    if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
+    if let .error cause := snapshot.check then
       return (ByteArray.empty, .invalidArgument cause)
     match ← planner snapshot with
     | .error status =>
@@ -312,7 +312,7 @@ def receive (limits : Limits) (call : IO (Except String _root_.Grpc.CallResult))
 /-- Validate one snapshot, invoke the supplied unary transport and check the response. -/
 def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
     (snapshot : Snapshot) : IO (Except CallError Snapshot.Plan) := do
-  match Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ with
+  match snapshot.check with
   | .error cause => return .error (.invalidRequest cause)
   | .ok () =>
     let bytes := encodeRequest snapshot

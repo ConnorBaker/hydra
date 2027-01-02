@@ -155,15 +155,17 @@ private def observe (db : Backend) (id : Identity) (expected : Option Key) :
   -- Only the stored registration, checked byte for byte by lookup, can
   -- supply requests for the winning grant. Never use today's approved list.
   let offers ← IO.ofExcept ((DurableQueue.Capacity.Mode.named db.limits).decodePlacements json)
-  let requests := offers.map fun offer =>
-    ((), offer.operation, GrantRecovery.Request.mk offer.claimant none offer.descriptor)
   let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger
   let [evaluation, realization, _] := db.source.splitOn ":" | throw invalid
-  let [(_, entry, some grant, reads)] ← ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
-      lineage id.scope (evaluation ++ ":" ++ realization) #[(key, requests)] (some (winner offers)) | throw invalid
-  if let some g := grant then
-    unless reads.any (fun (_, op, result) =>
-        op == g.operation && result == some (.recorded (.granted g.assignment))) do throw invalid
+  let page ← ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger lineage id.scope
+    (evaluation ++ ":" ++ realization) #[(key, offers)]
+    (fun p => (p.operation, ⟨p.claimant, none, p.descriptor⟩)) (some (winner offers))
+  let ⟨index, entry, some grant, reads, _, _, _⟩ := page[0] | throw invalid
+  let reads := reads.cast (m := offers.size) (by rw [Fin.eq_zero index]; rfl)
+  unless grant.all (fun (g : Grant) =>
+      let wanted := some (GrantRecovery.Result.recorded (.granted g.assignment))
+      Nat.anyLTTR offers.size fun i hi => offers[i].operation == g.operation && reads[i] == wanted) do
+    throw invalid
   return .registered key build entry.observe grant
 
 /-- Read-only check for an operator issuing a direct delivery. Require the

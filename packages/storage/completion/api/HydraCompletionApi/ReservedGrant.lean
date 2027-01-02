@@ -66,30 +66,63 @@ variable (authorized eligible :
   Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
 variable [DecidableRel authorized] [DecidableRel eligible]
 
+local notation "Scope" => State Allocation Context OperationId Claimant Claim Descriptor Decision
+local notation "Request" => GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)
+
+/-- Only a vacant slot is eligible for reservation. A refusal here is not a
+receipt; once admitted even an unsuccessful comparison must be remembered. -/
+@[expose, inline] public def reserveFresh (state : Scope) (key : Key) (operation : OperationId)
+    (request : Request) (_fresh : state.completion.records (key, operation) = none) :
+    Option (GrantRecovery.Receipt × Scope) :=
+  let reservation := state.reservation.reserve limit charge authorized eligible (reservationProposal key request)
+  if reservation.1 then
+    let (receipt, next) := state.completion.remember key operation request
+    let capacity := match receipt with
+      | .granted _ => reservation.2
+      | .rejected => state.reservation
+    some (receipt, ⟨capacity, next⟩)
+  else none
+
 /-- Record new capacity and dispatch authority together. Recovering a recorded
 operation consults its historical receipt and leaves the current state intact. -/
-@[expose] public def reserveGrant (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)) : Result ×
-      State Allocation Context OperationId Claimant Claim Descriptor Decision :=
-  match state.completion.records (key, operation) with
-  | some _ => (.grant (state.completion.grant key operation request).1, state)
-  | none =>
-    let reservation := state.reservation.reserve limit charge authorized eligible
-      (reservationProposal key request)
-    if reservation.1 then
-      let grant := state.completion.grant key operation request
-      match grant.1 with
-      | .recorded (.granted _) => (.grant grant.1, ⟨reservation.2, grant.2⟩)
-      | _ => (.grant grant.1, { state with completion := grant.2 })
-    else
-      (.reservationRefused, state)
+@[expose] public def reserveGrant (state : Scope) (key : Key) (operation : OperationId)
+    (request : Request) : Result × Scope :=
+  let prior := state.completion.records (key, operation)
+  if fresh : prior = none then
+    match state.reserveFresh limit charge authorized eligible key operation request fresh with
+    | some (receipt, next) => (.grant (.recorded receipt), next)
+    | none => (.reservationRefused, state)
+  else
+    let row := prior.get (Option.isSome_iff_ne_none.mpr fresh)
+    (.grant (GrantRecovery.Record.classify row request), state)
+
+variable (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
+  (key : Key) (operation : OperationId)
+  (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
+
+/-- In the absence of a receipt, admission performs exactly the ordinary
+comparison. Only its successful assignments consume the reservation. -/
+@[simp] public theorem reserveFresh_eq (fresh : state.completion.records (key, operation) = none) :
+    let reservation := state.reservation.reserve limit charge authorized eligible (reservationProposal key request)
+    let assigned := (state.completion.authority.assign key request.expected).1
+    state.reserveFresh limit charge authorized eligible key operation request fresh =
+      if reservation.1 then
+        some (assigned.elim .rejected .granted,
+          ⟨if assigned.isSome then reservation.2 else state.reservation,
+            (state.completion.grant key operation request).2⟩)
+      else none := by
+  cases assigned : (state.completion.authority.assign key request.expected).1 <;>
+    simp [reserveFresh, GrantRecovery.State.grant, fresh, GrantRecovery.State.remember, assigned]
+
+/-- Historical decisions take precedence over capacity, even on a mismatch. -/
+public theorem reserveGrant_known {result : GrantRecovery.Result}
+    (seen : state.completion.lookupGrantReceipt key operation request = some result) :
+    state.reserveGrant limit charge authorized eligible key operation request = (.grant result, state) := by
+  obtain ⟨_, stored, rfl⟩ := Option.map_eq_some_iff.mp seen
+  simp [reserveGrant, stored]
 
 /-- A fresh operation refused by the reservation leaves the entire state intact. -/
 public theorem reservation_refusal_unchanged
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
     (refused : (state.reservation.reserve limit charge authorized eligible
       (reservationProposal key request)).1 = false) :
@@ -100,47 +133,30 @@ public theorem reservation_refusal_unchanged
 /-- An exact replay returns its original receipt without acquiring allocations
 again or changing the current dispatch. -/
 public theorem replay
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (receipt : GrantRecovery.Receipt)
     (recorded : state.completion.records (key, operation) = some ⟨request, receipt⟩) :
     state.reserveGrant limit charge authorized eligible key operation request =
-      (.grant (.recorded receipt), state) := by
-  simp [reserveGrant, recorded, state.completion.replay key operation request receipt recorded]
+      (.grant (.recorded receipt), state) :=
+  reserveGrant_known limit charge authorized eligible state key operation request
+    (state.completion.lookupGrantReceipt_recorded key operation request receipt recorded)
 
 /-- Reusing an operation with a changed placement conflicts even if both
 proposals carry the original claimant. -/
 public theorem operation_conflict
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    {original request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)}
+    {original request : Request}
     (receipt : GrantRecovery.Receipt)
     (recorded : state.completion.records (key, operation) = some ⟨original, receipt⟩)
     (sameClaimant : request.claimant = original.claimant)
     (changed : request.descriptor ≠ original.descriptor) :
     state.reserveGrant limit charge authorized eligible key operation request =
       (.grant .conflict, state) := by
-  have conflict := state.completion.conflict key operation recorded sameClaimant
-    (fun equal => changed (congrArg GrantRecovery.Request.descriptor equal))
-  simp [reserveGrant, recorded, conflict]
-
-private theorem fresh_receipt
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
-    (fresh : state.completion.records (key, operation) = none) :
-    (state.completion.grant key operation request).1 =
-      .recorded ((state.completion.authority.assign key request.expected).1.elim
-        .rejected .granted) :=
-  congrArg Prod.fst (state.completion.fresh_grant_refines key operation request fresh)
+  apply reserveGrant_known
+  have different : request ≠ original := fun same => changed (congrArg GrantRecovery.Request.descriptor same)
+  simp [GrantRecovery.State.lookupGrantReceipt, recorded, GrantRecovery.Record.classify, sameClaimant, different]
 
 /-- A fresh successful grant requires an admissible placement in the current
 reservation state and a successful comparison against current assignment authority. -/
 public theorem fresh_grant_iff
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (fresh : state.completion.records (key, operation) = none) :
     (state.reserveGrant limit charge authorized eligible key operation request).1 =
       .grant (.recorded (.granted assignment)) ↔
@@ -150,14 +166,11 @@ public theorem fresh_grant_iff
   cases retained : (state.reservation.reserve limit charge authorized eligible
     (reservationProposal key request)).1 <;>
     cases assigned : (state.completion.authority.assign key request.expected).1 <;>
-    simp [reserveGrant, fresh, retained, fresh_receipt state key operation request fresh, assigned]
+    simp [reserveGrant, fresh, retained, assigned]
 
 /-- If capacity and policy would accept but assignment authority refuses, keep
 the durable grant decision and leave the held allocations intact. -/
 public theorem fresh_grant_refusal
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
     (retained : (state.reservation.reserve limit charge authorized eligible
       (reservationProposal key request)).1 = true)
@@ -165,41 +178,22 @@ public theorem fresh_grant_refusal
     state.reserveGrant limit charge authorized eligible key operation request =
       (.grant (.recorded .rejected),
         { state with completion := (state.completion.grant key operation request).2 }) := by
-  simp [reserveGrant, fresh, retained, fresh_receipt state key operation request fresh, refused]
+  simp [reserveGrant, fresh, retained, refused]
 
 /-- Once a comparison is made, repeating the request after losing its reply
 returns the original decision and changes neither part of the state. -/
 public theorem retry_after_comparison
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
     (retained : (state.reservation.reserve limit charge authorized eligible
       (reservationProposal key request)).1 = true) :
     let compared := state.reserveGrant limit charge authorized eligible key operation request
     compared.2.reserveGrant limit charge authorized eligible key operation request = compared := by
   have recorded := state.completion.fresh_grant_record key operation request fresh
-  dsimp only
-  cases assigned : (state.completion.authority.assign key request.expected).1 with
-  | none =>
-    rw [fresh_grant_refusal limit charge authorized eligible state key operation request fresh retained assigned]
-    exact replay limit charge authorized eligible _ key operation request .rejected
-      (by simpa [assigned] using recorded)
-  | some assignment =>
-    have granted := fresh_receipt state key operation request fresh
-    simp only [assigned, Option.elim_some] at granted recorded
-    rw [show state.reserveGrant limit charge authorized eligible key operation request =
-      (.grant (.recorded (.granted assignment)),
-        ⟨(state.reservation.reserve limit charge authorized eligible (reservationProposal key request)).2,
-          (state.completion.grant key operation request).2⟩) by simp [reserveGrant, fresh, retained, granted]]
-    exact replay limit charge authorized eligible _ key operation request (.granted assignment) recorded
+  simp [reserveGrant, fresh, retained, recorded, GrantRecovery.Record.classify]
 
 /-- A fresh successful grant installs the same placement in the allocation
 scope and the current dispatch, preserving the policy context. -/
 public theorem fresh_grant_installs
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (fresh : state.completion.records (key, operation) = none)
     (committed : (state.reserveGrant limit charge authorized eligible key operation request).1 =
       .grant (.recorded (.granted assignment))) :
@@ -211,43 +205,24 @@ public theorem fresh_grant_installs
     (fresh_grant_iff limit charge authorized eligible state key operation request assignment fresh).mp committed
   have retained := (state.reservation.reserve_succeeds_iff limit charge authorized eligible
     (reservationProposal key request)).mpr admissible
-  have added := state.reservation.reserve_state_of_success limit charge authorized eligible
-    (reservationProposal key request) retained
-  change (state.reservation.reserve limit charge authorized eligible (reservationProposal key request)).2 =
-    { state.reservation with held := state.reservation.held ∪ request.descriptor.allocations.toFinset } at added
-  have dispatch := state.completion.fresh_grant_dispatch key operation request assignment fresh assigned
-  simpa [reserveGrant, fresh, retained, fresh_receipt state key operation request fresh, assigned]
-    using And.intro added dispatch
+  simp [reserveGrant, fresh, retained, assigned]
+  exact ⟨state.reservation.reserve_state_of_success limit charge authorized eligible _ retained,
+    state.completion.fresh_grant_dispatch key operation request assignment fresh assigned⟩
 
 /-- The decision preserves all current capacity limits from a state that fits. -/
 public theorem reserveGrant_preserves_capacity
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (within : Capacity.withinCapacity (limit state.reservation.context)
       (charge state.reservation.context) state.reservation.held) :
     let next := (state.reserveGrant limit charge authorized eligible key operation request).2.reservation
     Capacity.withinCapacity (limit next.context) (charge next.context) next.held := by
   have reserved := state.reservation.reserve_preserves_capacity limit charge authorized eligible
     (reservationProposal key request) within
-  cases recorded : state.completion.records (key, operation) with
-  | some record => simpa only [reserveGrant, recorded] using within
-  | none =>
-    cases retained : (state.reservation.reserve limit charge authorized eligible
-      (reservationProposal key request)).1 with
-    | false => simpa [reserveGrant, recorded, retained] using within
-    | true =>
-      have receipt := fresh_receipt state key operation request recorded
-      cases assigned : (state.completion.authority.assign key request.expected).1 with
-      | none => simpa [reserveGrant, recorded, retained, assigned, receipt] using within
-      | some assignment => simpa [reserveGrant, recorded, retained, assigned, receipt] using reserved
+  simp only [reserveGrant, reserveFresh_eq]
+  split_ifs <;> assumption
 
 /-- A crash between separate writes can leave either a newly held allocation
 without its dispatch, or a new dispatch without its required allocation. -/
 public theorem split_write_counterexample
-    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
-    (key : Key) (operation : OperationId)
-    (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (allocation : Allocation)
     (fresh : state.completion.records (key, operation) = none)
     (before : state.completion.pendingDispatch key = none)

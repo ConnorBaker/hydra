@@ -54,6 +54,15 @@ local notation "Model" => Hydra.Realization.Registration.State Attempt (List Str
 local notation "Provider" => Registry Attempt (List String) Selection Evidence
 local notation "Reader" => Journal.Reader Source Event Terminal
 
+/-- Every pair in the sequential loop has an actual registry reply and
+its own returned callback, without assuming durable retention. -/
+public theorem Rounds.returned {pairs : List (Item × Key)} (rounds : Rounds registry onReceipt s pairs t) :
+    ∀ p ∈ pairs, ∃ u v w, registry.ensure p.1 u = .ok (.registered p.2) v ∧ onReceipt p.1 p.2 v = .ok () w := by
+  induction rounds with
+  | nil => simp
+  | push _ called returned ih =>
+    intro p hp; exact (List.mem_append.mp hp).elim (ih p) (fun h => by obtain rfl := List.mem_singleton.mp h; exact ⟨_, _, _, called, returned⟩)
+
 /-- Accumulate the local obligations in actual invocation order. -/
 public theorem Rounds.retained {rep : World → Model → Prop}
     {pairs : List (Item × Key)} {start : Model}

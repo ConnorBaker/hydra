@@ -231,8 +231,8 @@ public def step (s : S) : Action → S
 
 private theorem records_advance (s : S) (other : Call) :
     Relation.ReflTransGen GrantRecovery.State.Step s.completion (step limit charge authorized eligible s (.grant other)).completion := by
-  simp only [step, State.reserveGrant]
-  split <;> first | exact .refl | (split <;> first | (split <;> exact .single (.grant ..)) | exact .refl)
+  simp only [step, State.reserveGrant, State.reserveFresh_eq]
+  split_ifs <;> first | exact .refl | exact .single (.grant ..)
 
 private theorem step_preserves_live {context : Context} {call : Call} {assignment : Authorized.Assignment} {s : S}
     (live : Live context call assignment s) (event : Action) (independent : Independent call event) :
@@ -242,15 +242,14 @@ private theorem step_preserves_live {context : Context} {call : Call} {assignmen
   | release removed => exact ⟨record, dispatch, unchanged, fun _ m => Finset.mem_sdiff.mpr ⟨held m, Finset.disjoint_left.mp independent m⟩⟩
   | grant other =>
     rcases independent with different | rfl
-    · have records := GrantRecovery.State.records_survive_steps (records_advance limit charge authorized eligible s other) record
+    · refine ⟨GrantRecovery.State.records_survive_steps (records_advance limit charge authorized eligible s other) record, ?_⟩
       have current := (dispatch_other_key s call other different).trans dispatch
-      simp only [step, State.reserveGrant] at records ⊢
-      split <;> try exact ⟨record, dispatch, unchanged, held⟩
-      split <;> try exact ⟨record, dispatch, unchanged, held⟩
-      rename_i fits; split
-      · have hres := s.reservation.reserve_state_of_success limit charge authorized eligible _ fits
-        exact ⟨by simpa [State.reserveGrant, *] using records, current, hres ▸ unchanged, hres ▸ held.trans Finset.subset_union_left⟩
-      · exact ⟨by simpa [State.reserveGrant, *] using records, current, unchanged, held⟩
+      simp only [step, State.reserveGrant, State.reserveFresh_eq]
+      split_ifs <;> try exact ⟨dispatch, unchanged, held⟩
+      · rename_i _ fits _
+        have added := s.reservation.reserve_state_of_success limit charge authorized eligible _ fits
+        exact ⟨current, added ▸ unchanged, added ▸ held.trans Finset.subset_union_left⟩
+      · exact ⟨current, unchanged, held⟩
     · simp only [step]; rw [s.replay limit charge authorized eligible _ _ _ _ record]; exact ⟨record, dispatch, unchanged, held⟩
 
 /-- A fresh comparison installs all requested holds. Independent operations
@@ -264,11 +263,10 @@ public theorem live_through_history (s : S) (call : Call) (assignment : Authoriz
   obtain ⟨reservation, dispatch⟩ := s.fresh_grant_installs limit charge authorized eligible call.key call.operation call.request assignment fresh granted
   have fg := (s.fresh_grant_iff limit charge authorized eligible call.key call.operation call.request assignment fresh).mp granted
   have retained := (s.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr fg.1
-  have compared := congrArg Prod.fst (s.completion.fresh_grant_refines call.key call.operation call.request fresh); dsimp only at compared
   refine List.foldlRecOn (motive := Live s.reservation.context call assignment) events _ ?_
     (fun _ live event member => step_preserves_live limit charge authorized eligible live event (safe event member))
-  exact ⟨by simp [step, State.reserveGrant, fresh, retained, compared, s.completion.fresh_grant_record call.key call.operation call.request fresh, fg.2],
-    dispatch, by simp [step, reservation], by simp only [step, reservation]; exact Finset.subset_union_right⟩
+  refine ⟨?_, dispatch, by simp [step, reservation], by simp only [step, reservation]; exact Finset.subset_union_right⟩
+  simp [step, State.reserveGrant, fresh, retained, s.completion.fresh_grant_record call.key call.operation call.request fresh, fg.2]
 
 /-- Conservative start check for one execution identity. It consumes a
 pending permission only after checking the original fresh grant and the
@@ -365,8 +363,10 @@ public def submit (slots : Nat) (s : Pool Op WorkerId Descriptor) (c : Call Op W
   | some r => (.grant r, s)
   | none =>
     if s.held.card < slots then
-      let g := s.ledger.grant c.key c.operation c.request
-      (.grant g.1, ⟨g.2, match g.1 with | .recorded (.granted a) => insert (c.key, a) s.held | _ => s.held⟩)
+      let (receipt, next) := s.ledger.remember c.key c.operation c.request
+      (.grant (.recorded receipt), ⟨next, match receipt with
+        | .granted a => insert (c.key, a) s.held
+        | .rejected => s.held⟩)
     else (.reservationRefused, s)
 
 /-- Atomic effects of the pool interface. -/
@@ -390,7 +390,13 @@ private theorem advance (s : Pool Op WorkerId Descriptor) (cmd : Command Op Work
   cases cmd with
   | reserve => exact .single (.reserve ..)
   | resolve => exact .single (.resolve ..)
-  | grant => simp only [step, submit, Prod.map, id_eq]; split <;> first | exact .refl | (split <;> first | exact .single (.grant ..) | exact .refl)
+  | grant c =>
+    simp only [step, submit, Prod.map, id_eq]
+    split <;> try exact .refl
+    rename_i missing; split <;> try exact .refl
+    have action := State.Step.grant s.ledger c.key c.operation c.request
+    simp [State.grant, (State.lookupGrantReceipt_eq_none_iff ..).mp missing] at action
+    exact .single action
   | _ => exact .refl
 
 private theorem extends_log (pre post : List (Command Op WorkerId Descriptor)) :
@@ -450,10 +456,9 @@ public theorem replay_iff : submit slots s c = (.grant (.recorded r), s) ↔ loo
     split
     · refine ⟨fun eq => ?_, by simp [absent]⟩
       have fresh := (State.lookupGrantReceipt_eq_none_iff ..).mp absent
-      have stored := s.ledger.fresh_grant_record c.key c.operation c.request fresh
-      have eqL : (s.ledger.grant c.key c.operation c.request).2 = s.ledger :=
-        congrArg (fun p : ReservedGrant.Result × Pool Op WorkerId Descriptor => p.2.ledger) eq
-      rw [eqL, fresh] at stored; contradiction
+      have eqL := congrArg (fun p : ReservedGrant.Result × Pool Op WorkerId Descriptor =>
+        p.2.ledger.records (c.key, c.operation)) eq
+      simp [State.remember, Semantics.WithReceipts.updateKey, fresh] at eqL
     · simp [absent]
 
 end PoolOps

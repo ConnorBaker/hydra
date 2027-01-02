@@ -119,6 +119,11 @@ private theorem lookup_missing (state : S) (call : Call) :
     lookup state call = none ↔ state.decisions (address call) = none :=
   Option.map_eq_none_iff
 
+private theorem grant_missing {state : S} {call : Call} (missing : lookup state call = none) :
+    state.authority.completion.records (call.key, call.operation) = none := by
+  change state.completionSlice.records (address call) = none
+  simp [State.completionSlice, (lookup_missing ..).mp missing]
+
 private theorem lookup_retirement {state : S} (call : Call) {request}
     (stored : state.retirements (address call) = some request) :
     lookup state call = some (if request = call.request then .retired else .conflict) := by
@@ -213,26 +218,27 @@ variable (limit : Context → Resource → Quantity)
 can change authority; retain its actual reply, including rejection, without
 reading back or copying an earlier receipt on every retry. -/
 public def submit (state : S) (call : Call) : Submission × S :=
-  match lookup state call with
+  match seen : lookup state call with
   | some .retired => (.retired, state)
   | some .conflict => (.conflict, state)
   | some (.comparison result) => (.grant (.grant result), state)
   | none =>
-    let (result, next) := state.authority.reserveGrant limit charge authorize eligible
-      call.key call.operation call.request
-    let after := match result with
-      | .grant (.recorded receipt) =>
+    match state.authority.reserveFresh limit charge authorize eligible
+        call.key call.operation call.request (grant_missing seen) with
+    | none => (.grant .reservationRefused, state)
+    | some (receipt, next) =>
+      (.grant (.grant (.recorded receipt)),
         ⟨next.reservation, next.completion.authority, next.completion.latest,
-          updateKey state.decisions (address call) (some ⟨call.request, .inr receipt⟩)⟩
-      | _ => state
-    (.grant result, after)
+          updateKey state.decisions (address call) (some ⟨call.request, .inr receipt⟩)⟩)
 
 /-- A retired operation cannot grant even if a delayed call reaches the
 authority after the placement becomes eligible. The whole state is preserved. -/
 public theorem submit_retired (state : S) (call : Call)
     (retired : lookup state call = some .retired) :
     submit limit charge authorize eligible state call = (.retired, state) := by
-  rw [submit, retired]
+  unfold submit
+  split <;> rename_i seen <;> cases retired.symm.trans seen
+  rfl
 
 /-- Reusing a retired operation key with a changed binding neither replays a
 retirement nor attempts a fresh grant. -/
@@ -244,7 +250,10 @@ public theorem changed_retirement_conflicts (state : S) (call changed : Call)
       submit limit charge authorize eligible state changed = (.conflict, state) := by
   have conflict := lookup_retirement changed (sameKey.symm ▸ stored)
   simp only [different, ↓reduceIte] at conflict
-  exact ⟨conflict, by rw [submit, conflict]⟩
+  refine ⟨conflict, ?_⟩
+  unfold submit
+  split <;> rename_i seen <;> cases conflict.symm.trans seen
+  rfl
 
 /-- Grant operations do not change the retirement map. -/
 public theorem submit_preserves_retirements (state : S) (call : Call) :
@@ -252,7 +261,6 @@ public theorem submit_preserves_retirements (state : S) (call : Call) :
   unfold submit
   split <;> try rfl
   rename_i missing
-  dsimp only
   split <;> try rfl
   funext key
   by_cases eq : key = address call <;>
@@ -262,29 +270,29 @@ public theorem submit_preserves_retirements (state : S) (call : Call) :
 applies, including replays, conflicts and both kinds of refusal. -/
 private theorem submit_authority_of_not_retired (state : S) (call : Call)
     (notRetired : state.retirements (address call) = none) :
-    (submit limit charge authorize eligible state call).2.authority =
-      (state.authority.reserveGrant limit charge authorize eligible
-        call.key call.operation call.request).2 := by
+    let submitted := submit limit charge authorize eligible state call
+    let grant := state.authority.reserveGrant limit charge authorize eligible call.key call.operation call.request
+    submitted.1 = .grant grant.1 ∧ submitted.2.authority = grant.2 := by
+  dsimp only; unfold submit
   cases stored : state.decisions (address call) with
   | some row =>
     rcases row with ⟨request, _ | receipt⟩
     · simp [State.retirements, stored] at notRetired
-    · simp [submit, lookup, ReservedGrant.State.reserveGrant, State.authority, State.completionSlice,
-        address, show state.decisions (call.key, call.operation) = _ from stored]
+    · split <;> rename_i seen <;> simp [lookup, stored] at seen
+      simp [ReservedGrant.State.reserveGrant, State.authority, State.completionSlice,
+        show (call.key, call.operation) = address call from rfl, stored, seen]
   | none =>
-    have fresh : state.authority.completion.records (call.key, call.operation) = none := by
-      simp [State.authority, State.completionSlice, show (call.key, call.operation) = address call from rfl, stored]
-    rw [submit, (lookup_missing _ _).mpr stored]
-    cases allowed : (state.authority.reservation.reserve limit charge authorize eligible
-        (ReservedGrant.State.reservationProposal call.key call.request)).1 with
-    | false => simp [state.authority.reservation_refusal_unchanged limit charge authorize eligible _ _ _ fresh allowed]
+    have missing := (lookup_missing _ _).mpr stored
+    have fresh := grant_missing missing
+    split <;> rename_i seen <;> cases missing.symm.trans seen
+    simp only [ReservedGrant.State.reserveGrant, dite_eq_left fresh, ReservedGrant.State.reserveFresh_eq]
+    cases fits : (state.authority.reservation.reserve limit charge authorize eligible
+      (ReservedGrant.State.reservationProposal call.key call.request)).1 with
+    | false => simp
     | true =>
-      cases assigned : (state.authority.completion.authority.assign call.key call.request.expected).1 <;>
-        simp only [ReservedGrant.State.reserveGrant, fresh, allowed, ↓reduceIte, GrantRecovery.State.grant,
-          GrantRecovery.State.remember, assigned, Option.elim_none, Option.elim_some, Prod.map, id_eq] <;>
-        dsimp only [State.authority, State.completionSlice] <;>
-        congr 2 <;> funext key <;> by_cases h : key = (call.key, call.operation) <;>
-        simp [updateKey, address, h]
+      simp [State.authority, State.completionSlice, GrantRecovery.State.grant,
+        show (call.key, call.operation) = address call from rfl, stored, GrantRecovery.State.remember]
+      funext key; by_cases h : key = address call <;> simp [updateKey, h]
 
 /-- If the grant commits first, a later retirement observes its original
 receipt and leaves its hold in place. -/
@@ -305,18 +313,19 @@ public theorem grant_then_retire (state : S) (call : Call) (assignment : Authori
         some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ := by
   have noDec := (lookup_missing state call).mp missing
   have notRetired : state.retirements (address call) = none := by simp [State.retirements, noDec]
-  have fresh : state.authority.completion.records (call.key, call.operation) = none := by
-    simp [State.authority, State.completionSlice, show (call.key, call.operation) = address call from rfl, noDec]
+  have fresh := grant_missing missing
   have accepted := (state.authority.fresh_grant_iff limit charge authorize eligible
     call.key call.operation call.request assignment fresh).mpr ⟨ready, assigned⟩
-  have authEq := submit_authority_of_not_retired limit charge authorize eligible state call notRetired
+  obtain ⟨answer, authEq⟩ := submit_authority_of_not_retired limit charge authorize eligible state call notRetired
+  rw [accepted] at answer
   have seen : lookup (submit limit charge authorize eligible state call).2 call =
       some (.comparison (.recorded (.granted assignment))) := by
-    rw [submit, missing]
-    simp [accepted, lookup, updateKey, GrantRecovery.Record.classify]
+    have fits := (state.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mpr ready
+    unfold submit; split <;> rename_i seen <;> cases missing.symm.trans seen
+    simp [fits, assigned, lookup, updateKey, GrantRecovery.Record.classify]
   obtain ⟨held, dispatch⟩ := state.authority.fresh_grant_installs limit charge authorize eligible
     call.key call.operation call.request assignment fresh accepted
-  exact ⟨by simp [submit, missing, accepted], seen,
+  exact ⟨answer, seen,
     fun permitted => retire_of_lookup_some _ _ permitted seen,
     by rw [authEq]; exact held,
     by rw [authEq]; exact dispatch⟩

@@ -274,7 +274,11 @@ CI judgments and standing obligations
 :::
 
 :::theorem "finite-jobset-verdict" (parent := "standing-policies") (uses := "finite-support-characterization") (lean := "Hydra.JobsetObservation.allRequired_succeeded_iff, Hydra.Release.mem_published_iff, Hydra.Release.Validator.Joint.mem_validate")
-A finite required set succeeds iff discovery is accounted for and every selection is satisfied; publication requires exact inventory accounting, no fatal diagnostic, a positive report per member, and one admissible realization usable jointly in one destination view.
+A finite required set succeeds iff discovery is accounted for and every selection is satisfied. Publication requires exact inventory accounting, no fatal diagnostic, and a positive report and admissible realization for each required job. Their artifacts must be usable together in one destination view.
+:::
+
+:::theorem "ranked-release-assembly" (parent := "standing-policies") (uses := "finite-jobset-verdict") (lean := "Hydra.Controller.StandingEvaluation.Release.Assembly.observed, Hydra.Controller.StandingEvaluation.Release.Assembly.winners, Hydra.Controller.StandingEvaluation.Release.Assembly.received")
+Successful assembly requires agreement with the independent manifest, deliveries and receiver, and a definite citation answer for every otherwise qualifying family, including losers. Unknown evidence makes assembly unavailable. A negative answer excludes that family; the complete answer can be empty. Rank the cited families and keep every greatest tie. Joint usability additionally requires the receiver’s availability, resolution and reference agreements. A repeated receipt does not supply a missing constituent.
 :::
 
 :::theorem "standing-policy-reconciliation" (parent := "standing-policies") (uses := "finite-jobset-verdict, request-evidence-guard") (lean := "Hydra.StandingDemand.not_outstanding_published_iff, Hydra.StandingObligation.retirement_safe_iff, Hydra.SystemLaws.Queue.SharedWorkCancellation.authenticated_revocation_guard")
@@ -319,8 +323,12 @@ Within a scope, distinct origins receive distinct completion generation keys up 
 In an additive commutative monoid, loads satisfy inclusion–exclusion, fresh allocations fit iff each demand fits signed headroom, and disjoint-resource batches compose independently; separate checks miss shared last-slot races and overlapping peaks (`shared_last_slot_counterexample`).
 :::
 
-:::theorem "atomic-reservation-and-grant" (parent := "scheduling") (uses := "scoped-capacity-composition, grant-receipt-replay") (lean := "Hydra.Reservation.State.reserve_preserves_capacity, Hydra.ReservedGrant.State.fresh_grant_installs, Hydra.ConcurrentGrants.grants_preserve_capacity")
-Reservation preserves capacity and admits at most one contending proposal for a last slot; fresh grants install allocation and dispatch atomically, and physical settlement commutes with guarded resolution.
+:::theorem "reservation-capacity" (parent := "scheduling") (uses := "scoped-capacity-composition") (lean := "Hydra.Reservation.State.reserve_preserves_capacity, Hydra.Reservation.State.reserve_cannot_both_succeed")
+In the sequential model, reservation preserves capacity. Two successive proposals whose combined allocations would exceed capacity cannot both succeed.
+:::
+
+:::theorem "atomic-reservation-and-grant" (parent := "scheduling") (uses := "reservation-capacity, grant-receipt-replay") (lean := "Hydra.ReservedGrant.State.fresh_grant_installs, Hydra.ReservedGrant.State.settle_resolve_commute, Hydra.ConcurrentGrants.grants_preserve_capacity")
+A successful fresh grant installs allocation and dispatch in one transition. Physical settlement commutes with guarded resolution; a decision alone does not release the allocation. The provider must implement these transitions atomically.
 :::
 
 :::theorem "snapshot-placement-validation" (parent := "scheduling") (uses := "atomic-reservation-and-grant, scoped-capacity-composition") (lean := "Hydra.Scheduler.Snapshot.validate_iff, Hydra.PlacementAuthority.fresh_grant_of_valid_choice, Hydra.PlacementAuthority.competing_grant_refused_of_overload")

@@ -300,6 +300,32 @@ private def checkHttp (curl : System.FilePath) (url : String) (jobset : Jobset)
 private def links (directory : System.FilePath) : IO (Array System.FilePath) := do
   return ((← (directory / "roots").readDir).filter (·.fileName.endsWith ".root-0")).map (·.path)
 
+-- A floating declaration is not an absent declaration. A successful
+-- cache hit may constrain the receiving path; a cache failure does not.
+open PublicationEvidence in
+private def displayControls : IO Unit := do
+  let roots : Array Artifact := #[⟨"A", "narA", 1⟩, ⟨"B", "narB", 1⟩]
+  let table := roots.foldl (fun (m : Table) a => m.insert a.path ⟨a.narHash, a.narSize, #[]⟩) {}
+  let receipt ← if h : checkClosure table roots then
+    pure (⟨⟨"pub", "cut", "/store"⟩, "selected", table, roots, h⟩ : Receipt)
+    else throw (IO.userError "invalid receiving fixture")
+  let outputs : Array (String × Option String) := #[("out", none), ("dev", none)]
+  let request (k : Key) (output : String) : Publication.Request :=
+    {key := k, work := ⟨"drv", "worker", 0, ["job"], output, none⟩, outputs}
+  let first := request key "out"
+  let next := request second "dev"
+  let history : Array Hydra.Jobset.Build := #["out", "dev"].map fun output =>
+    { selection := ⟨["job"], output⟩, status := .succeeded, derivationPath := "drv" }
+  let shown := fun x y => (Publication.display "pub" #[x, y] history receipt).map
+    (·.map (·.outputPath))
+  let expected := some #[some "A", some "B"]
+  require (shown first next == expected && shown {first with cached := some (.error "lost")} next == expected &&
+    shown {first with cached := some (.ok ⟨"A", none⟩)} next == expected) "lost a floating declaration"
+  require ((shown {first with cached := some (.ok ⟨"B", none⟩)} next).isNone) "crossed cache entry"
+  for invalid in #[outputs.pop, outputs.push ("dev", none)] do
+    require ((shown {first with outputs := invalid} {next with outputs := invalid}).isNone)
+      "missing or ambiguous declaration"
+
 private def checkIncomplete (destination : Publication.Destination) (pool : EvidencedPool)
     (requests : Array Publication.Request) (cause : String) : IO Unit := do
   let builds ← destination.readSelected pool jobset.selections requests
@@ -542,6 +568,7 @@ def main : List String → IO Unit
     | "record" => record sqlite nix nixStore directory
     | "reopen" => reopen sqlite nix nixStore directory
     | "record-reserved" =>
+      displayControls
       checkSupport sqlite nix nixStore (directory / "support")
       recordReserved sqlite nix nixStore (directory / "legacy") true
       recordNamed sqlite nix nixStore (directory / "agree") .agree

@@ -45,12 +45,14 @@ private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok
   repeat' first | contradiction | split at ok
   cases ok; assumption
 
-private theorem received {action : IO (Except String Result)} {bytes : ByteArray}
-    (ok : receive limits action before = .ok (.ok bytes) after) :
+private theorem received_iff {action : IO (Except String Result)} {bytes : ByteArray} :
+    receive limits action before = .ok (.ok bytes) after ↔
     ∃ reply, action before = .ok (.ok reply) after ∧
       (reply.status.code == .ok) = true ∧ confirmedSuccess reply.trailers = true ∧
       reply.message.size ≤ limits.replyBytes ∧ reply.message = bytes := by
-  apply Triple.of_ok ok; unfold receive; vcgen <;> grind
+  constructor
+  · intro ok; apply Triple.of_ok ok; unfold receive; vcgen <;> grind
+  · rintro ⟨_, _, _, _, _, rfl⟩; apply Triple.ok_of; unfold receive; vcgen <;> grind
 
 /-- Observations from one successful unary client call. The peer can return
 a reply unrelated to any solver run. -/
@@ -67,21 +69,16 @@ public theorem Accepted.valid (h : Accepted limits call s p before after) :
     s.validate p = .ok () :=
   decode_valid h.2.2.choose_spec.2.2.2.2
 
-private theorem success (ok : planWith limits call s before = .ok (.ok p) after) :
-    Accepted limits call s p before after := by
-  apply Triple.of_ok ok; unfold planWith receive; vcgen
-  all_goals simp only [Accepted, confirmedSuccess, Bind.bind, Except.bind, Except.mapError] at *
-  all_goals grind
-
-private theorem returned (h : Accepted limits call s p before after) :
-    planWith limits call s before = .ok (.ok p) after := by
-  obtain ⟨_, _, _, _, _, _, _, _⟩ := h; apply Triple.ok_of; unfold planWith receive
-  vcgen <;> simp_all [confirmedSuccess, Except.mapError, Bind.bind, Except.bind] <;> grind
-
 /-- Exact success criterion for an arbitrary unary transport. -/
 public theorem success_iff :
-    planWith limits call s before = .ok (.ok p) after ↔ Accepted limits call s p before after :=
-  ⟨success, returned⟩
+    planWith limits call s before = .ok (.ok p) after ↔ Accepted limits call s p before after := by
+  rw [planWith, Accepted, Snapshot.validate_empty]
+  cases s.check <;> simp only [EIO.pure_ok_iff, reduceCtorEq, false_and, true_and]
+  split
+  · simp only [EIO.pure_ok_iff, reduceCtorEq, false_and, Nat.not_le_of_lt ‹_›]
+  · simp only [Nat.le_of_not_lt ‹_›, true_and, EIO.bind_ok_iff, EIO.pure_ok_iff,
+      Hydra.WP.Except.bind_ok_iff, Except.mapError_eq_ok, exists_eq_right_right]
+    grind only [received_iff, confirmedSuccess]
 
 variable {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
 
@@ -112,16 +109,18 @@ public def Failed (limits : Limits) (call : ByteArray → IO (Except String Resu
 public theorem failure {err : CallError}
     (bad : planWith limits call s before = .ok (.error err) after) :
     Failed limits call s err before after := by
-  apply Triple.of_ok bad; unfold planWith receive; vcgen <;>
-    simp only [Failed, confirmedSuccess, Bind.bind, Except.bind, Except.mapError, Except.isOk, Except.toBool] at * <;>
-    grind
+  rw [planWith, ← Snapshot.validate_empty] at bad
+  apply Triple.of_ok bad; unfold receive; vcgen <;>
+    simp only [Failed, confirmedSuccess, Bind.bind, Except.bind, Except.mapError,
+      Except.isOk, Except.toBool] at * <;> grind
 
 /-- Local rejection needs no property of the transport and leaves the
 input world unchanged. -/
 public theorem preflight (bad : ¬ (s.validate ⟨s.id, #[]⟩ = .ok () ∧
     (encodeRequest s).size ≤ limits.requestBytes)) :
     ∃ message, planWith limits call s before = .ok (.error (.invalidRequest message)) before := by
-  unfold planWith; cases valid : s.validate ⟨s.id, #[]⟩ with
+  rw [Snapshot.validate_empty] at bad
+  unfold planWith; cases valid : s.check with
   | error cause => exact ⟨cause, EIO.pure_eq _ _⟩
   | ok value => cases value; simp only [ite_eq_left (Nat.lt_of_not_ge fun fits => bad ⟨valid, fits⟩)]; exact ⟨_, EIO.pure_eq _ _⟩
 

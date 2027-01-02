@@ -431,9 +431,9 @@ private theorem registered_trace {id : Identity} {expected : Option Key} {bytes 
         offer.operation = g.operation ∧ SuccessfulOffer point.ledger key g offer := by
   obtain ⟨_, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read S configured invoked
   obtain ⟨_, later, seen⟩ := looked.retained sql
-  obtain ⟨rfl, rfl⟩ := recorded_eq ((linked.trans later).keeps committed) seen; obtain ⟨_, _, page, _, _⟩ := checked.claimant op
+  obtain ⟨rfl, rfl⟩ := recorded_eq ((linked.trans later).keeps committed) seen; obtain ⟨_, _, page, _, _⟩ := checked.claimant
   exact ⟨rfl, (DecisionPage.exact page rows).2.1 g rfl, looked, entry, offer, checked, op,
-    checked.successful op assignment terminal (rows.reflects _ _ _) (GrantCut.reachable history projection)⟩
+    checked.successful assignment terminal (rows.reflects _ _ _) (GrantCut.reachable history projection)⟩
 
 /-- A registered reply, even without a winner, reads the decision and
 all offer comparisons at one cut of a worker history. The charge flag
@@ -457,9 +457,8 @@ private theorem Delivered.decision {id : Identity} {expected : Option Key} {buil
     (∀ grant, g = some grant → point.held key grant.operation = grant.chargeHeld) ∧
     ∃ mid bytes entry offers reads,
       DecisionPage S config i.scope i.service id build key bytes entry g offers reads i.before mid ∧
-      reads = offers.toList.map fun offer =>
-        ((), offer.operation, point.ledger.lookupGrantReceipt key offer.operation
-          ⟨offer.claimant, none, offer.descriptor⟩) := by
+      reads = offers.toVector.map fun offer =>
+        point.ledger.lookupGrantReceipt key offer.operation ⟨offer.claimant, none, offer.descriptor⟩ := by
   obtain ⟨same, ⟨_, _⟩, mid, decoded, answered⟩ := delivery.observe method configured received native
   cases request.symm.trans decoded; have called := (answered_iff.mp answered).2.2
   obtain ⟨bytes, entry, offers, reads, page, status, _⟩ := decision_read S configured called

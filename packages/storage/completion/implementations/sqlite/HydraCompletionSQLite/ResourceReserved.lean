@@ -178,19 +178,34 @@ private def decision (readGrants : Bool) (key : Key) : String :=
 
 private def invalidPage := IO.userError "inconsistent SQLite catalog observation"
 
-/-- Check a registration binding and read the decisions and exact comparisons
-in input order in one pinned transaction. The caller supplies the winner row
-decoder shared with its other providers. Offer labels are opaque to storage. -/
+@[inline] private def readRow (parse : String → IO α) : StateT (List String) IO α
+  | [] => throw invalidPage
+  | line :: rest => do return (← parse line, rest)
+
+/-- Keep the original request by reference so rows can be consumed after
+releasing the page. Neither keys nor operations have to be unique. -/
+public structure Decision (requests : Array (Key × Array β)) (α : Type) where
+  index : Fin requests.size
+  entry : Authorized.Entry
+  winner : Option α
+  reads : Vector (Option GrantRecovery.Result) requests[index].2.size
+  key : Key
+  offers : Array β
+  source : (key, offers) = requests[index]
+
+/-- Read all decisions and exact comparisons in input order in one pinned
+transaction. Only the caller knows the offer type. -/
 public def decisionPage (sqlite database : System.FilePath) (lineage : LedgerLineage)
     (identity binding : String)
-    (requests : Array (Key × Array (β × UInt64 × GrantRecovery.Request UInt64 String)))
+    (requests : Array (Key × Array β)) (request : β → UInt64 × GrantRecovery.Request UInt64 String)
     (observe : Option (Key → Authorized.Entry → String → IO α)) :
-    IO (List (Key × Authorized.Entry × Option α × List (β × UInt64 × Option GrantRecovery.Result))) := do
+    IO (Vector (Decision requests α) requests.size) := do
   unless validScope lineage identity do throw invalidPage
   let sql ← requests.mapM fun (key, offers) => do
     let mut statement := decision observe.isSome key
-    for (_, op, request) in offers do
-      statement := statement ++ "\n" ++ (← ReservedSQLite.lookupQuery tablePrefix ⟨key, op, request⟩)
+    for offer in offers do
+      let (op, call) := request offer
+      statement := statement ++ "\n" ++ (← ReservedSQLite.lookupQuery tablePrefix ⟨key, op, call⟩)
     return statement
   let reply ← SQLiteHistory.queryPinned lineage sqlite database s!"
     BEGIN;
@@ -201,25 +216,22 @@ public def decisionPage (sqlite database : System.FilePath) (lineage : LedgerLin
     COMMIT;"
   let got :: lines := reply.splitOn "\n" | throw invalidPage
   unless got != "missing" && !binding.isEmpty && binding == got do throw invalidPage
-  let mut rest := lines
-  let mut result := #[]
-  for (key, offers) in requests do
-    let line :: tail := rest | throw invalidPage
-    let entry ← Sql.parseAuthorityEntry line
-    rest := tail
-    let mut winner := none
-    if let some decode := observe then
-      let row :: tail := rest | throw invalidPage
-      winner := some (← decode key entry row)
-      rest := tail
-    let mut reads := #[]
-    for (label, op, _) in offers do
-      let line :: tail := rest | throw invalidPage
-      reads := reads.push (label, op, ← Sql.parseGrantReceiptLookup line)
-      rest := tail
-    result := result.push (key, entry, winner, reads.toList)
-  unless rest.isEmpty do throw invalidPage
-  return result.toList
+  decode lines
+where
+  -- Build rows request no comparisons. Share the empty vector across them.
+  receipts : (n : Nat) → StateT (List String) IO (Vector (Option GrantRecovery.Result) n)
+    | 0 => pure #v[]
+    | _ + 1 => Vector.ofFnM fun _ => readRow Sql.parseGrantReceiptLookup
+  decode (lines : List String) : IO (Vector (Decision requests α) requests.size) := do
+    let (rows, rest) ← (Vector.ofFnM (m := StateT (List String) IO) fun (i : Fin requests.size) => do
+      let key := requests[i].1
+      let offers := requests[i].2
+      let entry ← readRow Sql.parseAuthorityEntry
+      let winner ← observe.mapM fun parse => readRow (parse key entry)
+      let reads ← receipts offers.size
+      return (⟨i, entry, winner, reads, key, offers, rfl⟩ : Decision requests α)).run lines
+    unless rest.isEmpty do throw invalidPage
+    return rows
 
 /-- Open an independent named vector authority with immutable limits. SQLite
 stores each quantity exactly in its nonnegative signed integer range. A

@@ -41,7 +41,7 @@ A policy determines the set `admitted` of service histories that satisfy its con
 
 {formula}`Hydra.Service.denotation`
 
-Either of two callers could receive the {bpref "atomic-reservation-and-grant"}[last slot]. No permitted history grants it to the second while the first still holds it.
+Either of two callers could receive the {bpref "reservation-capacity"}[last slot]. No permitted history grants it to the second while the first still holds it.
 
 Select any formula to open its Lean declaration. The text fixes the context, and the declaration gives the full parameter types and assumptions.
 
@@ -188,11 +188,11 @@ The {bpref "causal-admission-safety"}[composition] on the right runs `p` first, 
 tag := "design-charges"
 %%%
 
-To check a {bpref "atomic-reservation-and-grant"}[reservation], let `holds` be the finite set of all allocations that would be held after the grant, including those awaiting launch. For each {bpref "scoped-capacity-composition"}[resource], charges add in a commutative monoid with a comparison operation.
+To check a {bpref "reservation-capacity"}[reservation], let `holds` be the finite set of all allocations that would be held after the grant, including those awaiting launch. For each {bpref "scoped-capacity-composition"}[resource], charges add in a commutative monoid with a comparison operation.
 
 {formula}`Hydra.Capacity.withinCapacity_iff`
 
-A new reservation also requires authorization, eligibility and fresh, distinct allocation identities. Two proposals can each fit the {bpref "atomic-reservation-and-grant"}[last slot]. Their grants must agree on one allocation history even when a reply is lost. Independent pools need no common queue. Releasing a hold requires {bpref "worker-settlement-quiescence"}[evidence covering delayed starts] as well as active executions.
+A new reservation also requires authorization, eligibility and fresh, distinct allocation identities. Two proposals can each fit the {bpref "reservation-capacity"}[last slot]. Their grants must agree on one allocation history even when a reply is lost. Independent pools need no common queue. Releasing a hold requires {bpref "worker-settlement-quiescence"}[evidence covering delayed starts] as well as active executions.
 
 {ref "design-measurements"}[Measured usage] counts physical events. Take two finite sets `left` and `right` of charge identities with decidable equality. Fix the CPU microseconds `used` per identity across both sets.
 

@@ -123,49 +123,64 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
 private def testSuccessorEvaluation : IO Unit := do
   let auth1 := "hydra-journal-v1:" ++ String.ofList (List.replicate 64 'a')
   let auth2 := "hydra-journal-v1:" ++ String.ofList (List.replicate 64 'b')
-  require (IetsDurableEvaluator.acceptsSuccessor auth2 (some auth2) (some auth1))
+  require (IetsDurableEvaluator.accepts auth2 (some auth2) (some auth1) true)
     "successor authority accepted"
-  require (!IetsDurableEvaluator.acceptsSuccessor auth1 (some auth1) (some auth1))
+  require (!IetsDurableEvaluator.accepts auth1 (some auth1) (some auth1) true)
     "same authority rejected as successor"
-  require (!IetsDurableEvaluator.acceptsSuccessor auth2 (some auth1) (some auth1))
+  require (!IetsDurableEvaluator.accepts auth2 (some auth1) (some auth1) true)
     "mismatched winner rejected"
   let attempt : Journal.Attempt := ⟨1, 42⟩
+  let profile : Profiles.Profile := { key := "eval", source := "src" }
+  let journalSource ← IetsDurableEvaluator.binding profile "/unused/iets"
   let binding : LaunchBinding := {
-    source := "src"
-    arguments := #[]
+    source := profile.source
+    arguments := #[profile.source]
     selections := #[]
     producer := {
-      profile := "eval"
-      journalSource := "jsrc".toUTF8
+      profile := profile.key
+      journalSource
       authority := some auth1
       operation := some (ByteArray.mk (Array.replicate 32 1))
     }
   }
-  let rawRun : JobsetRunRegistry.Run ByteArray ByteArray :=
-    ⟨(toJson false).compress.toUTF8, (toJson binding).compress.toUTF8, ⟨0, 0⟩⟩
-  let some run ← DurableReceipt.lookup (fun _ _ => pure (some rawRun)) ⟨"p", "j"⟩ "t1"
-    | throw (IO.userError "missing DurableReceipt lookup")
+  let receipt (retained : LaunchBinding) : IO DurableReceipt := do
+    let raw : JobsetRunRegistry.Run ByteArray ByteArray :=
+      ⟨(toJson false).compress.toUTF8, (toJson retained).compress.toUTF8, ⟨attempt.invocation, 0⟩⟩
+    let some run ← DurableReceipt.lookup (fun _ _ => pure (some raw)) ⟨"p", "j"⟩ "t1"
+      | throw (IO.userError "missing DurableReceipt lookup")
+    return run
+  let run ← receipt binding
   let r1 : RemoteEvaluator := ⟨auth1, "127.0.0.1", 65501, none⟩
   let r2 : RemoteEvaluator := ⟨auth2, "127.0.0.1", 65502, none⟩
   let routes := #[r1, r2]
-  let assign : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) :=
-    fun _ => pure (some (⟨auth2, 9, 1⟩, #[]))
-  let obs := IetsDurableEvaluator.observerAt r2.authority ⟨r2.host, r2.port.toUInt16, 50⟩
-    auth2 (some attempt) (some "succ-src".toUTF8) true (fun _ _ => .empty)
+  let source := Profiles.journalBinding journalSource (some ⟨Array.replicate 32 2⟩)
+  let obs := IetsDurableEvaluator.observer auth2 r2.endpoint auth2 (fun _ _ => .empty)
+    Grpc.maxReportBytes (some attempt) (some source) true
   require (obs.available run) "successor observer should be available for distinct valid authority"
-  let obsOld := IetsDurableEvaluator.observer r1.authority ⟨r1.host, r1.port.toUInt16, 50⟩
-    auth2 (fun _ _ => .empty)
+  let obsOld := IetsDurableEvaluator.observer auth1 r1.endpoint auth2 (fun _ _ => .empty)
   require (!obsOld.available run) "original observer should NOT match successor grant"
-  let res ← RemoteEvaluator.inspectAttempt routes assign (fun _ => pure (some attempt)) run
-    (producerSource := fun _ => pure (some "succ-src".toUTF8))
-  let some (grant, _, readRes) := res | throw (IO.userError "missing inspectAttempt result")
-  require (grant.authority == auth2 && grant.assignment == 1) "grant preserved"
-  match readRes with
-  | .error e =>
-    let msg := toString e
-    if msg.contains "Expected exactly one owner" then
-      throw (IO.userError s!"successor routing failed: {msg}")
-  | .ok _ => pure ()
+
+  -- Establish a real attachment without pulling a page from the listener.
+  let session ← RemoteEvaluator.openObserver routes auth2 run (some attempt) (some source) true
+    Grpc.maxReportBytes (some source)
+  require (session.receipt == run && session.source == source) "successor attachment changed receipt or source"
+  let inspect (roster : Array RemoteEvaluator) (run : DurableReceipt) (authority : String) (allowSuccessor : Bool) :=
+    RemoteEvaluator.inspectAttempt roster (fun _ => pure (some (⟨authority, 9, 1⟩, #[])))
+      (fun _ => pure (some attempt)) run (producerSource := fun _ => pure (some source))
+      (allowSuccessor := allowSuccessor)
+  -- A unique successor must reach the profile check, not just report unavailability.
+  let crossed ← receipt { binding with arguments := #["other"] }
+  let some (grant, _, .error (.userError "The retained run does not match its original evaluator profile")) ←
+      inspect routes crossed auth2 true
+    | throw (IO.userError "successor inspection did not check the retained profile")
+  require (grant == ⟨auth2, 9, 1⟩) "grant preserved"
+  let some (_, _, .error (.userError "The retained evaluator authority is unavailable")) ←
+      inspect (routes.push { r2 with port := 65503 }) run auth2 true
+    | throw (IO.userError "ambiguous successor routes must refuse before observation")
+  -- Disabling the attachment overrides must not disable the independent source check.
+  let some (_, _, .error (.userError "The evaluator session differs from the retained receipt or input")) ←
+      inspect routes run auth1 false
+    | throw (IO.userError "disabled successor routing discarded the expected source")
 
 def main (args : List String) : IO Unit := do
   let [psql, serviceFile, dbPlain, dbElected] := args

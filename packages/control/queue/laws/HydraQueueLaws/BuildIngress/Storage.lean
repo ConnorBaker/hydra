@@ -23,8 +23,6 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.WP
 open Lean (Json)
 
-public abbrev Input := Unit × UInt64 × GrantRecovery.Request UInt64 String
-public abbrev Output := Unit × UInt64 × Option GrantRecovery.Result
 public abbrev Offer := LiveAdmission.Placement UInt64 UInt64 String
 public abbrev Ledger := GrantRecovery.State UInt64 UInt64 String
 
@@ -33,9 +31,9 @@ public abbrev Ledger := GrantRecovery.State UInt64 UInt64 String
   build.destination = none ∧ ∃ digest, Hex.decode build.inputManifestSha256 = some digest ∧
     digest.size = 32 ∧ Hex.encode digest = build.inputManifestSha256
 
-/-- Request payload corresponding to one placement offer. -/
-@[expose] public def requestFor (p : Offer) : Input :=
-  ((), p.operation, ⟨p.claimant, none, p.descriptor⟩)
+/-- At each index the original offer supplies the operation and the entire
+request. The page returns only the answer; there is no second roster. -/
+public abbrev Receipts (offers : Array Offer) := Vector (Option GrantRecovery.Result) offers.size
 
 /-- The direct origin retains the full scoped token. The policy evidence is
 the frozen target, including its selected placement offers. -/
@@ -100,20 +98,15 @@ public structure Storage where
   /-- Backend placement decoding predicate. -/
   DecodedPlacements : Backend → Json → Array Offer → Prop
   /-- Backend decision-page execution predicate. -/
-  RunDecisionPage : Backend → Identity → Key → Array Offer →
-    Authorized.Entry → Option Grant → List Output → World → World → Prop
+  RunDecisionPage : Backend → Identity → Key → (offers : Array Offer) →
+    Authorized.Entry → Option Grant → Receipts offers → World → World → Prop
   /-- Backend winner row check predicate. -/
   WinnerRow : Array Offer → Key → Authorized.Entry → Grant → Offer → Prop
-  /-- Every decision page with a winning grant checks its assignment and aligns operations. -/
+  /-- Every decision page with a winning grant checks the assignment and all matching claimants. -/
   singleton_page_some : ∀ {db id key offers entry g reads a b},
     RunDecisionPage db id key offers entry (some g) reads a b →
     entry.assignment = some g.assignment ∧
-      reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1) ∧
       ∀ p ∈ offers, p.operation = g.operation → WinnerRow offers key entry g p
-  /-- Every decision page (with or without a winning grant) aligns operations. -/
-  singleton_page_ops : ∀ {db id key offers entry g reads a b},
-    RunDecisionPage db id key offers entry g reads a b →
-    reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1)
   /-- Backend `observe` inversion on a configured handle. -/
   observe_ok : ∀ {config scope service db targets id expected result a b},
     Configured config scope service db targets →
@@ -129,6 +122,14 @@ public structure Storage where
           RunDecisionPage db id key offers entry g reads mid b ∧
           entry.observe = decision ∧
           ∀ grant, g = some grant →
-            ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads
+            ∃ i : Fin offers.size, offers[i].operation = grant.operation ∧
+              reads[i] = some (.recorded (.granted grant.assignment))
+
+/-- Labeling receipts by their source recovers the full operation sequence,
+including duplicates. Alignment no longer requires a backend premise. -/
+public theorem Storage.singleton_page_ops {offers : Array Offer} (reads : Receipts offers) :
+    (offers.toVector.zip reads).map (·.1.operation) = offers.toVector.map (·.operation) := by
+  simpa only [Vector.map_map, Function.comp_def] using
+    congrArg (Vector.map (·.operation)) (Vector.map_fst_zip offers.toVector (bs := reads))
 
 end Hydra.Controller.BuildIngress.Session

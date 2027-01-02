@@ -65,6 +65,7 @@ local notation "Writer" => RealizationHandoff.Registry Attempt (List String) Str
 local notation "Event" => Iets.Report × String
 local notation "Table" => Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
+local notation "ParentPair" => Item ByteArray × Key
 local notation "Pending" => Item (Except String ByteArray)
 local notation "Citation" => Core.AcceptedReport GrantCall ByteArray String Iets.Job
 
@@ -93,38 +94,43 @@ The citation ordinal, segmented name and selected output remain unchanged. -/
     Item ByteArray :=
   ⟨{item.origin with attempt := parent grant}, item.ordinal, bytes⟩
 
-/-- An ordered sequence of positive calls to the underlying registry, with
-one evidence check per request. This projection forgets the keys. -/
-public inductive Confirmed (registry : Writer) (grant : RecordedGrant) (producer : Attempt)
-    (s : World) : List Pending → World → Prop where
-  /-- An empty request list consumes no registry actions. -/
-  | nil : Confirmed registry grant producer s [] s
-  /-- Check the producer and evidence before submitting the parent intent. -/
-  | push {earlier u t item bytes key} (prior : Confirmed registry grant producer s earlier u)
-      (source : item.origin.attempt = producer) (built : item.evidence = .ok bytes)
-      (receipt : registry.ensure (rekey grant item bytes) u = .ok (.registered key) t) :
-      Confirmed registry grant producer s (earlier ++ [item]) t
+/-- Restore the producer on a parent receipt. The ordinal and evidence
+come from the exact request to which the registry replied. -/
+@[expose] public def produced (producer : Attempt) (p : ParentPair) : Pending :=
+  ⟨{p.1.origin with attempt := producer}, p.1.ordinal, .ok p.1.evidence⟩
 
-private theorem attempt_eq {a b : Attempt} (h : (a == b) = true) : a = b := by
-  cases a; cases b; change ((_ == _) && (_ == _)) = true at h; simp_all
+private theorem produced_request {p : ParentPair} {producer : Attempt} {item : Pending}
+    (source : p.1.origin.attempt = parent grant) (same : produced producer p = item) :
+    item.origin.attempt = producer ∧ item.evidence = .ok p.1.evidence ∧ rekey grant item p.1.evidence = p.1 := by
+  subst item; unfold rekey; rw [← source]; exact ⟨rfl, rfl, rfl⟩
 
-private theorem positive {pairs : List (Pending × Key)} {producer : Attempt}
+/-- The ordered positive parent replies of one sequential pass. Keep the
+keys: both the checkpoint and the classifier refer to these same pairs. -/
+@[expose] public def Confirmed (registry : Writer) (grant : RecordedGrant)
+    (s : World) (pairs : List ParentPair) (t : World) : Prop :=
+  Rounds registry (fun _ _ => pure ()) s pairs t ∧ ∀ p ∈ pairs, p.1.origin.attempt = parent grant
+
+private theorem attributed_ok {item : Pending} {producer : Attempt} {r}
+    (h : (attributedRegistry registry (parent grant) producer).ensure item s = .ok r t) :
+    item.origin.attempt = producer ∧ ∃ bytes, item.evidence = .ok bytes ∧
+      registry.ensure (rekey grant item bytes) s = .ok r t := by
+  apply Triple.of_ok h; unfold attributedRegistry; vcgen
+  · exact eq_of_beq (by assumption)
+  · exact ⟨_, by assumption, by subst_vars; assumption⟩
+
+private theorem attributed_rounds {pairs : List (Pending × Key)} {producer : Attempt}
     (rounds : Rounds (attributedRegistry registry (parent grant) producer) (fun _ _ => pure ()) s pairs t) :
-    Confirmed registry grant producer s (pairs.map Prod.fst) t := by
+    ∃ parents, Confirmed registry grant s parents t ∧ pairs = parents.map fun p => (produced producer p, p.2) := by
   induction rounds with
-  | nil => exact .nil
-  | @push _ u _ _ item key _ registered returned ih =>
-    obtain ⟨_, eq⟩ := EIO.pure_ok returned; cases eq
-    rw [List.map_append, List.map_cons, List.map_nil]
-    suffices ∀ v, (attributedRegistry registry (parent grant) producer).ensure item u = .ok (.registered key) v →
-        Confirmed registry grant producer s (List.map Prod.fst _ ++ [item]) v from this _ registered
-    intro v reg
-    have ⟨hprod, bytes, built, receipt⟩ : (item.origin.attempt == producer) = true ∧ ∃ bytes, item.evidence = .ok bytes ∧
-        registry.ensure (rekey grant item bytes) u = .ok (.registered key) v := by
-      apply Triple.of_ok reg; unfold attributedRegistry; vcgen
-      · assumption
-      · exact ⟨_, by assumption, by subst_vars; assumption⟩
-    exact .push ih (attempt_eq hprod) built receipt
+  | nil => exact ⟨[], ⟨.nil, by simp⟩, rfl⟩
+  | @push _ _ _ _ item _ _ registered returned ih =>
+    obtain ⟨_, rfl⟩ := EIO.pure_ok returned
+    obtain ⟨source, bytes, built, receipt⟩ := attributed_ok registered
+    obtain ⟨parents, ⟨prior, attributed⟩, same⟩ := ih
+    refine ⟨_, ⟨.push prior receipt (EIO.pure_eq _ _), fun p h =>
+      (List.mem_append.mp h).elim (attributed p) (fun h => by obtain rfl := List.mem_singleton.mp h; rfl)⟩, ?_⟩
+    rw [same, List.map_append, List.map_singleton, ← source]
+    simp only [produced, rekey, ← built]
 
 /-- An empty table for the confirmed grant and journal source. -/
 @[expose] public def initial (grant : RecordedGrant) (work : Descriptor) : Table :=
@@ -146,6 +152,25 @@ producer's rules and the original grant's evidence builder. -/
     observeJob work.attempt (fun c : Citation => selectedOutputs rules c.name c.job)
     (build limits rules grant)) (prior.toList.foldl restore (initial grant work), []) = some (next, items)
 
+/-- Observe the actual loop once, including the returned error or keyed
+producer pairs. In particular this is not `registerRowsBatch`. -/
+private def Registration (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : World)
+    (result : Except Error (Table × Array (Pending × Key))) : Prop :=
+  Core.registerRows (fun row : Event => (row.1.name, row.1.result)) observeJob
+    (attributedRegistry registry (parent grant) work.attempt) work.attempt
+    (prior.toList.foldl restore (initial grant work)) rows
+    (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s = .ok result t
+
+private theorem Registration.rounds {limits : Array Limit} {rules : Array Rule} {prior rows : SQLite.Rows} {after pairs}
+    (done : Registration registry limits rules grant work prior rows s t (.ok (after, pairs))) :
+    ∃ parents, Confirmed registry grant s parents t ∧
+      Classified limits rules grant work prior rows (parents.map (produced work.attempt)) ∧
+      pairs.toList = parents.map fun p => (produced work.attempt p, p.2) := by
+  obtain ⟨fold, rounds⟩ := registerRows_returns _ _ _ _ _ _ _ _ _ _ _ done
+  obtain ⟨parents, calls, same⟩ := attributed_rounds rounds
+  exact ⟨parents, calls, ⟨after, by rw [same, List.map_map] at fold; exact fold⟩, same⟩
+
 /-- Outcome of submitting a page and its registration evidence. This
 projection forgets the concrete receipt array when only IO order matters. -/
 @[expose] public def AppendResult (journal : SQLite.Journal) (grant : RecordedGrant) (pos : Checkpoint.Position)
@@ -158,9 +183,10 @@ order. The append receives exactly the observed frontier, rows and marker. -/
 @[expose] public def Appended (journal : SQLite.Journal) (registry : Writer)
     (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
     (work : Descriptor) (pos : Checkpoint.Position) (page : Batch) (s t : World) : Prop :=
-  ∃ prior u items v, journal.prior grant page.reports s = .ok prior u ∧
-    (∀ row ∈ prior, row.ordinal < pos.next) ∧ Classified limits rules grant work prior page.reports items ∧
-    Confirmed registry grant work.attempt u items v ∧ AppendResult journal grant pos page.reports page.terminal v (.ok () t)
+  ∃ prior u, ∃ pairs : List ParentPair, ∃ v, journal.prior grant page.reports s = .ok prior u ∧
+    (∀ row ∈ prior, row.ordinal < pos.next) ∧
+    Classified limits rules grant work prior page.reports (pairs.map (produced work.attempt)) ∧
+    Confirmed registry grant u pairs v ∧ AppendResult journal grant pos page.reports page.terminal v (.ok () t)
 
 /-- Submit precisely the pairs returned by the registration loop with
 the guarded parent inventory for this grant. -/
@@ -168,19 +194,8 @@ public def SubmittedAs (sqlite : System.FilePath) (registrations : RegistrationS
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : Checkpoint.Position)
     (page : Batch) (s t : World) (result : EST.Out IO.Error IO.RealWorld Unit) (evidence : SQLite.Coverage) : Prop :=
-  ∃ after pairs, Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
-      (attributedRegistry registry (parent grant) work.attempt) work.attempt
-      (prior.toList.foldl restore (initial grant work)) page.reports
-      (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
-        .ok (.ok (after, pairs)) t ∧
+  ∃ after pairs, Registration registry limits rules grant work prior page.reports s t (.ok (after, pairs)) ∧
     evidence = coverage registrations sqlite grant pairs ∧ journal.append grant pos page.reports page.terminal evidence t = result
-
-/-- Keep the registration result bound to the append, hiding its payload. -/
-@[expose] public def Submitted (sqlite : System.FilePath) (registrations : RegistrationSource)
-    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : Checkpoint.Position)
-    (page : Batch) (s t : World) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
-  ∃ evidence, SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence
 
 /-- A normal return of the sequential per-grant action. `openRounds` uses
 the same prepared renderer but batched registration, not covered by this law. -/
@@ -218,15 +233,17 @@ a returned append. Even a page with just a marker follows the last branch. -/
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (pos : Checkpoint.Position) (page : Batch) (s t : World) : Prop :=
   ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧ (∀ row ∈ prior, row.ordinal < pos.next) ∧
-    Submitted sqlite registrations journal registry limits rules grant work prior pos page u v (.ok () t)
+    ∃ evidence, SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page u v (.ok () t) evidence
 
 variable {sqlite : System.FilePath} {registrations : RegistrationSource} {resolve : String → Option (Endpoint ε)}
   {limits : Array Limit} {config : Config}
 
 /-- Invert the private visit at its input and output IO states. An empty
 policy finishes separately. A selected producer needs the matching route,
-confirmed descriptor and assignment before the consumer reads the journal. -/
-private theorem returned_submission (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
+confirmed descriptor and assignment before the consumer reads the journal.
+Keep the submission here: `Accepted.appended` gives its ordered calls and
+`SubmittedAs.encoded` identifies the very receipts sent to the checkpoint. -/
+public theorem returned (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
     ∃ work rules u, NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
       rules = config.selections.filter (fun rule => rule.authority == work.authority && rule.profile == work.profile) ∧
       Checked sqlite registrations grant rules s u ∧
@@ -259,7 +276,7 @@ private theorem returned_submission (done : Returned sqlite registrations store 
           by have hreg := ‹Core.registerRows _ _ _ _ _ _ _ _ _ _ = _›; dsimp +zetaDelta at hreg
              rw [show (fun x : Event => match x with | (report, _) => (report.name, report.result)) =
                (fun row : Event => (row.1.name, row.1.result)) by funext ⟨_, _⟩; rfl] at hreg
-             simpa [parent, initial, rulesFor, build] using hreg,
+             simpa [Registration, parent, initial, rulesFor, build] using hreg,
           rfl, by simpa using ‹journal.append _ _ _ _ _ _ = _›⟩⟩⟩⟩
   · simp_all; grind [restore]
 
@@ -268,23 +285,8 @@ public theorem Accepted.appended {rules : Array Rule} {pos : Checkpoint.Position
     (done : Accepted sqlite registrations journal registry limits rules grant work pos page s t) :
     Appended journal registry limits rules grant work pos page s t := by
   obtain ⟨prior, u, v, previous, bounds, _, after, pairs, registered, rfl, appended⟩ := done
-  obtain ⟨fold, rounds⟩ := registerRows_returns _ _ _ _ _ _ _ _ _ _ _ registered
-  exact ⟨prior, u, _, v, previous, bounds, ⟨after, fold⟩, positive rounds, _, appended⟩
-
-/-- Project the full submission to the registration and checkpoint trace. -/
-public theorem returned (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
-    ∃ work rules u, NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
-      rules = config.selections.filter (fun rule => rule.authority == work.authority && rule.profile == work.profile) ∧
-      Checked sqlite registrations grant rules s u ∧
-      ((rules.isEmpty = true ∧ journal.finishUnselected grant u = .ok () t) ∨
-        (rules.isEmpty = false ∧ ∃ endpoint v, resolve work.authority = some endpoint ∧
-          NamedCapacity.confirm store endpoint grant.call u = .ok (.ok (work, grant.assignment)) v ∧
-          IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
-          Observed endpoint journal registry limits rules grant work (config.reportPage.getD 32) v t)) := by
-  obtain ⟨_, _, _, parsed, filtered, checked, path⟩ := returned_submission done
-  exact ⟨_, _, _, parsed, filtered, checked, path.imp_right fun ⟨a, b, c, d, e, f, g, h, i, j, k, l, s⟩ =>
-    ⟨a, b, c, d, e, f, g, h, i, j, k, l, s.imp_right fun ⟨p, q, r⟩ =>
-      ⟨p, q, r.imp_right fun ⟨m, n⟩ => ⟨m, n.appended⟩⟩⟩⟩
+  obtain ⟨_, calls, classified, _⟩ := registered.rounds
+  exact ⟨prior, u, _, v, previous, bounds, classified, calls, _, appended⟩
 
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Names" => List (List String)
@@ -397,21 +399,22 @@ public theorem Appended.confirmed {pos : Checkpoint.Position} {page : Batch}
     (aligned : ∀ prior u, journal.prior grant page.reports s = .ok prior u → (∀ row ∈ prior, row.ordinal < pos.next) →
       ∀ row ∈ page.reports.toList, demand limits rules grant work [] row ≠ [] →
         (row.report.1.name ∈ prior.toList.map (·.report.1.name) ↔ row.report.1.name ∈ known)) :
-    ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
-      Confirmed registry grant work.attempt u (due limits rules grant work known page.reports.toList) v ∧
+    ∃ prior u v pairs, journal.prior grant page.reports s = .ok prior u ∧
+      Confirmed registry grant u pairs v ∧
+      pairs.map (produced work.attempt) = due limits rules grant work known page.reports.toList ∧
       AppendResult journal grant pos page.reports page.terminal v (.ok () t) := by
   obtain ⟨prior, u, _, v, read, bounds, classified, receipts, append⟩ := done
-  rw [classified.exact, due_congr (aligned prior u read bounds)] at receipts; exact ⟨prior, u, v, read, receipts, append⟩
+  exact ⟨prior, u, v, _, read, receipts, classified.exact.trans (due_congr (aligned prior u read bounds)), append⟩
 
 /-- Locate a successful registration for a due request, including the
 actual evidence bytes and remapped parent identity. -/
-public theorem Confirmed.receipt {items : List Pending} {item : Pending} {producer : Attempt}
-    (done : Confirmed registry grant producer s items t) (selected : item ∈ items) :
+public theorem Confirmed.receipt {pairs : List ParentPair} {item : Pending} {producer : Attempt}
+    (done : Confirmed registry grant s pairs t) (selected : item ∈ pairs.map (produced producer)) :
     item.origin.attempt = producer ∧ ∃ bytes key u v, item.evidence = .ok bytes ∧
       registry.ensure (rekey grant item bytes) u = .ok (.registered key) v := by
-  induction done with
-  | nil => contradiction
-  | push _ source built registered ih =>
-    exact (List.mem_append.mp selected).elim ih (fun h => by obtain rfl := List.mem_singleton.mp h; exact ⟨source, _, _, _, _, built, registered⟩)
+  obtain ⟨p, mem, same⟩ := List.mem_map.mp selected
+  obtain ⟨source, built, eq⟩ := produced_request (done.2 p mem) same
+  obtain ⟨u, v, _, called, _⟩ := done.1.returned p mem
+  exact ⟨source, _, p.2, u, v, built, by rw [eq]; exact called⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

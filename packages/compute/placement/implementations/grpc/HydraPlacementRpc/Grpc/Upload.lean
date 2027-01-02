@@ -46,7 +46,7 @@ def solve (planner : Planner) (budget : Nat) (header : Header) (pages : Array Pa
     IO (Except Status (Array ByteArray)) := do
   let some snapshot := assemble header pages.toList
     | return .error (failedPrecondition "placement upload closed before its exact extent")
-  if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
+  if let .error cause := snapshot.check then
     return .error (.invalidArgument cause)
   let result ← (planner snapshot).toBaseIO
   return do
@@ -260,8 +260,7 @@ def Server.openHeader (wire : UploadHeader) : Except _root_.Grpc.Status Header :
   let count ← position wire.request_count
   let header ← (Grpc.decodeRequest wire.snapshot).mapError fun cause => .invalidArgument cause
   unless header.requests.isEmpty do throw (.invalidArgument "upload header cannot carry requests")
-  if let .error cause := Snapshot.validate header ⟨header.id, #[]⟩ then
-    throw (.invalidArgument cause)
+  header.check.mapError fun cause => .invalidArgument cause
   return ⟨header.id, header.resources, count⟩
 
 private def begin (state : State) (limits : Limits) (wire : UploadHeader) (bytes : Nat) :

@@ -133,7 +133,7 @@ private def release (call : Read.Call) {snapshot : Snapshot} (opened : Opened sn
 propagates as in the underlying unary adapter. -/
 def run (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits) :
     IO (Except CallError Snapshot.Plan) := ExceptT.run do
-  MonadExcept.ofExcept ((Snapshot.validate snapshot ⟨snapshot.id, #[]⟩).mapError .invalidRequest)
+  MonadExcept.ofExcept (snapshot.check.mapError .invalidRequest)
   let env : Read.UploadEnv := { call := endpoint deadline, limits, snapshot }
   let wire ← ack "Begin" (header snapshot).encode env
   let opened ← MonadExcept.ofExcept (acceptBegin snapshot wire)
@@ -159,7 +159,7 @@ def retryFinish (peer : Endpoint) : Endpoint := fun deadline method bytes =>
 
 /-- Preserve validation error precedence before opening an oversized upload. -/
 def finishRefusal (snapshot : Snapshot) : String :=
-  match snapshot.validate ⟨snapshot.id, #[]⟩ with
+  match snapshot.check with
   | .error message => message
   | .ok () => "placement upload Finish exceeds the request limit"
 
@@ -201,19 +201,15 @@ def openSessionEndpoint (endpoint : Hydra.Transport.Grpc.Endpoint) (limits : Lim
 
 end Client
 
-private def runChecked (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
-    (limits : Limits) : IO (Except CallError Snapshot.Plan) :=
-  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
-    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
-  else
-    Client.run endpoint deadline snapshot limits
-
 /-- Execute a validated, bounded snapshot upload against a caller-supplied
 endpoint. Reject a Finish that cannot fit before opening an upload. Yield a plan
 only after validating the complete returned placement against the retained snapshot. -/
 def planWithEndpointBefore (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
     (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
-  runChecked endpoint deadline snapshot limits
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    Client.run endpoint deadline snapshot limits
 
 /-- Submit a logical snapshot in bounded contiguous request pages. Reject a
 Finish that cannot fit before opening an upload. Each call owns a

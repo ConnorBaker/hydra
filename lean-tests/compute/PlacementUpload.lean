@@ -33,6 +33,10 @@ private def checkUnaryReply : IO Unit := do
     firstFitPlanner s
   let (payload, status) ← servePlan solve #[input]
   expect (status.code == .ok) "valid plan rejected"
+  -- Preflight can use just the schema. An actual empty reply still names an input.
+  let (_, empty) ← servePlan (fun s => pure (.ok ⟨s.id, #[]⟩)) #[input]
+  let (_, foreign) ← servePlan (fun _ => pure (.ok ⟨"other", #[]⟩)) #[input]
+  expect (empty.code == .ok && foreign.code == .internal) "empty plan bypassed snapshot identity"
   let (_, failure) ← servePlan (fun _ => pure (.error .ok)) #[input]
   expect (failure.code == .internal) "planner error surfaced as an OK response"
   let (_, multiple) ← servePlan (fun _ => throw (IO.userError "unexpected planner call")) #[input, input]

@@ -295,6 +295,13 @@ public theorem historical_ok_iff {p n epoch segment : String} {id : Nat} {payloa
       exact ⟨not_not.mp valid.2, by simp [valid.1], reply.1, reply.2, called, (Prod.mk.inj hpair).2.symm⟩
     · cases (Hydra.WP.EIO.pure_ok rendered).1
 
+/-- The wire shape keeps an absent epoch distinct from an addressable run. -/
+public theorem registered_payload (id : Nat) (replayed : Bool) (epoch : Option String) :
+    Trigger.reply (.registered id replayed epoch) =
+      (.accepted, Json.mkObj ([("accepted", toJson true), ("runId", toJson id),
+        ("durable", toJson true), ("replayed", toJson replayed)] ++
+        epoch.toList.map fun e => ("epoch", toJson e))) := by cases epoch <;> rfl
+
 private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool}
     {epoch : Option String} :
     Trigger.reply answer = Trigger.reply (.registered id replayed epoch) ↔
@@ -317,16 +324,13 @@ private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {rep
     simp at run bit; rw [Int.ofNat.inj run, bit, ep]
   | _ => cases epoch <;> cases h
 
-/-- After routing and reading the trigger body, the HTTP adapter constructs
-this durable 202 reply exactly for a checked registration of the decoded
-command. Both actions have the same input and output IO states. -/
-public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Nat} {replayed : Bool} :
-    Trigger.submit service p n bytes s =
-      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
-        ("durable", toJson true), ("replayed", toJson replayed)]) t ↔
+/-- The durable 202 carries exactly the checked invocation, replay bit and
+optional epoch, including a legacy registration with no public handle. -/
+public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Nat} {replayed : Bool}
+    {epoch : Option String} :
+    Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed epoch)) t ↔
       ∃ force token, Trigger.decode bytes = .ok (force, token) ∧
-        dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed none)) t := by
-  change Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed none)) t ↔ _
+        dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed epoch)) t := by
   cases parsed : Trigger.decode bytes with
   | error => exact ⟨fun h => (by simp [Trigger.submit, parsed] at h; cases (Hydra.WP.EIO.pure_ok h).1),
       fun ⟨_, _, h, _⟩ => by cases h⟩

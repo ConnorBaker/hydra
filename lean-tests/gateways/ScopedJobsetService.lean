@@ -295,7 +295,7 @@ private def service (effects : IO.Ref (Array (String × String))) (project : Str
       check (p == project && n == "release") "crossed trigger scope"
       effects.modify (·.push (project, token.getD "missing"))
       if token == some "lost" then throw (IO.userError "lost acknowledgement")
-      return .registered 1 false
+      return .registered 1 false none
     run := fun p n epoch invocation => do
       check (p == project && n == "release" && invocation == 1) "crossed run scope"
       effects.modify (·.push (project, epoch))

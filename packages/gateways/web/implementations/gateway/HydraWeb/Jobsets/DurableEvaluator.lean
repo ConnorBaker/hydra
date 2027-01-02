@@ -82,19 +82,26 @@ public structure Session (Evidence : Type) where
     IO (Except ReadError (Terminal EvaluationOutcome))
   account : Register Evidence → Nat → Terminal EvaluationOutcome → Nat → IO Accounting
 
-/-- Resolve against the trusted owner of the receipt, including on restart.
-`available` can rule out a receipt outside the configured authority scope. -/
+/-- Resolve the claim and its connection together. The action is not run
+when inspecting availability, or until exactly one provider claims ownership.
+Keep the raw connection separate from its permission to serve this receipt. -/
 public structure Resolver (Evidence : Type) where
-  available : DurableReceipt → Bool
-  connect : DurableReceipt → IO (Session Evidence)
+  resolve : DurableReceipt → Bool × IO (Session Evidence)
+
+@[expose] public def Resolver.available (resolver : Resolver Evidence) (receipt : DurableReceipt) : Bool :=
+  (resolver.resolve receipt).1
+
+@[expose] public def Resolver.connect (resolver : Resolver Evidence) (receipt : DurableReceipt) : IO (Session Evidence) :=
+  (resolver.resolve receipt).2
 
 /-- Attach to a retained run using an explicit expected report source when observing
 a successor attempt (`assignment > 0`). When `expectedSource` is `none`, checks
 `receipt.binding.producer.reportSource`. -/
 public def Resolver.openAt (resolver : Resolver Evidence) (receipt : DurableReceipt)
     (expectedSource : Option ByteArray := none) : IO (Session Evidence) := do
-  unless resolver.available receipt do throw (IO.userError "The retained evaluator authority is unavailable")
-  let attached ← resolver.connect receipt
+  let (available, connect) := resolver.resolve receipt
+  unless available do throw (IO.userError "The retained evaluator authority is unavailable")
+  let attached ← connect
   unless attached.receipt == receipt &&
       attached.source == expectedSource.getD receipt.binding.producer.reportSource do
     throw (IO.userError "The evaluator session differs from the retained receipt or input")
@@ -108,11 +115,12 @@ public def Resolver.open (resolver : Resolver Evidence) (receipt : DurableReceip
 the receipt before any connection is opened. There is no fallback to a
 different evaluator after a failed connection. -/
 public def Resolver.combine (providers : Array (Resolver Evidence)) : Resolver Evidence where
-  available := fun receipt => (providers.filter (·.available receipt)).size == 1
-  connect := fun receipt => do
-    let #[provider] := providers.filter (·.available receipt)
-      | throw (IO.userError "Expected exactly one owner of the retained evaluator receipt")
-    provider.connect receipt
+  resolve receipt :=
+    let claims := providers.filterMap fun provider =>
+      let (eligible, action) := provider.resolve receipt
+      if eligible then some action else none
+    if h : claims.size = 1 then (true, claims[0])
+    else (false, throw (IO.userError "Expected exactly one owner of the retained evaluator receipt"))
 
 private abbrev Checkpoint (Event Job Diagnostic : Type) :=
   State ByteArray Nat String (Array String) Event Job Diagnostic EvaluationOutcome
@@ -215,7 +223,7 @@ public def sessionAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnost
 
 /-- Bind a typed evaluator, including its exact report identity and original-evidence
 projection, to the same durable jobset receipt used for launch and replay. -/
-public def session [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
+@[expose] public def session [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) : Session Evidence :=
   sessionAt run run.attempt evaluator
 

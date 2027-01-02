@@ -334,13 +334,6 @@ public structure Exact (attempt : Attempt) (source : InputView) (encode : InputV
   receipts : ∀ p ∈ pairs, ∃ u v w, registry.ensure p.1 u = .ok (.registered p.2) v ∧
     note p.1 p.2 v = .ok () w
 
-private theorem rounds_returned {u t : World} (rounds : Rounds registry note u pairs t) :
-    ∀ p ∈ pairs, ∃ u v w, registry.ensure p.1 u = .ok (.registered p.2) v ∧ note p.1 p.2 v = .ok () w := by
-  induction rounds with
-  | nil => simp
-  | push _ called returned ih =>
-    intro p hp; exact (List.mem_append.mp hp).elim (ih _) (fun h => by obtain rfl := List.mem_singleton.mp h; exact ⟨_, _, _, called, returned⟩)
-
 private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw : Raw} {report : ByteArray} {event : Event}
     {s u t : World} {page : Page} {next : Local}
     (before : Exact attempt source encode registry rules make note bytes events pairs state)
@@ -372,7 +365,7 @@ private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw :
   refine ⟨by simp [before.decoded, decoded], ?_, by simp [before.length], cursor ▸ before.attemptEq,
     cursor ▸ before.binding, by simp [cursor, before.received], by rw [cursor],
     by rw [applied, input, before.input], applied ▸ phase, ?_, ?_,
-    fun p hp => (List.mem_append.mp hp).elim (before.receipts p) (rounds_returned rounds p)⟩
+    fun p hp => (List.mem_append.mp hp).elim (before.receipts p) (rounds.returned p)⟩
   · have prior := before.rebuilt; unfold rebuild at prior ⊢
     rw [List.zipIdx_append, List.foldlM_append, prior, applied]; unfold interpret at selected; simp [selected, Except.toOption]
   · intro n; rw [applied, lookup, Option.or_eq_none_iff, before.domain]; simp [interpret]; grind

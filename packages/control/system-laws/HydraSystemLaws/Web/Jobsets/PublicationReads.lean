@@ -141,52 +141,25 @@ open PublicationEvidence PublicationRefinement
 
 private theorem winners {d : Destination} {pool rows} {receipt : Receipt} {s t : World}
     (ok : d.captureWinners pool rows s = .ok (some receipt) t) :
-    ∃ handles tag a b attachments,
-      d.registry.observeSelectedWithAttachments handles tag a = .ok (some (receipt, attachments)) b := by
-  unfold Destination.captureWinners at ok
-  obtain ⟨⟨flag, _, _⟩, _, loop, rest⟩ := EIO.bind_ok ok
-  rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
-    (fun ⟨_, _⟩ b s y t _ h => by
-      apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) loop with
-    h | h <;> change flag = _ at h <;> subst h
-  · obtain ⟨_ | ⟨capture, extra⟩, _, read, rest⟩ := EIO.bind_ok rest
-    · cases (EIO.pure_ok rest).1
-    dsimp only at rest; split at rest
-    · obtain ⟨⟨early, _⟩, _, loop, ret⟩ := EIO.bind_ok rest
-      rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
-        (fun ⟨_, _⟩ b s y t _ h => by
-          dsimp only at h
-          generalize Std.Stream.next? b.2.2.2 = src at h; generalize Std.Stream.next? b.2.2.1 = dst at h
-          rcases src with _ | ⟨_ | _, _⟩ <;> rcases dst with _ | ⟨_, _⟩ <;>
-            first
-            | exact (EIO.pure_ok h).1 ▸ .inl rfl
-            | (dsimp only at h; split at h
-               · obtain ⟨_, _, _, r⟩ := EIO.bind_ok h; exact (EIO.pure_ok r).1 ▸ .inl rfl
-               · exact (EIO.pure_ok h).1 ▸ .inr rfl)) loop with
-        h | h <;> change early = _ at h <;> subst h
-      · simp only at ret; split at ret
-        · cases (EIO.pure_ok ret).1; unfold Destination.captureSelectedOrigins at read
-          obtain ⟨⟨flag, _, _⟩, _, loop, rest⟩ := EIO.bind_ok read
-          rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
-            (fun ⟨_, _⟩ b s y t _ h => by
-              apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) loop with
-            h | h <;> change flag = _ at h <;> subst h
-          · obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
-            obtain ⟨_ | ⟨_, _⟩, _, observed, rest⟩ := EIO.bind_ok rest
-            · cases (EIO.pure_ok rest).1
-            obtain ⟨_, _, _, ret'⟩ := EIO.bind_ok rest; cases (EIO.pure_ok ret').1; exact ⟨_, _, _, _, _, observed⟩
-          · cases (EIO.pure_ok rest).1
-        · cases (EIO.pure_ok ret).1
-      · cases (EIO.pure_ok ret).1
-    · cases (EIO.pure_ok rest).1
-  · cases (EIO.pure_ok rest).1
+    ∃ handles tag a attachments grants origins,
+      d.registry.observeSelectedWithAttachments handles tag a = .ok (some (receipt, attachments)) t ∧
+      decodeOrigins attachments = .ok origins ∧ compatibleOrigins grants receipt.roots origins := by
+  simp only [Destination.captureWinners, OptionT.bind_some_iff, OptionT.run_pure,
+    EIO.pure_ok_iff, Option.some.injEq, OptionT.run_mk] at ok
+  obtain ⟨⟨refs, grants⟩, _, _, ⟨_, origins⟩, _, read, _, _, accepted, rfl, rfl⟩ := ok
+  obtain ⟨valid, rfl⟩ := OptionT.guard_some accepted
+  simp only [Destination.captureSelectedOrigins, OptionT.bind_some_iff, OptionT.run_pure, OptionT.lift_some_iff,
+    IO.ofExcept_ok_iff, EIO.pure_ok_iff, Option.some.injEq, Prod.mk.injEq, OptionT.run_mk] at read
+  obtain ⟨⟨handles, _⟩, _, _, tag, a, _, ⟨_, attachments⟩, _, observed, _, _,
+    ⟨decoded, rfl⟩, ⟨rfl, rfl⟩, rfl⟩ := read
+  exact ⟨handles, tag, a, attachments, grants, _, observed, decoded, valid⟩
 
 private theorem selected_read {d : Destination} {pool : EvidencedPool}
     {requests : Array Request} {selections : Array Selection} {s t : World} {builds : Array Build}
     (run : d.readSelected pool selections requests s = .ok builds t)
     {build : Build} (mem : build ∈ builds) {path} (shown : build.outputPath = some path) :
-    ∃ receipt history handles tag a b attachments,
-      d.registry.observeSelectedWithAttachments handles tag a = .ok (some (receipt, attachments)) b ∧
+    ∃ receipt history handles tag a attachments,
+      d.registry.observeSelectedWithAttachments handles tag a = .ok (some (receipt, attachments)) t ∧
       exactSelections selections history = true ∧ display d.name requests history receipt = some builds := by
   unfold Destination.readSelected at run
   obtain ⟨rows, u, _, rest⟩ := EIO.bind_ok run
@@ -195,15 +168,13 @@ private theorem selected_read {d : Destination} {pool : EvidencedPool}
     subst h; obtain ⟨⟨_, _⟩, _, hEq⟩ := Array.mem_map.mp mem; cases hEq ▸ shown
   dsimp +zetaHave only at rest; split at rest
   · rename_i inventory
-    obtain ⟨_ | (_ | receipt), v, read, ret⟩ := EIO.bind_ok rest
-    · cases changed (EIO.pure_ok ret).1.symm
-    · cases changed (EIO.pure_ok ret).1.symm
-    · obtain ⟨_, _, _, _, _, ok⟩ := winners (EIO.lift_toBaseIO_ok read)
-      change (pure ((display d.name requests old receipt).getD old) : IO _) v = .ok builds t at ret
-      cases eq : display d.name requests old receipt <;> rw [eq] at ret
-      · cases changed (EIO.pure_ok ret).1.symm
-      · obtain ⟨hEq, _⟩ := EIO.pure_ok ret; cases hEq; exact ⟨_, _, _, _, _, _, _, ok, inventory, eq⟩
-  · cases changed (EIO.pure_ok rest).1.symm
+    obtain ⟨_ | (_ | receipt), v, read, ret⟩ := EIO.bind_ok rest <;>
+      try exact absurd (EIO.pure_ok ret).1.symm changed
+    obtain ⟨_, _, _, _, _, _, ok, _⟩ := winners (EIO.lift_toBaseIO_ok read)
+    obtain ⟨projection, rfl⟩ := EIO.pure_ok ret
+    have projected := (Option.getD_eq_iff.mp projection).resolve_right (fun h => changed h.2.symm)
+    exact ⟨_, _, _, _, _, _, ok, inventory, projected⟩
+  · exact absurd (EIO.pure_ok rest).1.symm changed
 
 private theorem opened_config {tools : Tools} {cfg : Config} {d : Destination} {a b : World}
     (opened : openDestination tools cfg a = .ok d b) :
@@ -251,7 +222,7 @@ private theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d :
           Protocol.JointObservation.Delivered Joint.check q receipt →
           Coherent origin.table worker.references worker.resolve worker.accepted →
           JobPublication.Transfer worker receiver roots := by
-  obtain ⟨receipt, history, handles, tag, i, j, attachments, read, inventory, displayed⟩ :=
+  obtain ⟨receipt, history, handles, tag, i, attachments, read, inventory, displayed⟩ :=
     selected_read run mem shown
   obtain ⟨nix, client, dest, dir, name, resolved⟩ := opened_config opened; rw [name] at displayed
   obtain ⟨_, count, size, rows⟩ := display_supported displayed
@@ -262,7 +233,7 @@ private theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d :
   rw [exactSelections_iff, ← kept] at inventory
   obtain ⟨_, expected, start, finish, captured⟩ := Joint.selected_capture read; rw [dest, dir] at captured
   obtain ⟨_, _, _, _, u, v, stdout, _, live, _, _, verify, last, same⟩ := capture_calls captured
-  refine ⟨_, receipt, handles, tag, attachments, i, j, history, expected, start, u, v, finish,
+  refine ⟨_, receipt, handles, tag, attachments, i, t, history, expected, start, u, v, finish,
     stdout, live, nix, client, dest, dir, resolved, read, inventory, displayed, size,
     fun n h k => by rw [rows n h (by rwa [← count]) k]; exact ⟨rfl, rfl⟩,
     captured, verify, last, fun receiver registration trusted => by
@@ -282,10 +253,10 @@ installed for this read. Delivery and continuity of authority are separate. -/
 public theorem reserved_get {front : Jobset.Service} {service : RemoteService} {reserved : Hydra.Web.Jobsets.ReservedPublication}
     {req : Std.Http.Request Std.Http.Body.Stream} {p n epoch segment : String} {id : Nat}
     {path : URI.Path} {query : Option URI.Query} {ctx : Std.CancellationContext} {s a b : World}
-    {tools : Tools} {cfg : Config} {bytes : ByteArray} (direct : RemoteService.scheduled service = none)
-    (installed : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = some reserved)
+    {tools : Tools} {cfg : Config} {bytes : ByteArray} {runtime}
+    (installed : RemoteService.reader service = .direct (.reservedRetained reserved) runtime)
     (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service)
-      (Hydra.Web.Jobsets.RemoteService.readRun service))
+      (Hydra.Web.Jobsets.RemoteService.readRun service true))
     (opened : openDestination tools cfg a = .ok (Hydra.Web.Jobsets.ReservedPublication.destination reserved) b)
     (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
     (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
@@ -315,7 +286,7 @@ public theorem reserved_get {front : Jobset.Service} {service : RemoteService} {
   have paired := served; rw [route] at paired
   obtain ⟨rows, r, receipt, _, all, u, v, _, _, store, _, _, _, requests, c, d,
       page, first, inv, epoch, _, _, inventory, _, _, _, ordered, selected⟩ :=
-    selected_history direct installed paired
+    selected_history installed paired
   refine ⟨answer.val, t, rows, r, receipt, requests, c, d, served, rendered, page, first, epoch,
     inv, ⟨all, u, v, store, inventory, ordered⟩, selected, fun build mem path shown => ?_⟩
   obtain ⟨_, held, _, tag, _, _, _, _, expected, start, _, _, finish, _, _,

@@ -19,7 +19,8 @@ import all HydraWeb.Jobsets.Remote.Scheduled
 import all HydraWeb.Jobsets.NamedQueue.Core
 import all HydraWeb.Jobsets.NamedPublication
 import all HydraWeb.Jobsets.Durable
-import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
+import HydraWebGatewayLaws.Http.AsyncBridge
+import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Jobsets.ScheduledRead
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
@@ -110,15 +111,13 @@ private theorem worker {started deadline : Nat} {intent : SelectedIntent} {key :
        first | rfl | exact congrArg (fun e : Hydra.Agent.Control.Evidence => some e.outputPath) (withActivities_evidence ..))
     | (rcases seen with h | ⟨_, _, _, _, _, _, h, _⟩ <;> cases h)
 private theorem origin {shown : DurableService.Displayed run}
-    (queue : RemoteService.scheduled service = some gateway)
-    (installed : RemoteService.namedPublication service = some observer)
-    (ordinary : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = none)
-    (read : Hydra.Web.Jobsets.RemoteService.readRun service run s = .ok shown t) :
+    (installed : RemoteService.reader service = .scheduled gateway (some observer))
+    (read : Hydra.Web.Jobsets.RemoteService.readRun service true run s = .ok shown t) :
     ∃ u, ∀ (index : Nat) (build : Build) (pub : Publication), shown.val.builds[index]? = some build → build.publication = some pub →
       ∃ grant selected entry v, gateway.evaluation run u = .ok (some (grant, selected)) v ∧
         selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readRun at read
-  simp only [queue, installed, ordinary, readScheduledRun, readScheduledRunWith,
+  simp only [installed, readScheduledRun, readScheduledRunWith,
     Bool.false_eq_true, ↓reduceIte, pure_bind] at read
   obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read
   obtain ⟨found, _, inspected, h⟩ := EIO.bind_ok read
@@ -463,15 +462,15 @@ open Hydra.Jobset Hydra.Web.Http.Observation Hydra.Web.Http.ReadRecovery Durable
 open Hydra.Protocol.JobsetRegistryRead (observe)
 open Std.Http (URI)
 open Std.Async (ContextAsync EAsync)
-open Hydra.Web.Http.Observation (registered_reply)
 
-/-- Pair the ordinary POST continuation from `browser_start` with the
-historical response for its returned invocation. A published row fixes
-both the assigned enrollment and the receiving observation at that index.
+/-- Pair the ordinary POST continuation with the historical response for its
+returned invocation. Their common registration forces agreement on the epoch.
+A published row fixes the assigned enrollment and receiving observation at that index.
 The lookup premise is local to the actual scheduler input state. -/
 public theorem trigger_publication {first front : Jobset.Service} {initial : DurableService}
     {wake} {old current registry : Port} {issued : Issued} {before : Log} {pageView : View}
     {p n token epoch segment : String} {body bytes : ByteArray} {id : Nat} {replayed : Bool}
+    {posted : Option String}
     {post get : Std.CancellationContext} {s g h : World}
     {service : RemoteService} {gateway : NamedQueue.Gateway} {observer : Observer}
     {cfg : NamedQueue.Config} {store : ReservedStore} {reports}
@@ -480,25 +479,23 @@ public theorem trigger_publication {first front : Jobset.Service} {initial : Dur
     (uses : initial.Uses old)
     (decoded : Http.Trigger.decode body = .ok (false, some token))
     (taken : ((liftM (EAsync.lift (Http.Trigger.submit first p n body)) : ContextAsync _) post s).val.get =
-      .ok (Http.Trigger.reply (.registered id replayed)))
+      .ok (Http.Trigger.reply (.registered id replayed posted)))
     (covered : Protects before initial old p n token false replayed s)
     (pages : Serves issued before (scopeBytes (p, n)) pageView)
     (opened : (RemoteService.durable service).Uses current)
     (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 g =
       .ok (observe pageView (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) h)
     (assignment : gateway.evaluation = NamedQueue.readAssignment registry cfg store reports)
-    (queue : RemoteService.scheduled service = some gateway)
-    (installed : RemoteService.namedPublication service = some observer)
-    (ordinary : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = none)
+    (installed : RemoteService.reader service = .scheduled gateway (some observer))
     (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service)
-      (Hydra.Web.Jobsets.RemoteService.readRun service))
+      (Hydra.Web.Jobsets.RemoteService.readRun service true))
     (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
     (parts : path.segments.mapM URI.EncodedSegment.decode =
       some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
     (parsed : segment.toNat? = some id)
     (ok : ∃ response u, handleRequest front req get g = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = .ok ∧ bodyData response.body = bytes) :
-    ∃ (run : Matched (p, n) token false), ∃ raw x detail t u, ∃ shown : Displayed run.val,
+    posted = some epoch ∧ ∃ (run : Matched (p, n) token false), ∃ raw x detail t u, ∃ shown : Displayed run.val,
       initial.register (p, n) token false s = .ok (.accepted run.val replayed) x ∧
       initial.Recorded old (p, n) token false replayed raw s x ∧
       Decodes (p, n) token raw run.val ∧
@@ -506,7 +503,7 @@ public theorem trigger_publication {first front : Jobset.Service} {initial : Dur
       run.val.attempt.invocation.toNat = id ∧ run.val.binding.producer.historyEpoch = some epoch ∧
       (RemoteService.durable service).inventoryPage (p, n) (id - 1).toUInt64 1 g = .ok #[run.val] h ∧
       front.run p n epoch id g = .ok (some detail) t ∧
-      Hydra.Web.Jobsets.RemoteService.readRun service run.val h = .ok shown t ∧
+      Hydra.Web.Jobsets.RemoteService.readRun service true run.val h = .ok shown t ∧
       detail = ⟨p, n, epoch, run.val.binding.selections, shown.val, restartParent run.val⟩ ∧
       bytes = (if front.logsEnabled then (Lean.toJson detail).setObjVal! "logsEnabled" true
         else Lean.toJson detail).compress.toUTF8 ∧
@@ -519,14 +516,13 @@ public theorem trigger_publication {first front : Jobset.Service} {initial : Dur
               .ok (observe view (.lookup (scopeBytes (p, n)) token.toUTF8)) v →
             registry.lookup (scopeBytes (p, n)) token.toUTF8 u = .ok (some raw) v ∧
             Assigned cfg store reports run.val raw grant selected v w := by
-  obtain ⟨num, reused, numEpoch, reply, submitted⟩ := Hydra.Web.Http.Observation.accepted_submission start decoded taken
-  cases registered_reply.mp (Prod.ext rfl reply : Http.Trigger.reply (.registered id replayed) = Http.Trigger.reply (.registered num reused numEpoch))
+  have submitted := Http.AsyncBridge.get_lift_io taken
   obtain ⟨_, _, parsedPost, triggered⟩ := submit_registered_iff.mp submitted; rw [decoded] at parsedPost; cases parsedPost
   obtain ⟨_, _, answer, t, returned, served, rendered⟩ := (historical_body_iff front get g target method parts parsed bytes).mp ok
-  obtain ⟨run, raw, x, shown, saved, recorded, decodedRun, woke, number, _, inventory, history, _, read, detail⟩ :=
+  obtain ⟨sameEpoch, run, raw, x, shown, saved, recorded, decodedRun, woke, number, _, inventory, history, _, read, detail⟩ :=
     trigger_history start uses triggered covered pages opened page route returned
-  obtain ⟨u, entries⟩ := origin queue installed ordinary read
-  refine ⟨run, raw, x, answer.val, t, u, shown, saved, recorded, decodedRun, woke, number, history,
+  obtain ⟨u, entries⟩ := origin installed read
+  refine ⟨sameEpoch, run, raw, x, answer.val, t, u, shown, saved, recorded, decodedRun, woke, number, history,
     inventory, served, read, detail, rendered, ?_⟩
   rw [detail]; intro index build pub row published
   obtain ⟨grant, selected, entry, w, evaluated, found, witness⟩ := entries index build pub row published

@@ -338,6 +338,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         ((invocation, scope, token, submission, binding),) = retained
         assert (invocation, scope, token, submission) == (1, b'["demo","native"]', b"browser-token", b"false")
         launch = json.loads(binding)
+        assert first_trigger["epoch"] == launch["producer"]["historyEpoch"]
         assert launch["evaluationPlacement"] == scheduled["evaluationPlacement"]
         assert launch["source"] == str(source) and launch["arguments"] == [*inputs["evaluationArgs"], str(source)]
         assert launch["selections"] == [selection] and launch["producer"]["authority"] == authority

@@ -75,9 +75,27 @@ public theorem display_supported {destination requests history receipt builds}
         builds[i] = { history[i] with
           outputPath := some receipt.roots[i].path
           publication := some ⟨destination, true, none⟩ } := by
-  dsimp only [display] at shown; split at shown <;> try contradiction
-  cases shown; rename_i checked; obtain ⟨roots, rows, same, _⟩ := checked
+  simp only [display, Option.dite_none_right_eq_some, Option.ite_some_none_eq_some] at shown
+  obtain ⟨⟨roots, rows, same, _⟩, _, rfl⟩ := shown
   exact ⟨same, by simp [rows, roots], by simp [rows, roots], fun i h j k => by rw [Array.getElem_zipWith]⟩
+
+/-- Each row answers the request at that position. A cached success and
+an evaluator literal can rule out a path but cannot supply it. -/
+public theorem display_registered {destination requests history receipt builds}
+    (shown : display destination requests history receipt = some builds) :
+    requests.size = builds.size ∧ ∀ (i : Nat) (h : i < requests.size) (k : i < builds.size),
+      let r := requests[i]
+      builds[i].selection = ⟨r.work.name, r.work.output⟩ ∧ builds[i].status = .succeeded ∧
+      builds[i].derivationPath = r.work.derivationPath ∧
+      (∀ cached ∈ r.cached.bind Except.toOption, builds[i].outputPath = some cached.path) ∧
+      ∀ literal ∈ r.work.reportedPath, builds[i].outputPath = some literal := by
+  simp only [display, Option.dite_none_right_eq_some, Option.ite_some_none_eq_some] at shown
+  obtain ⟨⟨roots, rows, _⟩, aligned, rfl⟩ := shown
+  refine ⟨by simp [roots, rows], fun i h k => ?_⟩; rw [Array.getElem_zipWith]
+  simp only [Option.all_eq_true, beq_iff_eq] at aligned
+  obtain ⟨sel, ok, drv, cached, literal⟩ := aligned i h
+  exact ⟨sel, ok, drv, fun x hx => congrArg some (cached x hx).symm,
+    fun x hx => congrArg some (literal x hx).symm⟩
 
 end Hydra.Web.Jobsets.Publication
 

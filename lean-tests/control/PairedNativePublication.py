@@ -337,7 +337,8 @@ def run(settings, backend, cleanup):
         assert receipt["accepted"] is True and receipt["durable"] is True
         assert receipt["replayed"] is replayed and type(receipt["runId"]) is int
         assert redirect[:4] == ["GET", api, "", 200]
-        return html, receipt["runId"]
+        assert isinstance(receipt["epoch"], str) and receipt["epoch"]
+        return html, receipt["runId"], receipt["epoch"]
 
     def browser():
         return web_pages(settings["server"], work, 20100, 20090, server_env=observer)
@@ -346,7 +347,7 @@ def run(settings, backend, cleanup):
     with (nullcontext(mounted) if mounted else browser()) as page:
         form = page()
         token = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', form)[1]
-        fresh, invocation = submit(page, token, False)
+        fresh, invocation, posted = submit(page, token, False)
         assert f"Evaluation request registered as run {invocation}." in fresh
     run = ledger.run()
     assert run["invocation"] == invocation and run["trigger_id"] == token.encode() and run["submission"] == b"false"
@@ -354,6 +355,7 @@ def run(settings, backend, cleanup):
     binding = json.loads(run["binding"])
     assert binding["source"] == profile["source"] and binding["selections"] == web["jobsets"][0]["selections"]
     epoch = binding["producer"]["historyEpoch"]
+    assert posted == epoch
     issuer = start("controller", "gateway", "--reconcile", controller)
     wait_for(lambda: len(log_entries(work / "empty-plans")) >= 2, "repeated empty advice before authorization")
     intent = ledger.registration()
@@ -439,15 +441,22 @@ def run(settings, backend, cleanup):
     def detail(page, retained, *, attributed=True, epoch=epoch, invocation=invocation, drv=drv, output=output):
         trace.write_text("")
         html = page(f"/run/{epoch}/{invocation}")
-        record, restart_check = map(json.loads, trace.read_bytes().splitlines())
+        # The restart capability and diagnostics are separate reads. Only
+        # the historical response is evidence for the displayed publication.
+        record, restart_check, diagnostics = map(json.loads, trace.read_bytes().splitlines())
+        route = f"{api}/runs/{epoch}/{invocation}"
         method, url, body, status, raw = record
-        assert (method, url, body, status) == ("GET", f"{api}/runs/{epoch}/{invocation}", "", 200)
+        assert (method, url, body, status) == ("GET", route, "", 200)
         assert restart_check[:4] == ["GET", api, "", 200]
+        assert diagnostics[:4] == ["GET", route + "/diagnostics", "", 200]
+        diag = json.loads(diagnostics[4])["diagnostics"]
+        assert type(diag["id"]) is int
+        assert (diag["project"], diag["name"], diag["epoch"], diag["id"]) == ("demo", "native", epoch, invocation)
         return verify_page(html, json.loads(raw), epoch, invocation, drv, output, retained, attributed=attributed)
 
     with (nullcontext(mounted) if mounted else browser()) as page:
-        replay, repeated = submit(page, token, True)
-        assert repeated == invocation
+        replay, repeated, replay_epoch = submit(page, token, True)
+        assert (repeated, replay_epoch) == (invocation, epoch)
         assert f"This request was already registered as run {invocation}." in replay
         assert f'/jobset/demo/native/run/{epoch}/{invocation}"' in replay
         visible = detail(page, True)
@@ -505,7 +514,7 @@ def run(settings, backend, cleanup):
         start("fresh-oracle", "oracle", work, "127.0.0.1:20081", port=20081)
         fresh_token = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', mounted())[1]
         assert fresh_token != token
-        _, fresh_id = submit(mounted, fresh_token, False)
+        _, fresh_id, fresh_epoch = submit(mounted, fresh_token, False)
         # Standby promotion can legitimately skip PostgreSQL sequence values.
         assert fresh_id > invocation
         ledger.index = 1
@@ -515,6 +524,7 @@ def run(settings, backend, cleanup):
         next_binding = json.loads(next_run["binding"])
         assert next_binding["source"] == fresh_profile["source"] and next_binding["selections"] == binding["selections"]
         next_epoch = next_binding["producer"]["historyEpoch"]
+        assert fresh_epoch == next_epoch
         assert next_epoch != epoch and next_binding["producer"]["operation"] != binding["producer"]["operation"]
         driver = start("fresh-controller", "gateway", "--reconcile", controller)
         second = wait_for(ledger.publication, "fresh managed publication", seconds=90)
@@ -558,8 +568,8 @@ def run(settings, backend, cleanup):
         assert len(second_closure) == 2 and second_closure[new_output][:2] == [result["narHash"], result["narSize"]]
         assert retained(second_root, new_output, second_closure)
         next_visible = detail(mounted, True, epoch=next_epoch, invocation=fresh_id, drv=new_drv, output=new_output)
-        assert submit(mounted, fresh_token, True)[1] == fresh_id
-        assert submit(mounted, token, True)[1] == invocation
+        assert submit(mounted, fresh_token, True)[1:] == (fresh_id, next_epoch)
+        assert submit(mounted, token, True)[1:] == (invocation, epoch)
         assert request(20090)["jobset"]["latest"]["id"] == fresh_id
         assert ledger.run() == next_run and ledger.registration() == second_intent and ledger.proposal() == planned
         assert ledger.grant() == (second_grant, False) and ledger.grant(True) == (second_evaluation, False)

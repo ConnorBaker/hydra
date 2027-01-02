@@ -40,10 +40,13 @@ public theorem coverage
         ∃ bytes, estimate ⟨request.id, request.kind, offer⟩ = some bytes := by
   unfold prepare at prepared; split at prepared; · cases prepared
   cases prepared
-  simp only [project, Snapshot.requestLookup, Array.lookupByKey_eq, bind, Option.bind_eq_some_iff] at projected
-  obtain ⟨_, _, _, _, _, mappedRequests, _⟩ := projected
+  obtain ⟨_, projected, _⟩ := Option.map_eq_some_iff.mp projected
+  simp only [project, splitMapM_eq, Snapshot.requestLookup, Array.lookupByKey_eq, bind,
+    Option.bind_eq_some_iff, Option.map_eq_some_iff] at projected
+  obtain ⟨_, _, _, _, _, ⟨_, mappedRequests, _⟩, _⟩ := projected
   obtain ⟨_, row⟩ := mapped mappedRequests selected
-  obtain ⟨request, found, expanded⟩ := Option.bind_eq_some_iff.mp row
+  obtain ⟨request, found, rest⟩ := Option.bind_eq_some_iff.mp row
+  obtain ⟨_, expanded, _⟩ := Option.bind_eq_some_iff.mp rest
   refine ⟨request, found, fun offer offered => ?_⟩
   obtain ⟨_, values, _⟩ := Option.bind_eq_some_iff.mp expanded
   obtain ⟨_, charge⟩ := mapped values offered

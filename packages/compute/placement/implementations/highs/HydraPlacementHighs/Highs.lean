@@ -126,13 +126,6 @@ private def formatModel (snapshot : Snapshot) (offers : Array Snapshot.Selection
   let objective := if objectiveTerms.isEmpty then " + 0 x0" else String.intercalate "\n" objectiveTerms.toList
   return s!"Maximize\n objective:\n{objective}\nSubject To\n{String.intercalate "\n" rows.toList}\nBinary\n {String.intercalate "\n " names}\nEnd\n"
 
-private def checked (snapshot : Snapshot) (selected : Array Snapshot.Selection) :
-    Except Error { plan : Snapshot.Plan // snapshot.validate plan = .ok () } :=
-  let plan : Snapshot.Plan := ⟨snapshot.id, selected⟩
-  match valid : snapshot.validate plan with
-  | .ok () => .ok ⟨plan, valid⟩
-  | .error reason => .error (.invalidSolution reason)
-
 private def binaryValues (offers : Array Snapshot.Selection) (body : List String) :
     Except Error (Array Snapshot.Selection) := do
   let words := fun (line : String) => (line.splitOn " ").filter (!·.isEmpty)
@@ -185,16 +178,9 @@ private def columnValues (snapshot : Snapshot) (offers : Array Snapshot.Selectio
     throw (.invalidSolution "HiGHS objective does not match the selected request weight sum")
   return selected
 
-private def checkSnapshot (snapshot : Snapshot) : Except Error Unit :=
-  (snapshot.validate ⟨snapshot.id, #[]⟩).mapError .invalidSnapshot
-
-/-- Interpret the pinned solver's raw solution format. Every column must
-appear exactly once with a binary value in the primal section. Check
-the objective against the selected request weight sum. Optimality remains
-a solver report even after exact feasibility validation. -/
-public def interpretSolution (snapshot : Snapshot) (raw : String)
-    (weightOf : Snapshot.Request → Int := fun _ => 1) : Except Error (Outcome snapshot) := do
-  checkSnapshot snapshot
+-- A solver report belongs to the already checked input, not to a new snapshot.
+private def interpretReport (snapshot : Snapshot) (_ : snapshot.check = .ok ())
+    (raw : String) (weightOf : Snapshot.Request → Int) : Except Error (Outcome snapshot) := do
   let lines := ((raw.splitOn "\n").map (·.trimAscii.toString)).filter (!·.isEmpty)
   let "Model status" :: modelStatus :: "# Primal solution values" :: availability :: body := lines
     | throw (.invalidSolution "malformed HiGHS solution header")
@@ -204,7 +190,10 @@ public def interpretSolution (snapshot : Snapshot) (raw : String)
   match termination, availability with
   | .optimal, "Feasible" | .timeLimit, "Feasible" | .iterationLimit, "Feasible"
   | .solutionLimit, "Feasible" =>
-    return .candidate (← checked snapshot (← columnValues snapshot (columns snapshot) body weightOf)) termination
+    let plan : Snapshot.Plan := ⟨snapshot.id, ← columnValues snapshot (columns snapshot) body weightOf⟩
+    match valid : snapshot.validate plan with
+    | .ok () => return .candidate ⟨plan, valid⟩ termination
+    | .error reason => throw (.invalidSolution reason)
   | .optimal, _ =>
     throw (.invalidSolution "HiGHS reported an optimum without a feasible incumbent")
   | _, "None" | _, "Infeasible" =>
@@ -212,13 +201,22 @@ public def interpretSolution (snapshot : Snapshot) (raw : String)
   | _, _ =>
     throw (.invalidSolution s!"unexpected HiGHS primal status for {modelStatus}: {availability}")
 
+/-- Interpret the pinned solver's raw solution format. Every column must
+appear exactly once with a binary value in the primal section. Check
+the objective against the selected request weight sum. Optimality remains
+a solver report even after exact feasibility validation. -/
+public def interpretSolution (snapshot : Snapshot) (raw : String)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) : Except Error (Outcome snapshot) :=
+  match schema : snapshot.check with
+  | .error reason => .error (.invalidSnapshot reason)
+  | .ok () => interpretReport snapshot schema raw weightOf
+
 private def duration (ms : Nat) : String :=
   let millis := (toString (1000 + ms % 1000)).drop 1
   s!"{ms / 1000}.{millis}"
 
-private def run (config : Config) (snapshot : Snapshot) (lp : String)
-    (weightOf : Snapshot.Request → Int := fun _ => 1) :
-    IO (Except Error (Outcome snapshot)) :=
+private def run (config : Config) (snapshot : Snapshot) (schema : snapshot.check = .ok ())
+    (lp : String) (weightOf : Snapshot.Request → Int) : IO (Except Error (Outcome snapshot)) :=
   IO.FS.withTempDir fun directory => do
     let model := directory / "placement.lp"
     let options := directory / "highs.options"
@@ -242,7 +240,7 @@ private def run (config : Config) (snapshot : Snapshot) (lp : String)
       return .error (.processFailure s!"HiGHS process exited with {process.exitCode}: {process.stderr.trimAscii}")
     if !(← solution.pathExists) then
       return .error (.processFailure "HiGHS did not write a solution report")
-    return interpretSolution snapshot (← IO.FS.readFile solution) weightOf
+    return interpretReport snapshot schema (← IO.FS.readFile solution) weightOf
 
 /-- Run the external solver for one finite snapshot. Candidate validation
 uses the original natural-number quantities and complete offer identities.
@@ -250,15 +248,18 @@ Optional `weightOf` assigns integer objective weights (default `1` per request);
 the sum of absolute weights is bounded by `maxExactUnits`. -/
 public def solve (config : Config) (snapshot : Snapshot)
     (weightOf : Snapshot.Request → Int := fun _ => 1) : IO (Except Error (Outcome snapshot)) := do
-  if let .error error := checkSnapshot snapshot then return .error error
-  let offers := columns snapshot
-  if offers.isEmpty then return (checked snapshot #[]).map (Outcome.candidate · .emptyModel)
-  if !config.solver.isAbsolute || !config.timeout.isAbsolute || config.solveTimeMs == 0 then
-    return .error (.processFailure "HiGHS requires absolute executable paths and a positive solve limit")
-  match formatModel snapshot offers weightOf with
-  | .error error => return .error error
-  | .ok lp =>
-    try run config snapshot lp weightOf
-    catch error => return .error (.processFailure error.toString)
+  match schema : snapshot.check with
+  | .error reason => return .error (.invalidSnapshot reason)
+  | .ok () =>
+    let offers := columns snapshot
+    if offers.isEmpty then
+      return .ok (.candidate ⟨⟨snapshot.id, #[]⟩, snapshot.validate_empty.trans schema⟩ .emptyModel)
+    if !config.solver.isAbsolute || !config.timeout.isAbsolute || config.solveTimeMs == 0 then
+      return .error (.processFailure "HiGHS requires absolute executable paths and a positive solve limit")
+    match formatModel snapshot offers weightOf with
+    | .error error => return .error error
+    | .ok lp =>
+      try run config snapshot schema lp weightOf
+      catch error => return .error (.processFailure error.toString)
 
 end Hydra.Scheduler.Highs

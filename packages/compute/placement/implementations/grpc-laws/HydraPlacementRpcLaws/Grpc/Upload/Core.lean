@@ -230,10 +230,12 @@ set_option experimental.vcgen true
 /-- An ordinary return stops before acquiring a handle or invokes cleanup after the exchange. -/
 private theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outcome after) :
     Return endpoint deadline snapshot limits before outcome after := by
-  unfold run at ok; apply Triple.of_ExceptT_run ok
-  vcgen <;> cases h : snapshot.validate ⟨snapshot.id, #[]⟩ <;> simp_all +zetaDelta [Except.mapError, EIO.pure_eq] <;> subst_vars
+  rw [run, ← snapshot.validate_empty] at ok; apply Triple.of_ExceptT_run ok
+  vcgen <;> simp_all only [Except.mapError_eq_ok, Except.mapError_eq_error,
+    ExceptT.run_mk, EIO.pure_ok_iff] <;> subst_vars
   all_goals first
-    | exact .invalid ‹_› | exact .failed ‹_› ‹_› | exact .rejected ‹_› (ack_ok ‹_›) ‹_›
+    | (obtain ⟨_, rejected, rfl⟩ := ‹∃ _, _›; exact .invalid rejected)
+    | exact .failed ‹_› ‹_› | exact .rejected ‹_› (ack_ok ‹_›) ‹_›
     | exact .attempted (opened := ‹_›) ‹_› (by rw [acceptBegin_ok ‹_›]; exact ack_ok ‹_›) ‹_›
         ⟨_, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›], by simpa only [release, Opened.token_eq] using ‹release _ _ _ = _›⟩
 

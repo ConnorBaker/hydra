@@ -53,7 +53,7 @@ section Display
 open Hydra.Evaluator
 variable {pool : Pool} {key : Key} {job : Iets.Job} {output : String} {s t : World}
   {status : Observation} {realized : Option Realized} {info : Jobset.Publication} {path : String}
-  {service : RemoteService} {observed : Option RunObservation}
+  {observed : Option RunObservation}
   {intent : SelectedIntent} {build : Build} {scope : DynamicScope}
 
 /-- Either a displayed path or a retained family member identifies the
@@ -77,18 +77,6 @@ private theorem pool_completed {store : ReservedStore (Decision := Evidenced.Dec
     ∃ expected place, Config.expected (Pool.config pool) (Pool.tools pool) job output = .ok expected ∧
       Pool.placement pool expected = .ok place ∧ readCompleted store (place.firstCall key) s = .ok (status, some result) t := by
   apply Triple.of_ok h; unfold Pool.completed; set_option experimental.vcgen true in vcgen <;> simp_all
-private theorem native (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
-    (read : RemoteService.readUnreserved service observed intent key s = .ok build t)
-    (publication : build.publication = some info) (advertised : build.outputPath = some path) :
-    ∃ evidence u history realized, WorkEvidence.decode intent s = .ok evidence u ∧
-      pool.observePublication key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection u = .ok (history, realized, some (info, some path)) t ∧
-      build.selection = ⟨intent.origin.name, intent.origin.selection⟩ ∧ build.derivationPath = evidence.derivationPath ∧
-      build.worker = realized.bind (·.worker) ∧ (history = .terminal .succeeded → build.status = .succeeded) := by
-  apply Triple.of_ok read; unfold RemoteService.readUnreserved
-  set_option experimental.vcgen true in vcgen <;> simp_all; subst_vars
-  cases ‹Option (Jobset.Publication × Option String)› with
-  | none => simp_all [directBuild]
-  | some pair => cases pair; simp_all [directBuild]; exact ⟨history, result, by simpa [Pool.observer] using ‹_›, rfl, rfl, rfl, by rintro rfl; rfl⟩
 private theorem selected {expected : LaunchDescriptor.Expected} {place : LiveAdmission.Placement UInt64 UInt64 String}
     (dynamic : (Pool.config pool).dynamicScope = some scope) (chosen : Config.expected (Pool.config pool) (Pool.tools pool) job output = .ok expected)
     (offered : Pool.placement pool expected = .ok place) :
@@ -128,26 +116,31 @@ public abbrev PublishedRead (pool : Pool) (scope : DynamicScope)
 protected inventory must still associate them. The receipt comparison
 uses a round trip only for the descriptor encoded on this call. -/
 public theorem published
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
-    (read : RemoteService.readUnreserved service observed intent key s = .ok build t)
+    (read : (NativeFamily.Row.build <$> readNative pool.observer observed (intent, key) : IO Build) s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
     ∃ store pub result current bytes,
       PublishedRead pool scope intent key build info path s t store pub result current bytes := by
-  obtain ⟨evidence, u, history, realized, decoded, hp, selection, drv, workerEq, statusEq⟩ := native worker read publication advertised
-  unfold Pool.observePublication at hp; obtain ⟨⟨_, member⟩, _, inspected, done⟩ := EIO.bind_ok hp; obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-  obtain ⟨store, pub, result, z, current, hs, hpub, hc, ho, _, display⟩ := inspected_member inspected (.inr ⟨_, _, rfl⟩)
-  obtain ⟨hhist, hr, hi, pathEq⟩ : history = _ ∧ realized = _ ∧ info = _ ∧ path = _ := by simpa only [Prod.mk.injEq, Option.some.injEq] using display
+  obtain ⟨_, raw, eq⟩ := EIO.map_ok_iff.mp read
+  obtain ⟨_, _, _, evidence, u, history, realized, observedPub, decoded, reply, built⟩ := inspected raw
+  rw [built] at eq; subst build
+  change observedPub.map Prod.fst = some info at publication
+  obtain ⟨⟨_, root⟩, rfl, rfl⟩ := Option.map_eq_some_iff.mp publication
+  change root = some path at advertised; subst root
+  obtain ⟨store, pub, result, z, current, hs, hpub, hc, ho, _, display⟩ :=
+    inspected_member (pool := pool) reply (.inr ⟨_, _, rfl⟩)
+  simp only [Prod.mk.injEq, Option.some.injEq] at display
+  obtain ⟨rfl, rfl, hi, pathEq⟩ := display
   obtain ⟨expected, place, chosen, offered, rc⟩ := pool_completed hc
   obtain ⟨drvEq, nameEq, profile, dir, origin, target, encoded, claimant, operation, request, outputEq⟩ := selected dynamic chosen offered
   obtain ⟨_, assignment, bytes, v, w, authority, readBytes, lookup, handle, receipt⟩ := readCompleted_exact rc
   refine ⟨store, pub, result, current, bytes, evidence, assignment, expected, u, v, w, z, decoded, hs, hpub, authority,
     readBytes, by rw [handle]; simpa only [Hydra.GrantProposal.Call.handle, LiveAdmission.Placement.firstCall, claimant, operation] using lookup, ho,
     observe_exact ho, current.exactRoot, by rw [handle]; simp only [Hydra.GrantProposal.Call.handle, LiveAdmission.Placement.firstCall, claimant, operation],
-    receipt, selection, statusEq hhist, by rw [workerEq, hr]; rfl, drv, hi, pathEq, by rw [handle]; exact encoded,
+    receipt, rfl, rfl, rfl, rfl, hi, pathEq, by rw [handle]; exact encoded,
     drvEq, nameEq, profile, dir, origin, target, by rw [outputEq]; exact request.unique, fun decodedDesc => ?_⟩
   obtain ⟨a, b, c⟩ := result.receipt.known_output decodedDesc
-  exact ⟨a.trans (drvEq.trans drv.symm), b.trans nameEq, (request.agrees_iff path).mpr fun l m => (c l (outputEq.trans m)).symm.trans pathEq.symm⟩
+  exact ⟨a.trans drvEq, b.trans nameEq, (request.agrees_iff path).mpr fun l m => (c l (outputEq.trans m)).symm.trans pathEq.symm⟩
 end Display
 section Destination
 open Hydra.Evaluator Hydra.Store Hydra.Store.PublicationEvidence Hydra.Store.PublicationRefinement
@@ -356,29 +349,29 @@ public abbrev CommitDisplay (pool : Pool) (intent : SelectedIntent) (build : Bui
     current.captured (Publication.journal pub) z t ∧ result.handle = h ∧ result.receipt.result = receipt.result ∧
     current.retained.observation.roots = #[receipt.result.artifact] ∧ path = receipt.result.path ∧ path = echo.outputPath ∧ build.status = .succeeded
 /-- Indexed inventory row matching the invocation attempt and faithful to committed registrations. -/
-public abbrev AttributedRow (service : RemoteService) (observed : Option RunObservation)
+public abbrev AttributedRow (worker : NativeWorker.Observer) (observed : Option RunObservation)
     (all : Array (SelectedIntent × Key)) (r : DurableReceipt) (i : Nat) (build : Build)
     (row : SelectedIntent × Key) : Prop :=
   (all.filter (·.1.origin.attempt == r.attempt))[i]? = some row ∧
-  ReadRow service observed all r row build ∧
+  ReadRow worker observed all r row build ∧
   ∀ base calls prior, Registered base calls prior →
     Reflects (ReportMaterialization.Runtime.history base calls) all →
     prior.1.origin = ⟨r.attempt, build.selection.name, build.selection.output⟩ → row = prior
-private theorem prior_eq {observed : Option RunObservation} {all : Array (SelectedIntent × Key)}
+private theorem prior_eq {worker} {observed : Option RunObservation} {all : Array (SelectedIntent × Key)}
     {receipt : DurableReceipt} {row prior : SelectedIntent × Key} {start calls}
-    (queried : ReadRow service observed all receipt row build) (committed : Registered start calls prior)
+    (queried : ReadRow worker observed all receipt row build) (committed : Registered start calls prior)
     (sound : Reflects (ReportMaterialization.Runtime.history start calls) all)
     (origin : prior.1.origin = ⟨receipt.attempt, build.selection.name, build.selection.output⟩) : row = prior := by
   have equal : prior.1.origin = row.1.origin := by rw [origin, queried.selection, ← queried.attempt]
   have historical := committed.retained; rw [equal, sound _ queried.member] at historical
   rcases row with ⟨⟨_, _, _⟩, _⟩; rcases prior with ⟨⟨_, _, _⟩, _⟩; cases historical; cases equal; rfl
-private theorem attributed_at {observed : Option RunObservation} {all : Array (SelectedIntent × Key)} {r : DurableReceipt} {builds : Array Build}
-    (pairs : List.Forall₂ (ReadRow service observed all r) (all.filter (·.1.origin.attempt == r.attempt)).toList builds.toList)
+private theorem attributed_at {worker} {observed : Option RunObservation} {all : Array (SelectedIntent × Key)} {r : DurableReceipt} {builds : Array Build}
+    (pairs : List.Forall₂ (ReadRow worker observed all r) (all.filter (·.1.origin.attempt == r.attempt)).toList builds.toList)
     (atIndex : builds[i]? = some build) :
-    ∃ row, AttributedRow service observed all r i build row := by
+    ∃ row, AttributedRow worker observed all r i build row := by
   obtain ⟨right, rfl⟩ := Array.getElem?_eq_some_iff.mp atIndex
   have left := lt_of_lt_of_eq right (by simpa only [Array.length_toList] using pairs.length_eq.symm)
-  have queried : ReadRow service observed all r (all.filter (·.1.origin.attempt == r.attempt))[i] builds[i] := by
+  have queried : ReadRow worker observed all r (all.filter (·.1.origin.attempt == r.attempt))[i] builds[i] := by
     simpa only [List.get_eq_getElem, Array.getElem_toList] using pairs.get (i := i) (by simpa only [Array.length_toList] using left) (by simpa using right)
   exact ⟨_, Array.getElem?_eq_some_iff.mpr ⟨left, rfl⟩, queried, fun _ _ _ => prior_eq queried⟩
 /-- Locate the worker's guard in a history that issued the entire dispatch,
@@ -524,7 +517,7 @@ private theorem PublishedRead.completion {intent : SelectedIntent} {h : Control.
 section CallerSection
 variable {first front : Jobset.Service} {old current : Port} {initial : DurableService}
   {wake : DurableReceipt → BaseIO Bool} {p n token epoch : String} {force replayed : Bool}
-  {id : Nat} {issued : Issued} {before : Log} {view : View}
+  {id : Nat} {posted : Option String} {issued : Issued} {before : Log} {view : View}
 
 /-- A single intent inventory attributes the displayed builds to this attempt.
 Each advertised path has its own verified receiving observation; these need
@@ -535,10 +528,10 @@ not be simultaneous. -/
     (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
     (all.filter (·.1.origin.attempt == receipt.attempt)).size = builds.size ∧
     ∀ (i : Nat) (build : Build), builds[i]? = some build →
-      ∃ row, AttributedRow service observed all receipt i build row ∧
+      ∃ row, AttributedRow pool.observer observed all receipt i build row ∧
         ∀ info path, build.publication = some info → build.outputPath = some path →
           ∃ x y store pub result live bytes,
-            RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
+            (NativeFamily.Row.build <$> readNative pool.observer observed row : IO Build) x = .ok build y ∧
             PublishedRead pool scope row.1 row.2 build info path x y store pub result live bytes ∧
             ∃ registry tag u v z stdout after,
               (Publication.destination pub).targets result registry live.retained.handle.key ∧
@@ -563,33 +556,31 @@ and the caller traces, preserving the attempt-filtered order. -/
 private theorem history_rows {t a b c : World} {answer logs} {post : World → Prop}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
     (accepted : Http.dispatch first (.trigger p n force (some token)) s =
-      .ok (.observed (.registered id replayed)) t)
+      .ok (.observed (.registered id replayed posted)) t)
     (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
     (opened : (RemoteService.durable service).Uses current)
     (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
       .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
-    (direct : RemoteService.scheduled service = none)
-    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
+    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service true))
+    {driver runtime} (worker : RemoteService.reader service = .direct (.native pool.observer driver) runtime)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
     (reply : Http.dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c)
     (satisfied : post t) :
-    ∃ r : Matched (p, n) token force,
+    posted = some epoch ∧ ∃ r : Matched (p, n) token force,
       TriggerHistory initial old wake p n token epoch force replayed id s b c
-        (RemoteService.readRun service) r answer.val post ∧
+        (RemoteService.readRun service true) r answer.val post ∧
       HistoricalRows service pool scope r.val answer.val.run.builds := by
-  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, era, frontRun, reading, detail⟩ :=
+  obtain ⟨sameEpoch, r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, era, frontRun, reading, detail⟩ :=
     trigger_history start uses accepted covered serving opened page route reply
   obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
-    history direct unreserved worker frontRun
+    history worker frontRun
   rw [singleton] at raw; cases raw; change some r.val = _ at found; cases found
-  refine ⟨r, ⟨run, u, shown, saved, matched, wakeState.symm ▸ satisfied, invocation, era, reading, detail⟩,
+  refine ⟨sameEpoch, r, ⟨run, u, shown, saved, matched, wakeState.symm ▸ satisfied, invocation, era, reading, detail⟩,
     all, observed, v, w, inventory, by simpa only [Array.length_toList] using pairs.length_eq,
     fun i build index => ?_⟩
   obtain ⟨row, attr⟩ := attributed_at pairs index; refine ⟨row, attr, fun info path publication advertised => ?_⟩
   obtain ⟨x, y, called⟩ := attr.2.1.called advertised
-  obtain ⟨store, pub, result, live, bytes, hp⟩ := published worker dynamic called publication advertised
+  obtain ⟨store, pub, result, live, bytes, hp⟩ := published dynamic called publication advertised
   refine ⟨x, y, store, pub, result, live, bytes, called, hp, ?_⟩
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, capture, roots, _⟩ := hp
   obtain ⟨registry, tag, _, _, targets, dir, _, _, _, _, captured⟩ := capture
@@ -598,7 +589,7 @@ private theorem history_rows {t a b c : World} {answer logs} {post : World → P
   simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
     live.retained.usable (Store.PublicationRefinement.Joint.verified_rows (receiver := receiver) same registered trusted)
 
-/-- Correlate the two HTTP handler results by jobset and invocation.
+/-- Correlate the HTTP results by jobset and invocation, deriving epoch agreement.
 The POST need only have produced its durable reply, even if delivery
 failed. Every published path in the historical payload has a receiving
 observation for the selected row of that original attempt. Interpret
@@ -609,31 +600,29 @@ that observation. It gives neither a lease nor a joint cut for other rows. -/
 public theorem historical_publication {segment : String} {t a b c : World} {body : ByteArray} {payload : Json}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
     (decoded : Http.Trigger.decode body = .ok (force, some token))
-    (submitted : Http.Trigger.submit first p n body s =
-      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
-        ("durable", toJson true), ("replayed", toJson replayed)]) t)
+    (submitted : Http.Trigger.submit first p n body s = .ok (Http.Trigger.reply (.registered id replayed posted)) t)
     (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
     (opened : (RemoteService.durable service).Uses current)
     (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
       .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
-    (direct : RemoteService.scheduled service = none) (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer) (dynamic : (Pool.config pool).dynamicScope = some scope)
+    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service true))
+    {driver runtime} (worker : RemoteService.reader service = .direct (.native pool.observer driver) runtime)
+    (dynamic : (Pool.config pool).dynamicScope = some scope)
     (sameId : segment.toNat? = some id)
     (returned : Http.Historical.read front p n epoch segment a = .ok (.ok, payload) c) :
-    toString id = segment ∧ ∃ detail : Jobset.RunDetail,
+    posted = some epoch ∧ toString id = segment ∧ ∃ detail : Jobset.RunDetail,
       detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧ detail.run.id = id ∧
       payload = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true else toJson detail) ∧
       ∃ (r : Matched (p, n) token force),
         TriggerHistory initial old wake p n token epoch force replayed id s b c
-          (RemoteService.readRun service) r detail (· = t) ∧
+          (RemoteService.readRun service true) r detail (· = t) ∧
         HistoricalRows service pool scope r.val detail.run.builds := by
   obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted; rw [decoded] at parsed; cases parsed
   obtain ⟨canonical, _, answer, logs, reply, rendered⟩ := (historical_ok_iff sameId).mp returned
   cases eq_of_beq ((Http.Observation.run_iff _).mp reply).2
   obtain ⟨project, name, era, number, _⟩ := answer.property
-  exact ⟨canonical, answer.val, project, name, era, number, rendered,
-    history_rows start uses accepted covered serving opened page route direct unreserved worker dynamic reply rfl⟩
+  have rows := history_rows (post := (· = t)) start uses accepted covered serving opened page route worker dynamic reply rfl
+  exact ⟨rows.1, canonical, answer.val, project, name, era, number, rendered, rows.2⟩
 
 /-- Locate a protected success at the indexed position of the caller's
 historical response. The worker may have been replaced since the commit.
@@ -641,26 +630,26 @@ The trigger's replay flag and the worker's completion status are independent. -/
 public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
     (triggered : [.call (.trigger p n force (some token)),
-        .response (.trigger p n force (some token)) (.observed (.registered id replayed))] ∈
+        .response (.trigger p n force (some token)) (.observed (.registered id replayed posted))] ∈
       callerTraces (replies first firstReport s) (.trigger p n force (some token)))
     (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
     (opened : (RemoteService.durable service).Uses current)
     (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
       .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
-    (direct : RemoteService.scheduled service = none) (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool.observer) (dynamic : (Pool.config pool).dynamicScope = some scope)
+    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service true))
+    {driver runtime} (worker : RemoteService.reader service = .direct (.native pool.observer driver) runtime)
+    (dynamic : (Pool.config pool).dynamicScope = some scope)
     (returned : [.call (.run p n epoch id), .response (.run p n epoch id) (.observed (some (answer, logs)))] ∈
       callerTraces (replies front nextReport a) (.run p n epoch id))
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
-    ∃ (r : Matched (p, n) token force) (c : World),
+    posted = some epoch ∧ ∃ (r : Matched (p, n) token force) (c : World),
       TriggerHistory initial old wake p n token epoch force replayed id s b c
-        (RemoteService.readRun service) r answer.val (fun _ => True) ∧
+        (RemoteService.readRun service true) r answer.val (fun _ => True) ∧
       ∃ all observed row v w x y,
         (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
-        AttributedRow service observed all r.val i build row ∧
-        RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
+        AttributedRow pool.observer observed all r.val i build row ∧
+        (NativeFamily.Row.build <$> readNative pool.observer observed row : IO Build) x = .ok build y ∧
         ∀ base calls (prior : SelectedIntent) (h : Control.DispatchHandle),
           Registered base calls (prior, h.key) →
           Reflects (ReportMaterialization.Runtime.history base calls) all →
@@ -676,14 +665,14 @@ public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport
             status = .alreadyCommitted ∧
               ReplayDisplay pool prior build path h echo bytes reader j k x y := by
   rw [callerTraces_eq] at triggered returned
-  obtain ⟨t, accepted⟩ := response_mem triggered (reply := .observed (.registered id replayed)) (by simp)
+  obtain ⟨t, accepted⟩ := response_mem triggered (reply := .observed (.registered id replayed posted)) (by simp)
   obtain ⟨c, reply⟩ := response_mem returned (reply := .observed (some (answer, logs))) (by simp)
-  obtain ⟨r, th, all, observed, v, w, inventory, _, rows⟩ :=
+  obtain ⟨sameEpoch, r, th, all, observed, v, w, inventory, _, rows⟩ :=
     history_rows (post := fun _ => True) start uses accepted covered serving opened page route
-      direct unreserved worker dynamic reply trivial
+      worker dynamic reply trivial
   obtain ⟨row, attr, evidence⟩ := rows i build atIndex
   obtain ⟨x, y, _, pub, result, live, _, read, shown, _⟩ := evidence info path publication advertised
-  refine ⟨r, c, th, all, observed, row, v, w, x, y, inventory,
+  refine ⟨sameEpoch, r, c, th, all, observed, row, v, w, x, y, inventory,
     attr, read, fun base calls prior h registered reflected origin => ?_⟩
   have exactRow := attr.2.2 base calls _ registered reflected origin
   rw [exactRow] at shown

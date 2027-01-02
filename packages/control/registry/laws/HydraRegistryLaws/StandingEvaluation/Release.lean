@@ -90,23 +90,11 @@ private theorem citations_iff (a : Attempt) (receipts : List (Path × Receipt)) 
 /-- Check journal evidence together with the existing family constraint before ranking. -/
 public def confirmed : Joint.Check := fun a receipts => check a receipts && citations o cut read a receipts == some true
 /-- The extra guard neither substitutes a different family nor changes ordinary requirements. -/
-private theorem qualifies_iff (a : Attempt) (r) (chosen : Joint.Family m o) :
+private theorem qualifies_iff (a : Attempt) (r) (chosen) :
     (Joint.constrained m o (confirmed o check cut read)).qualifies a r chosen ↔
     (Joint.constrained m o check).qualifies a r chosen ∧ Cited o cut read a (Joint.rows m o chosen) := by
   rw [← citations_iff]
-  simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed, Bool.and_eq_true, beq_iff_eq]; tauto
-/-- Compare ranks only among the original qualifying families whose selected receipts are cited. -/
-private theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)) :
-    (a, receipts) ∈ Joint.validate m o (confirmed o check cut read) ↔
-    ∃ r chosen, (Joint.constrained m o check).qualifies a r chosen ∧ Joint.rows m o chosen = receipts ∧
-      Cited o cut read a receipts ∧ ∀ b s family, (Joint.constrained m o check).qualifies b s family →
-        Cited o cut read b (Joint.rows m o family) → ((policy m o).expected b).2 ≤ ((policy m o).expected a).2 := by
-  rw [Joint.mem_validate]; let p := Joint.constrained m o (confirmed o check cut read); constructor
-  · rintro ⟨r, chosen, ⟨yes, best⟩, rfl⟩; obtain ⟨yes, cited⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp yes)
-    exact ⟨r, chosen, yes, rfl, cited, fun b s fam ok seen => best b s fam ((p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨ok, seen⟩))⟩
-  · rintro ⟨r, chosen, yes, rfl, cited, best⟩
-    exact ⟨r, chosen, ⟨(p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨yes, cited⟩),
-      fun b s fam acc => let ⟨ok, seen⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp acc); best b s fam ok seen⟩, rfl⟩
+  simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed, Bool.and_eq_true, beq_iff_eq, and_assoc]; rfl
 /-- Characterize standing demand against the original release semantics and independent journal. -/
 private theorem outstanding_iff (accepted : List Request) (permits : Request → String × String → Bool) (q : Request) :
     q ∈ (snapshot m o (confirmed o check cut read) accepted).outstanding permits ↔
@@ -114,9 +102,8 @@ private theorem outstanding_iff (accepted : List Request) (permits : Request →
       Cited o cut read a (Joint.rows m o chosen) ∧ permits q (r.source.id, r.source.effectiveInputs) = true := by
   have eq := Set.ext_iff.mp (outstanding m o (confirmed o check cut read) accepted permits) q
   simp only [Set.mem_ofPred_eq, StandingDemand.outstanding, StandingDemand.discharged, Set.mem_sdiff, results] at eq
-  rw [eq]; exact and_congr_right fun _ => not_congr
-    ⟨fun ⟨r, ⟨a, chosen, y⟩, p⟩ => let ⟨y, c⟩ := (qualifies_iff ..).mp y; ⟨a, r, chosen, y, c, p⟩,
-     fun ⟨a, r, chosen, y, c, p⟩ => ⟨r, ⟨a, chosen, (qualifies_iff ..).mpr ⟨y, c⟩⟩, p⟩⟩
+  simp only [eq, qualifies_iff, ← exists_and_right, and_assoc]
+  exact and_congr_right fun _ => not_congr exists_comm
 
 /-- Context supplied with a direct copy. The registration key is local to
 one registry. Neither the output path nor its contents determine the attempt. -/
@@ -198,33 +185,46 @@ public def coherent : Bool :=
       decide (s.attempt = row.1 ∧ s.source = row.2.1 ∧ o.history row.1 = some s ∧
         names m ⊆ s.coverage)
 
-/-- Compare the entire independently admitted roster, not just the row
-being displayed. Require a definite citation answer for every otherwise
-qualifying family. Absence of a higher journal cannot promote a lower row. -/
-public def Agrees : Prop :=
+/-- Compare the entire independently admitted roster, not just the displayed row. -/
+private def sameInputs : Prop :=
   (∀ c ∈ input.batches, c.revision = revision ∧ c.batch.scope = m.registry) ∧
   input.manifest.selection.Perm m.selection ∧ input.manifest.candidates.Perm m.candidates ∧
   input.manifest.registry = m.registry ∧ input.journal = cut ∧
   input.manifest.destination = m.destination ∧ input.receiver.cut = m.destination ∧
   o.destination.cut = m.destination ∧ input.receiver.objects.Perm o.destination.objects ∧
-  (∀ r ∈ input.receipts, r ∈ o.batches.flatMap Batch.successes) ∧
-  (∀ r ∈ o.batches.flatMap Batch.successes, r ∈ input.receipts) ∧
-  coherent m o = true ∧ ∀ row ∈ Joint.candidates m o check, (citations o cut read row.1 row.2).isSome
+  input.receipts ⊆ o.batches.flatMap Batch.successes ∧ o.batches.flatMap Batch.successes ⊆ input.receipts ∧
+  coherent m o = true
+private instance : Decidable (sameInputs m o cut revision input) := by unfold sameInputs; infer_instance
+/-- Require a definite citation answer for every otherwise qualifying family.
+Absence of a higher journal cannot promote a lower row. -/
+public def Agrees : Prop := sameInputs m o cut revision input ∧
+  ∀ row ∈ Joint.candidates m o check, (citations o cut read row.1 row.2).isSome
 
-private instance : Decidable (Agrees m o check cut read revision input) := by unfold Agrees; infer_instance
+/-- An unknown answer aborts; a negative answer skips only that entry. -/
+private def positive {α : Type} (test : α → Option Bool) (xs : List α) : Option (List α) :=
+  xs.filterMapM fun x => (test x).map fun keep => if keep then some x else none
+private theorem positive_eq {α : Type} {test : α → Option Bool} {xs ys : List α} :
+    positive test xs = some ys ↔ (∀ x ∈ xs, (test x).isSome) ∧ (xs.filter fun x => test x == some true) = ys := by
+  unfold positive; induction xs generalizing ys with
+  | nil => simp
+  | cons x xs ih =>
+    rcases h : test x with _ | (_ | _) <;> simp [h, Option.bind_eq_some_iff, ih]
 /-- Rank in the protected manifest order. A failed reconstruction is
 unavailable, distinct from a complete observation with no winners. -/
 public def validate : Option (List (Attempt × List (Path × Receipt))) :=
-  if Agrees m o check cut read revision input then some (Joint.validate m o (confirmed o check cut read)) else none
+  if sameInputs m o cut revision input then
+    (positive (Function.uncurry (citations o cut read)) (Joint.candidates m o check)).map (greatest (rank m ·.1))
+  else none
 variable {m o check cut read revision input} {entries : List (Attempt × List (Path × Receipt))}
 
 /-- Every otherwise qualifying family has a positive or negative journal
 answer at the designated producer cut before rank comparison. -/
 public theorem observed (ok : validate m o check cut read revision input = some entries) :
     Agrees m o check cut read revision input ∧ entries = Joint.validate m o (confirmed o check cut read) := by
-  unfold validate at ok; split at ok
-  · exact ⟨‹_›, (Option.some.inj ok).symm⟩
-  · contradiction
+  simp only [validate, Option.ite_none_right_eq_some, Option.map_eq_some_iff, positive_eq, Function.uncurry] at ok
+  obtain ⟨agrees, _, ⟨complete, rfl⟩, rfl⟩ := ok
+  refine ⟨⟨agrees, complete⟩, ?_⟩
+  simp only [Joint.validate, Joint.candidates, List.filter_filterMap, Option.filter_filter]; rfl
 
 /-- Preserve the complete constituent witnesses when interpreting all
 deliveries under the standing policy. -/
@@ -239,14 +239,14 @@ public theorem complete (ok : validate m o check cut read revision input = some 
     p.Compatible input.delivery revision ∧
       ∀ a r family, (p.delivered input.delivery).accepts a r family ↔ p.accepts a r family := by
   intro p
-  obtain ⟨⟨batchChecks, _, _, _, _, _, _, _, _, issued, all, _⟩, _⟩ := observed ok
-  have same : ∀ w, (∃ entry ∈ input.delivery.batches, w ∈ entry.2) ↔ ∃ s ∈ p.batches, w ∈ s := fun w =>
-    ⟨fun ⟨_, hentry, hw⟩ => let ⟨c, hc, hce⟩ := List.mem_map.mp hentry; let ⟨r, hr, hre⟩ := hce ▸ hw
-       let ⟨b, hb, hrb⟩ := List.mem_flatMap.mp (issued r (List.mem_flatMap.mpr ⟨c, hc, hr⟩))
-       ⟨_, List.mem_map_of_mem hb, ⟨r, hrb, hre⟩⟩,
-     fun ⟨_, hs, hw⟩ => let ⟨b, hb, hbe⟩ := List.mem_map.mp hs; let ⟨r, hr, hre⟩ := hbe ▸ hw
-       let ⟨c, hc, hrc⟩ := List.mem_flatMap.mp (all r (List.mem_flatMap.mpr ⟨b, hb, hr⟩))
-       ⟨_, List.mem_map_of_mem hc, ⟨r, hrc, hre⟩⟩⟩
+  obtain ⟨batchChecks, _, _, _, _, _, _, _, _, issued, all, _⟩ := (observed ok).1.1
+  have same (w) : (∃ entry ∈ input.delivery.batches, w ∈ entry.2) ↔ ∃ s ∈ p.batches, w ∈ s := by
+    simp only [delivery, p, Joint.constrained, policy, List.mem_map, exists_exists_and_eq_and,
+      Set.mem_image, Set.mem_ofPred_eq]
+    have eq : (∃ r ∈ input.receipts, r.witness = w) ↔ ∃ r ∈ o.batches.flatMap Batch.successes, r.witness = w :=
+      exists_congr fun _ => and_congr_left fun _ => ⟨fun h => issued h, fun h => all h⟩
+    simp only [receipts, Contribution.allReceipts, List.mem_flatMap, ← exists_and_right, and_assoc] at eq
+    simp only [← exists_and_left]; exact exists_comm.trans (eq.trans exists_comm)
   have support : p.Compatible input.delivery revision :=
     ⟨fun _ hentry => let ⟨c, hc, hce⟩ := List.mem_map.mp hentry; hce ▸ (batchChecks c hc).1,
      fun _ _ _ entry hentry => by
@@ -261,7 +261,10 @@ public theorem winners (ok : validate m o check cut read revision input = some e
     (a, rows) ∈ entries ↔ ∃ r chosen, (Joint.constrained m o check).qualifies a r chosen ∧ Joint.rows m o chosen = rows ∧
       Cited o cut read a rows ∧ ∀ b s family, (Joint.constrained m o check).qualifies b s family →
         Cited o cut read b (Joint.rows m o family) → ((policy m o).expected b).2 ≤ ((policy m o).expected a).2 := by
-  rw [(observed ok).2]; exact mem_validate_iff ..
+  rw [(observed ok).2, Joint.mem_validate]
+  simp only [Hydra.Release.Policy.current, Hydra.Release.Policy.accepts_iff, qualifies_iff m o check cut read, and_imp]
+  exact ⟨fun ⟨r, f, ⟨⟨yes, cite⟩, best⟩, same⟩ => ⟨r, f, yes, same, same ▸ cite, best⟩,
+    fun ⟨r, f, yes, same, cite, best⟩ => ⟨r, f, ⟨⟨yes, same ▸ cite⟩, best⟩, same⟩⟩
 
 /-- Recover every displayed receipt in the actual deliveries. With
 independent receiver agreement, the entire family is usable together. -/
@@ -278,29 +281,26 @@ public theorem received (ok : validate m o check cut read revision input = some 
     (∀ row ∈ rows, row.2 ∈ input.receipts) ∧
     AddressedClosure.usable declared resolve available
       {artifact | ∃ row ∈ rows, row.2.artifact = artifact} := by
-  obtain ⟨⟨batchChecks, _, _, _, _, _, dest, _, _, _, all, _⟩, same⟩ := observed ok
+  obtain ⟨batchChecks, _, _, _, _, _, dest, _, _, _, all, _⟩ := (observed ok).1.1
   obtain ⟨_, family, yes, order, cited, _⟩ := (winners ok a rows).mp winner
   refine ⟨fun c hc => (batchChecks c hc).1, dest, cited, fun row mem => ?_,
     Joint.received m o (confirmed o check cut read)
-      (Joint.validated m o _ (same ▸ winner)) declared resolve available included sameRefs sameResolve⟩
+      (Joint.validated m o _ ((observed ok).2 ▸ winner)) declared resolve available included sameRefs sameResolve⟩
   rw [← order] at mem; obtain ⟨name, _, rfl⟩ := List.mem_map.mp mem
   let n : (policy m o).selected.toFinset := ⟨name.val, List.mem_toFinset.mpr name.property⟩
   obtain ⟨s, hs, hmem⟩ := (yes.2.2.2.2.1 n).1
   obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
   obtain ⟨r, hr, eq⟩ := hmem
   change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
-  rw [← eq]; exact all r (List.mem_flatMap.mpr ⟨b, hb, hr⟩)
+  rw [← eq]; exact all (List.mem_flatMap_of_mem hb hr)
 
 private theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
     {key : α} {value : β} (unique : (xs.map Prod.fst).Nodup) (member : (key, value) ∈ xs) :
     xs.lookup key = some value := by
-  induction xs with
-  | nil => contradiction
-  | cons _ tail ih =>
-    obtain ⟨absent, distinct⟩ := List.nodup_cons.mp unique
-    rcases List.mem_cons.mp member with rfl | later
-    · simp [List.lookup]
-    · simp [List.lookup, beq_eq_false_iff_ne.mpr fun eq => absent (List.mem_map.mpr ⟨_, later, eq⟩), ih distinct later]
+  obtain ⟨l, r, rfl⟩ := List.mem_iff_append.mp member
+  rw [List.map_append, List.map_cons, List.nodup_append] at unique
+  exact List.lookup_eq_some_iff.mpr ⟨l, r, rfl, fun p h => bne_iff_ne.mpr
+    (unique.2.2 _ (List.mem_map_of_mem h) _ List.mem_cons_self).symm⟩
 
 public def Usable (d : Destination) (rows : List (Path × Receipt)) : Prop :=
   AddressedClosure.usable (fun x => {y | y ∈ (d.objects.lookup x).getD []}) some
@@ -311,7 +311,7 @@ private theorem at_receiver {m : Manifest} {o : Observations} {check : Joint.Che
     {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
     (ok : validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries) :
     input.receiver.cut = m.destination ∧ (∀ row ∈ rows, row.2 ∈ input.receipts) ∧ Usable input.receiver rows := by
-  obtain ⟨⟨_, _, _, _, _, _, _, _, perm, _, _, coherent, _⟩, _⟩ := observed ok
+  obtain ⟨_, _, _, _, _, _, _, _, perm, _, _, coherent⟩ := (observed ok).1.1
   simp only [Assembly.coherent, Hydra.Release.Validator.context, closed, Bool.and_eq_true, decide_eq_true_eq] at coherent
   have distinct : (o.destination.objects.map Prod.fst).Nodup := coherent.1.1.1.2.1; have keys := perm.map Prod.fst
   have refs : Set.EqOn (fun x => {y | y ∈ (input.receiver.objects.lookup x).getD []})
@@ -342,15 +342,12 @@ public theorem metadata {M : Type} [DecidableEq M] {m : Manifest} {input : Assem
 end Assembly
 
 section Trigger
-open JobsetRunRegistry (Registry Run Allocation)
-open Hydra.Protocol.JobsetRegistration
-open Hydra.Protocol.JobsetRegistration.AllocationHistory
+open JobsetRunRegistry (Registry Run)
 variable {Scope Trigger Submission Binding Provenance Specification : Type}
   [DecidableEq Trigger] [DecidableEq Submission] [DecidableEq Binding]
   {registry : Registry Scope Trigger Submission Binding} {scope : Scope} {trigger : Trigger} {request : Submission}
   {input : ResolvedInput String String Provenance Specification}
   {encode : ResolvedInput String String Provenance Specification → Binding} {run : Run Submission Binding}
-local notation "Command" => Service.Command (Scope × Trigger) Submission Binding
 local notation "Reply" => JobsetRunRegistry.Registration Submission Binding
 
 private theorem checked (reply : Reply) (replayed : Bool) (binding : Binding) :
@@ -411,25 +408,6 @@ public def project : Option Seal :=
     some ⟨p.cut, p.attempt, p.source, cursor.received.size,
       orderedOutputs m.selection inspect direct cursor.received.toList⟩
   else none
-/-- A projected seal matches the manifest and independent preview, retaining
-every position of the successful cursor, including unselected reports. -/
-private theorem project_checked {s : Seal} (ok : project m p inspect direct success cursor = some s) :
-    cursor.outcome = some success ∧
-    (cursor.attempt.invocation.toNat, cursor.attempt.number.toNat) = p.attempt.2 ∧
-    (m.candidates.lookup p.attempt).map Prod.fst = some p.source ∧
-    cursor.source = p.binding ∧ (names m).Nodup ∧
-    (p.jobs.map Prod.fst).Nodup ∧ (∀ n, n ∈ names m ↔ n ∈ p.jobs.map Prod.fst) ∧
-    ((inventory m inspect cursor.received.toList).map Prod.fst).Nodup ∧
-    (∀ n j, (n, j) ∈ inventory m inspect cursor.received.toList ↔
-      (n, j) ∈ p.jobs.map fun (name, job) => (name, some job)) ∧
-    s.cut = p.cut ∧ s.attempt = p.attempt ∧ s.source = p.source ∧
-    s.count = cursor.received.size ∧ s.reports = cursor.received.toList.map (citation m inspect direct) := by
-  unfold project at ok; split at ok
-  · rename_i checks; obtain ⟨done, attempt, source, compared⟩ := checks
-    obtain ⟨binding, distinct, preview, unique, covers, jobs⟩ := (matchesInventory_iff ..).mp compared
-    cases ok; exact ⟨done, attempt, source, binding, distinct, by simpa [Function.comp_def] using preview,
-      by simpa [Function.comp_def] using covers, unique, jobs, rfl, rfl, rfl, rfl, rfl⟩
-  · cases ok
 
 namespace Replay
 open Remote.PageHistory
@@ -552,8 +530,9 @@ private theorem checked (check : List ByteArray → Bool) {snap : Remote.PageHis
       (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
     answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
   obtain ⟨raw, _, cut, owner, pin, poll, valid, exactRows, projected, rfl⟩ := readWith_ok m direct read
-  obtain ⟨done, key, source, binding, distinct, preview, covers, unique, jobs,
-    cutEq, sAttempt, sSource, count, reports⟩ := project_checked m p _ direct success raw projected
+  simp only [project, Option.ite_none_right_eq_some, Option.some.injEq] at projected
+  obtain ⟨⟨done, key, source, compared⟩, rfl⟩ := projected
+  have binding := ((matchesInventory_iff ..).mp compared).1
   obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
   obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
     calls.replay (firstBinding storage poll done) (by simp [CoveredMarker, Remote.Cursor.initial])
@@ -561,14 +540,13 @@ private theorem checked (check : List ByteArray → Bool) {snap : Remote.PageHis
   have seen : raw.terminal.isSome := by cases eq : raw.terminal <;> simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
   obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
   have snapSrc := (replay_prefix trace protectedRows applied).1
-  change raw.attempt = run.attempt at identity; rw [identity] at key; rw [sAttempt, sSource, count, reports, allRows]
-  refine ⟨allRows ▸ exactRows, rfl, cutEq.trans cut, served.1, Prod.ext owner key.symm, source, pin,
-    binding.symm.trans original, snapSrc, terminal, by rw [← allRows]; simp,
-    fun row mem => let ⟨i, inside, eq⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp (allRows ▸ mem))
+  change raw.attempt = run.attempt at identity; rw [identity] at key
+  rw [← allRows]
+  refine ⟨exactRows, rfl, cut, served.1, Prod.ext owner key.symm, source, pin,
+    binding.symm.trans original, snapSrc, terminal, by simp,
+    fun row mem => let ⟨i, inside, eq⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
       eq ▸ Array.all_eq_true.mp valid i inside, ?_, rfl⟩
-  rw [← allRows, matchesInventory_iff]
-  exact ⟨snapSrc.trans (binding.symm.trans original).symm, distinct, by simpa [Function.comp_def] using preview,
-    unique, by simpa [Function.comp_def] using covers, jobs⟩
+  rw [snapSrc, ← original]; exact compared
 end
 
 public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)} {success : ByteArray}
@@ -598,8 +576,6 @@ public def readAccepted (restore : Submission → Option (Source × List (Path �
   unless source = p.source ∧ selected = m.selection ∧ jobs.Perm full.jobs do return none
   readFull full m p decode direct success encode run producer epoch handle limit fuel
 
-open Hydra.Protocol.JobsetRegistration
-open Hydra.Protocol.JobsetRegistration.AllocationHistory
 end
 /-- Link the winning receipt list to the actual bounded read that supplied
 its lookup. Recover the registered source and the original raw report at
@@ -670,8 +646,7 @@ public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M]
   rw [found] at read; obtain ⟨_, _, _, _, _, binding, _, _, _, _, agree, _⟩ := complete m direct storage served read
   obtain ⟨dest, issued, usable⟩ := Assembly.at_receiver built selected
   refine ⟨bound, key, candidate, binding, encoded, source, done, by rw [← order]; simp [Joint.rows, Function.comp_def],
-    fun other mem => by rw [(Assembly.observed built).2] at selected
-                        exact of_decide_eq_true (List.all_eq_true.mp (List.mem_filter.mp selected).2 other mem),
+    (mem_greatest.mp ((Assembly.observed built).2 ▸ selected)).2,
     dest, usable, fun row member => ?_⟩
   obtain ⟨bytes, job, pos, parsed, output, decl⟩ := cited row member
   obtain ⟨_, roots, available, _⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp usable

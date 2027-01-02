@@ -13,7 +13,27 @@ adopts explicit [pinned SQLite retirement](../manual/HydraDocs/Deployment/Queue.
 and the locked-tag PostgreSQL replay variant. The [wait register](postgres-progress.md) distinguishes rejected
 optimizations from the reproduced launch-store reopen cycle (L10). Neither route loss nor a read-only proposal observation authorizes withdrawal.
 
-The [L5](postgres-progress.md#l4-and-l5--waiting-for-a-writer-versus-losing-its-reply), [L6](postgres-progress.md#l6-and-l7--recovery-cuts) and [L14](postgres-progress.md#l14--returned-actor-did-not-identify-the-inserted-occurrence) entries distinguish a consumed execution claim, an interrupted copy and a changed insertion. The [operator procedure](../manual/HydraDocs/Deployment/Queue.lean#L126) requires the original admitted supervisor and protected boundary. [Restart evidence](../manual/HydraDocs/Deployment.lean#L287) now ties recovery and progress to one successor. Forecast comparisons validate the full projected reply before extracting the hard prefix. A grouped PostgreSQL observation shares one generation header; an earlier assignment retains its own charge.
+The [L5](postgres-progress.md#l4-and-l5--waiting-for-a-writer-versus-losing-its-reply), [L6](postgres-progress.md#l6-and-l7--recovery-cuts) and [L14](postgres-progress.md#l14--returned-actor-did-not-identify-the-inserted-occurrence) entries distinguish a consumed execution claim, an interrupted copy and a changed insertion. The [operator procedure](../manual/HydraDocs/Deployment/Queue.lean#L126) requires the original admitted supervisor and protected boundary. [Restart evidence](../manual/HydraDocs/Deployment.lean#L287) now ties recovery and progress to one successor. Forecast comparisons validate the full projected reply before reusing original offers. A grouped PostgreSQL observation shares one generation header; an earlier assignment retains its own charge.
+
+## Source-bound observations (parent `fed8cadcb`)
+
+- [Forecasts and roster pricing](../manual/HydraDocs/Implementation/Placement.lean): keep source requests in
+  incumbent order, never a second planner index across the reply. Check whole projected alternatives before
+  recovering their original charge arrays. Enumerated roster combinations still need joint load checks.
+- [Gateway observations](../manual/HydraDocs/Implementation/Controllers.lean): distinguish direct build reads
+  from scheduled callbacks. Successful single-journal attachment requires one eligible evaluator. A SQLite decision page binds the
+  source position, not the truth of its replies. Historical receipts are not continuing authority.
+- [Checkpoint histories](../manual/HydraDocs/Deployment/Evaluators.lean): follow one sequence of keyed
+  registrations to the proposed append. Keep batch effects and scheduler return separate.
+- [Release assembly](../manual/HydraDocs/Semantics.lean): a missing answer for an otherwise eligible loser
+  still prevents a complete verdict. Check every such family before accepting the greatest tied rows.
+
+- [Trigger and historical read](../manual/HydraDocs/Implementation/Controllers.lean#L89): `TriggerResult.registered`
+  now takes an explicit optional epoch. Former proofs silently selected `none` while also requiring
+  a successful read of that protected receipt at `some epoch`. The native and ordinary scheduled
+  proofs now derive agreement. Pass `none` only for a registration without an addressable history.
+
+These are internal Lean API changes. The SQL schemas, deployment configuration and wire formats are unchanged.
 
 ## Horizontal reductions since Campaign 30
 
@@ -21,7 +41,7 @@ Follow the observation across its producers, adapters, consumers and laws. Compa
 change, not the size of a wrapper. The [library reuse survey](../manual/library-reuse-evidence.md) and
 [Lean 4.38 migration notes](../manual/lean-438-migration.md) distinguish checked correspondences from candidates.
 
-- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L122): an index must preserve
+- [Selection and replay](../manual/HydraDocs/Implementation/Controllers.lean#L127): an index must preserve
   first occurrence or the complete ordered subsequence, as appropriate. Batch success accounts for a
   positional registered prefix and callbacks. Do not substitute the sequential proof: a later intent
   can already be durable when an earlier conflict stops callbacks. Read-only accounting can discard its
@@ -40,7 +60,7 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
   Inspect generated code too: the old negative separation guard was recomputed inside the field scan.
 - [Exact closures](../manual/HydraDocs/Implementation/Stores.lean#L116): mark on discovery, not expansion.
   Reject dangling references even when metadata and the offered answer both omit the target. See the
-  manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L118).
+  manual for Rio Build attribution, including the separate [stepwise SQL test](../manual/HydraDocs/Implementation/Completion.lean#L122).
 - [Evidence boundaries](../manual/HydraDocs/Deployment.lean#L251): distinguish intent, authenticated
   reply and sealed roster. A downstream transport must independently retain its original handles and
   establish its writer identity. Loss of a local record does not establish freshness.
@@ -65,21 +85,21 @@ change, not the size of a wrapper. The [library reuse survey](../manual/library-
 - [Delivery positions and names](../manual/HydraDocs/Semantics.lean#L138): compatibility is a property of
   events. Checkpointed receivers use persistent ordinal and name indexes; the streaming controller’s
   lookup-only report table has different ownership. A repeated name can close a gap without a new offer.
-- [Local admission](../manual/HydraDocs/Implementation/Controllers.lean#L64): reuse the accepted binding,
+- [Local admission](../manual/HydraDocs/Implementation/Controllers.lean#L65): reuse the accepted binding,
   not an independent interpretation of the event. Keep segmented names and sibling outputs distinct in
   task, priority, attempt and subscriber maps. Serialized durable keys and historical assessments remain
   separate compatibility boundaries.
-- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L116-L126): a successful
+- [Prepared advice and enrollment](../manual/HydraDocs/Implementation/Placement.lean#L124-L139): a successful
   live batch returns exact first calls from its own capture. Reuse that fact for fresh decisions on a full
   inventory. Recover pending calls against the complete binding; pages need an independent point read even
   for fresh work. The grant must still check its own authority. A missing receipt is not retirement.
-- [Registry exchanges](../manual/HydraDocs/Implementation/Controllers.lean#L108): the method fixes the answer
+- [Registry exchanges](../manual/HydraDocs/Implementation/Controllers.lean#L113): the method fixes the answer
   type. Keep actual callback and receive occurrences, provider ceilings and scope. Protected Lookup transfer
   is not a page theorem; the retained page needs a protected high-water observation and a serving extension.
 - [Named delivery](../manual/HydraDocs/Implementation/Stores.lean#L182) and [reply grammar](../manual/HydraDocs/Implementation/Controllers.lean):
   reuse a validation only for its original order. Issuance does not imply a receiver reply.
   Preserve positional wire constraints and the difference between absent and zero.
-- [Local jobsets](../manual/HydraDocs/Implementation/Controllers.lean#L78): the local gateway used to
+- [Local jobsets](../manual/HydraDocs/Implementation/Controllers.lean#L79): the local gateway used to
   publish executable selections before parity metadata. A concurrent edit or clone could leave different
   sources visible even after both returned. Unselected reports could also survive deletion and reappear under a
   reused name. Keep one configuration and report roster per live jobset, retaining old catalog slots.

@@ -32,35 +32,34 @@ public theorem direct (history : Observation Outcome) (active : Bool) :
     (directStatus history active = .cancelled ↔ history = .terminal .cancelled) ∧
     (directStatus history active = .succeeded ↔ history = .terminal .succeeded) := by
   rcases history with _ | _ | (_ | _ | _) <;> cases active <;> simp [directStatus]
-variable {service : RemoteService} {intent : SelectedIntent} {key : Key}
+variable {intent : SelectedIntent} {key : Key}
   {s u t : World} {observed : Option RunObservation}
 /-- An ordinary completion read supplies the status even when the process
 still remembers a successful worker call for this key. -/
-public theorem ordinary {evidence history build}
-    (localOnly : (Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service)) = none)
-    (unshared : (Hydra.Web.Jobsets.Stores.shared (RemoteService.stores service)) = none)
-    (plain : (Hydra.Web.Jobsets.Stores.publication (RemoteService.stores service)) = none)
+public theorem ordinary {completion : GuardedStore} {evidence history build}
     (decoded : WorkEvidence.decode intent s = .ok evidence u)
-    (read : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).read key u = .ok history t)
-    (shown : RemoteService.readUnreserved service observed intent key s = .ok build t) :
+    (read : completion.read key u = .ok history t)
+    (shown : readScalar observed (fun _ k _ => do
+        return (← completion.read k, .ordinary))
+      (intent, key) s = .ok build t) :
     (build.status = .failed ↔ history = .terminal .failed) ∧
     (build.status = .cancelled ↔ history = .terminal .cancelled) ∧
     (history ≠ .terminal .succeeded → build.outputPath = none ∧ build.worker = none) := by
-  rw [Hydra.Web.Jobsets.RemoteService.readUnreserved_ordinary localOnly unshared plain decoded read observed] at shown
+  dsimp only [readScalar] at shown
+  rw [EIO.bind_of_ok _ decoded, bind_assoc, EIO.bind_of_ok _ read, pure_bind, EIO.pure_eq] at shown
   cases shown
   exact ⟨(direct _ _).1, (direct _ _).2.1, fun h => by simp [directBuild, Realized.confirm, mt (direct history _).2.2.mp h]⟩
 /-- For a failed or cancelled scheduled build there is no result probe
 or publication read. The row keeps the exact selection and status. -/
-public theorem scheduled {gateway started context winner outcome message evidence}
-    (configured : RemoteService.scheduled service = some gateway)
+public theorem scheduled {gateway : NamedQueue.Gateway} {observer started context winner outcome message evidence}
     (progress : gateway.progress key s = .ok (.terminal winner outcome, message) u)
     (decoded : WorkEvidence.decode intent u = .ok evidence t) (negative : outcome ≠ .succeeded) :
-    Hydra.Web.Jobsets.RemoteService.readBuild service observed started intent key context s =
+    scheduledBuild gateway observer started intent key context s =
       .ok { finish := fun _ => pure {
         selection := ⟨intent.origin.name, intent.origin.selection⟩
         status := if outcome = .cancelled then .cancelled else .failed
         derivationPath := evidence.derivationPath } } t := by
-  simp only [Hydra.Web.Jobsets.RemoteService.readBuild, configured, scheduledBuild]
+  dsimp only [scheduledBuild]
   rw [Hydra.WP.EIO.bind_of_ok _ progress, Hydra.WP.EIO.bind_of_ok _ decoded]
   cases outcome <;> [contradiction; skip; skip] <;> exact Hydra.WP.EIO.pure_eq _ _
 /-- Only a complete accounted inventory with a successful evaluation
@@ -99,7 +98,7 @@ variable {service : RemoteService} {run : DurableReceipt} {intent : SelectedInte
   {assignment : Authorized.Assignment} {s u v w x y z : World}
 variable (direct : RemoteService.dispatcher service s = .ok (runtime, origin) u)
   (decoded : WorkEvidence.decode intent u = .ok evidence v)
-  (plain : Hydra.Web.Jobsets.Stores.publication (RemoteService.stores service) = none)
+  (plain : RunReader.publication (RemoteService.reader service) = none)
   (reserved : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).reserve key v = .ok () w)
 variable (assigned : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).assign key none w =
     .ok (some assignment) x)

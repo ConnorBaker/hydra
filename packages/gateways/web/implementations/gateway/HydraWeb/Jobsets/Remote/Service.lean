@@ -4,6 +4,7 @@ public import HydraWeb.Jobsets.Remote.Config
 import all HydraWeb.Jobsets.Remote.Config
 public import HydraWeb.Jobsets.Remote.Destination
 public import HydraWeb.Jobsets.Remote.Journal
+import all HydraWeb.Jobsets.Remote.Journal
 public import HydraWeb.Jobsets.Remote.Parity
 public import HydraWeb.Jobsets.Remote.Scheduled
 import HydraFoundation.Distinct
@@ -127,17 +128,17 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     | none => (remote, shardDatabase)
     | some (sqlite, database, _) =>
       ({ remote with registry := .sqlite database (some sqlite) }, some (sqlite, database))
-  let stores ← remote.openStores direct authorities managedEvaluation role
+  let (stores, backend) ← remote.openStores direct authorities managedEvaluation role
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => stores.withTriggers registry
-  let (scheduled, stores, observe) ← match remote.namedQueue with
+  let (reader, catalog) : RunReader × _ ← match remote.namedQueue with
     | none =>
       let catalog := match shardDatabase, remote.triggerRegistry with
         | some (sqlite, database), none => if remote.independentRegistry.isSome then none
           else some (NamedCatalog.readRegistry sqlite database)
         | _, _ => stores.catalog
-      pure (none, stores.withCatalog catalog, none)
+      pure (.direct backend runtime, catalog)
     | some queue => do
       let (sqlite, database) ← requireSome shardDatabase "no SQLite queue source"
       let (gateway, lineage, identity) ← NamedQueue.openSQLiteWithIdentity
@@ -145,8 +146,10 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       -- Attached registrations must be observed through their own listener.
       let catalog := if remote.triggerRegistry.isSome then none else
         some (NamedCatalog.read sqlite database queue lineage identity (readGrants := remote.readGrants))
-      pure (some gateway, stores.withCatalog catalog, publication.map fun capability =>
-        NamedPublication.bind capability sqlite database queue lineage identity)
+      let observe := publication.map fun capability =>
+        NamedPublication.bind capability sqlite database queue lineage identity
+      pure (.scheduled gateway observe, catalog)
+  let stores := stores.withCatalog catalog
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs) remote.reconstructionBytes
@@ -172,9 +175,9 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       operation := some operation
       historyEpoch := some historyEpoch
     }
-  let durable := scheduled.elim durable (·.enroll durable)
-  return RemoteService.create jobsets remote durable evaluator stores scheduled runtime
-    (← Std.Mutex.new {}) (← Recovery.create) (← Std.Mutex.new {}) shardDatabase observe
+  let durable := reader.queue.elim durable (·.enroll durable)
+  return ⟨jobsets, remote, durable, evaluator, stores, reader,
+    ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 
 def RemoteService.operations (service : RemoteService) (evaluators : Array Machine) :
     IO Operations := do
@@ -182,7 +185,7 @@ def RemoteService.operations (service : RemoteService) (evaluators : Array Machi
   let mode := if remote.namedQueue.isSome then OperationMode.scheduled
     else if remote.headlessReconciliation then .headless else .remote
   -- Scheduled result routes support historical reads only.
-  let (topology, workers) ← match remote.realizationWorker, service.direct with
+  let (topology, workers) ← match remote.realizationWorker, service.reader with
     | some worker, _ =>
       let placement := if remote.plannedRealization then Placement.advisory else .direct
       let systems := match worker.scope with
@@ -191,10 +194,11 @@ def RemoteService.operations (service : RemoteService) (evaluators : Array Machi
       pure (some (⟨.service, .worker, placement⟩ : Topology),
         #[{ role := .realization, name := worker.name, profiles := some worker.profiles.size
             systems : Machine }])
-    | none, some (runtime, _) =>
+    | none, .direct _ (some (runtime, _)) =>
       pure (runtime.topology.map (fun t => { t with evaluation := .service }), ← runtime.machines)
-    | none, none =>
-      pure (if service.scheduled.isSome then some ⟨.scheduled, .scheduled, .scheduled⟩ else none, #[])
+    | none, .direct _ none => pure (none, #[])
+    | none, .scheduled .. => pure (some ⟨.scheduled, .scheduled, .scheduled⟩, #[])
+  let scheduled := service.reader.queue
   return {
     mode
     topology
@@ -203,10 +207,10 @@ def RemoteService.operations (service : RemoteService) (evaluators : Array Machi
     evaluationSlots := remote.evaluationAdmission.map (·.slots)
     realizationSlots := remote.reservations.map (·.slots)
     realizationRoutes := remote.namedQueue.bind (·.realizationRoutes)
-    realizationChecks := ← service.scheduled.elim (pure none) (·.routeChecks)
-    realizationHolds := ← service.scheduled.elim (pure none) (·.routeHolds)
-    resources := ← service.scheduled.elim (pure none) (·.resources)
-    realizationLoads := ← service.scheduled.elim (pure none) (·.routeLoads) }
+    realizationChecks := ← scheduled.elim (pure none) (·.routeChecks)
+    realizationHolds := ← scheduled.elim (pure none) (·.routeHolds)
+    resources := ← scheduled.elim (pure none) (·.resources)
+    realizationLoads := ← scheduled.elim (pure none) (·.routeLoads) }
 
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
@@ -229,7 +233,7 @@ def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     | none => pure fun _ => pure CatalogResult.unsupported
     | some read => do pure (read service.targets (← freshEpoch true))
   -- Preserve replay even when the current roster has no suitable destination.
-  let restart := service.scheduled.bind fun scheduled =>
+  let restart := service.reader.queue.bind fun scheduled =>
     service.remote.namedQueue.map fun queue => scheduled.restart queue service.durable
   service.remote.withGateway service.durable service.list service.read
     (fun run => service.reconcile run) poll fun gateway =>
@@ -241,7 +245,7 @@ def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
         history := service.durable.history service.targets
         historyPage := service.durable.historyPage service.targets
         jobPage := service.durable.jobPage service.targets
-        run := service.durable.readHistory service.targets service.readRun }
+        run := service.durable.readHistory service.targets (service.readRun true) }
       use { base with parityQuery := Remote.readParity base }
 
 /-- Validate the static route and launch bindings before a scheduled
@@ -350,7 +354,7 @@ changing the original evaluation operation or recording a producer outcome. -/
 def withRemoteService (config : Config) (remote : RemoteConfig)
     (use : Hydra.Jobset.Service → IO α) : IO α := do
   let service ← openDirect config remote
-  service.withGateway (if service.scheduled.isSome then id else service.withPolling) use
+  service.withGateway (if service.reader.queue.isSome then id else service.withPolling) use
 
 /-- The advisory planner cannot block observation and retirement of prior
 grants. A failed pass leaves durable proposals for the next pass. -/
@@ -380,7 +384,8 @@ def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α)
     "plannedRealization and the controller realizationPlanner must be enabled together"
   let service ← configureRemoteService config.jobsets remote (some config.tools.iets)
     (some { config with realizationPlanner := none }) (.active remote.advanceWorker planner)
-  let some controller := service.stores.driver.bind (·.admission) | return ← service.withPolling use
+  let .direct (.native _ (some driver)) _ := service.reader | return ← service.withPolling use
+  let some controller := driver.admission | return ← service.withPolling use
   service.withAdmission controller use log
 
 end Hydra.Web.Jobsets

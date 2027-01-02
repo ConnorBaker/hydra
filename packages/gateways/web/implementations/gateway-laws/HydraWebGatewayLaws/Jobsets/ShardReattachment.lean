@@ -138,29 +138,45 @@ end Hydra.Web.Jobsets.Sharded
 namespace Hydra.Web.Jobsets.IetsDurableEvaluator
 open Lean Hydra.Controller Hydra.Evaluator
 open Hydra.Evaluator.Journal (Reader)
-/-- The scheduled reader requires the winning authority. For a roster
-receipt the journal must be provisioned. An existing single-owner
-registration instead requires the exact original name. -/
+
+/-- The winner must own this receipt. A successor instead needs a protected
+journal distinct from any retained original, even in a one-route roster. -/
 public theorem observer_available (authority endpoint winner encode) (run : DurableReceipt)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) :
-    (observer authority endpoint winner encode reconstructionBytes).available run ↔
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) (attempt : Option Journal.Attempt := none)
+    (expectedSource : Option ByteArray := none) (successor : Bool := false) :
+    (observer authority endpoint winner encode reconstructionBytes attempt expectedSource successor).available run ↔
       run.binding.producer.shards = none ∧ winner = authority ∧
-      (run.binding.producer.authority = some authority ∨
-        (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
+      (if successor then
+        JournalAuthority.valid authority ∧
+          ∀ original, run.binding.producer.authority = some original → original ≠ authority
+       else
+        run.binding.producer.authority = some authority ∨
+          (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
       run.binding.producer.operation.isSome := by
-  cases h : run.binding.producer.authority <;> simp [observer, journalResolver, journalResolverAt, accepts, h, and_assoc]
+  simp only [DurableEvaluator.Resolver.available, observer, journalResolverAt]
+  cases op : run.binding.producer.operation <;> cases successor <;> cases ha : run.binding.producer.authority <;>
+    simp [accepts] <;> split <;> simp_all only [Bool.false_eq_true, Option.isSome_iff_ne_none] <;> grind
+
 /-- An opened observer exposes the retained receipt and a journal reader
 for the requested endpoint. The result says nothing about remote delivery. -/
-public theorem observer_connected {authority endpoint winner encode reconstructionBytes}
+public theorem observer_connected {authority endpoint winner attempt expectedSource successor encode reconstructionBytes}
     {run : DurableReceipt} {s t : Hydra.WP.World} {attached : DurableEvaluator.Session ByteArray}
-    (ok : (observer authority endpoint winner encode reconstructionBytes).connect run s = .ok attached t) :
-    ∃ provider route v, ∃ ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray,
-      EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
-      attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
-      ev.reader = journal provider route.reader := by
+    (ok : (observer authority endpoint winner encode reconstructionBytes attempt expectedSource successor).connect
+      run s = .ok attached t) :
+    ∃ provider route v,
+      ∃ ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray,
+        EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
+        attached = DurableEvaluator.sessionAt run (attempt.getD run.attempt) ev ∧
+        ev.source = expectedSource.getD run.binding.producer.reportSource ∧
+        ev.reader = journal provider route.reader := by
   open Hydra.WP Std.WP in
-  apply Triple.of_ok ok; simp only [observer, journalResolver, journalResolverAt, Bool.false_eq_true, ↓reduceIte, Option.getD_none]
+  unfold DurableEvaluator.Resolver.connect observer journalResolverAt at ok
+  dsimp only at ok
+  split at ok; · exact (EIO.throw_ok_absurd ok).elim
+  split at ok; · exact (EIO.throw_ok_absurd ok).elim
+  dsimp only at ok; apply Triple.of_ok ok
   set_option experimental.vcgen true in vcgen; simp_all [EIO.pure_ok_iff]
   exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩,
-    _, ‹DurableEvaluator.session _ _ = attached›.symm, rfl, rfl⟩
+    _, ‹DurableEvaluator.sessionAt _ _ _ = attached›.symm, rfl, rfl⟩
+
 end Hydra.Web.Jobsets.IetsDurableEvaluator

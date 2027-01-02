@@ -124,20 +124,15 @@ private def enrollments (sqlite database : System.FilePath) (config : NamedQueue
     return (⟨run, roster, (byAttempt[run.attempt]?.getD []).toArray⟩ : Enrollment)
   return (entries, more, binding)
 
-private def assignment : Authorized.Entry → Option Nat
-  | .unknown => none
-  | .pending current => current
-  | .terminal n _ => some n
-
 /-- Attribute the evaluation decision only to the original enrolled grant.
 A successor may hold the same key with a different assignment. -/
-def correlated (entry : Authorized.Entry) (reads : List GrantRead) :
-    Except String (Option SelectedGrant) :=
-  match selectGrant reads with
-  | .error err => .error err
-  | .ok grant =>
-    if grant.map (·.2.2) == assignment entry then .ok grant
-    else .error "scheduled evaluator assignment changed"
+def correlated {requests : Array (Key × Array GrantOffer)}
+    (row : ResourceReservedSQLite.Decision requests Work) : Except String (Option SelectedGrant) := do
+  let grant ← selectGrant <| List.ofFn fun j : Fin row.offers.size =>
+    let (authority, op, _) := row.offers[j]
+    (authority, op, row.reads[j.val]'(by rw [← row.source]; exact j.isLt))
+  unless grant.map (·.2.2) == row.entry.assignment do throw "scheduled evaluator assignment changed"
+  return grant
 
 /-- Attach only the batch token and checked ordinal to an already visible
 winning route. Registration, grant and proposal are independent observations. -/
@@ -178,30 +173,32 @@ private def ledger (readGrants : Bool) (sqlite : System.FilePath) (config : Name
     requests := requests.push (e.key, e.roster)
     for (_, key) in e.intents do
       requests := requests.push (key, #[])
-  let mut rest ← ResourceReservedSQLite.decisionPage sqlite config.ledger lineage identity binding requests
-    (if readGrants then some CatalogSql.observe else none)
+  let page ← ResourceReservedSQLite.decisionPage sqlite config.ledger lineage identity binding requests
+    Prod.snd (if readGrants then some CatalogSql.observe else none)
   let scope : ProposalBatch.Scope := ⟨lineage.identity, identity, config.pool⟩
   let batch ← match readGrants, reader with
     | true, some read => do pure (← (read scope).toBaseIO).toOption.join
     | _, _ => pure none
   let batch := batch.map fun b => Sigma.mk (β := fun t : ProposalBatch.Batch =>
-    Array.KeyLookup ProposalBatch.Row (Fin t.rows.size)) b (b.index scope requests.size)
+    Array.KeyLookup ProposalBatch.Row (Fin t.rows.size)) b (b.index scope page.toArray.size)
+  -- Consume each row and its own source without retaining the whole page during annotation.
+  let mut rest := page.toList
   let mut runs := #[]
   for e in entries do
-    let (key, entry, winner, reads) :: xs := rest | throw invalid
-    unless key == e.key do throw invalid
-    let evaluation ← annotate batch true key (winner.getD (CatalogSql.work key entry)) fun g =>
-      pure (e.roster.any fun (_, op, call) => op == g.operation && call.claimant == g.claimant)
+    let row :: xs := rest | throw invalid
+    unless row.key == e.key do throw invalid
+    let evaluation ← annotate batch true row.key (row.winner.getD (CatalogSql.work row.key row.entry)) fun g =>
+      pure (row.offers.any fun (_, op, call) => op == g.operation && call.claimant == g.claimant)
     rest := xs
-    let grant ← IO.ofExcept (correlated entry reads)
+    let grant ← IO.ofExcept (correlated row)
     let check := (NamedQueue.citations e.run e.intents.size).val
     let mut builds := #[]
     for (intent, key) in e.intents do
       let some (authority, op, n) := grant | throw invalid
       discard <| IO.ofExcept (check authority op n intent)
-      let (actual, decision, winner, []) :: xs := rest | throw invalid
-      unless actual == key do throw invalid
-      let work ← annotate batch false key (winner.getD (CatalogSql.work key decision)) fun g => do
+      let row :: xs := rest | throw invalid
+      unless row.reads.toArray.isEmpty && row.key == key do throw invalid
+      let work ← annotate batch false key (row.winner.getD (CatalogSql.work key row.entry)) fun g => do
         let offers ← DurableQueue.placements (.named config.resourceLimits) intent.evidence (intent := some intent)
         return offers.any (fun offer => offer.operation == g.operation && offer.claimant == g.claimant)
       rest := xs

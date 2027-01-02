@@ -95,92 +95,101 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
   exact ⟨intent.evidence, target, rfl, parsed,
     eq_of_beq (by assumption : (bytes == intent.evidence) = true) ▸ evidence, _, utf, jsonRead⟩
 
-private theorem read_operations
-    {f : Input → List String × Array Output → IO (ForInStep (List String × Array Output))}
-    (step : ∀ req lines rows s t out, f req (lines, rows) s = .ok out t →
-      ∃ tail result, out = .yield (tail, rows.push ((), req.2.1, result)))
-    {xs : List Input} {lines rest : List String} {rows seen : Array Output} {s t : World}
-    (loop : (forIn xs (lines, rows) f : IO _) s = .ok (rest, seen) t) :
-    seen.toList.map (fun x => x.2.1) =
-      rows.toList.map (fun x => x.2.1) ++ xs.map (fun x => x.2.1) := by
-  induction xs generalizing lines rows s with
-  | nil => rw [List.forIn_nil] at loop; exact by have h := (EIO.pure_ok loop).1; simp [(Prod.mk.inj h).2]
-  | cons x xs ih =>
-    rw [List.forIn_cons] at loop; obtain ⟨out, _, one, more⟩ := EIO.bind_ok loop
-    obtain ⟨_, _, rfl⟩ := step _ _ _ _ _ _ one; simpa using ih more
+open ResourceReservedSQLite
 
-/-- Singleton decision-page inversion for `ResourceReservedSQLite.decisionPage` with `SQLite.winner`. -/
-private theorem singleton_page {offers : Array Offer} {sqlite database : System.FilePath}
-    {lineage : LedgerLineage} {identity binding : String} {key k : Key}
-    {requests : Array Input} {s t : World}
-    {entry : Authorized.Entry} {g : Option Grant} {reads : List Output}
-    (ok : ResourceReservedSQLite.decisionPage sqlite database lineage identity binding
-      #[(key, requests)] (some (SQLite.winner offers)) s = .ok [(k, entry, some g, reads)] t) :
-    k = key ∧ (∃ row a b, SQLite.winner offers key entry row a = .ok g b) ∧
-      reads.map (fun x => x.2.1) = requests.toList.map (fun x => x.2.1) := by
-  unfold ResourceReservedSQLite.decisionPage at ok; dsimp only at ok
+-- A vector of the right size could repeat one index. Track the actual traversal.
+private theorem at_each_row {α : Type} {n : Nat} (f : Fin n → StateT (List String) IO α)
+    (P : Fin n → α → Prop)
+    (step : ∀ i lines rest x s t, (f i).run lines s = .ok (x, rest) t → P i x)
+    {lines rest : List String} {s t : World} {rows : Vector α n}
+    (ok : (Vector.ofFnM f).run lines s = .ok (rows, rest) t) :
+    ∀ i : Fin n, P i rows[i] := by
+  induction n generalizing lines rest s t with
+  | zero => exact fun i => Fin.elim0 i
+  | succ n ih =>
+    rw [Vector.ofFnM_succ, StateT.run_bind] at ok
+    obtain ⟨⟨xs, more⟩, u, prior, ok⟩ := EIO.bind_ok ok
+    obtain ⟨⟨x, _⟩, _, read, last⟩ := EIO.bind_ok ok
+    cases (EIO.pure_ok last).1
+    intro i
+    rw [Fin.getElem_fin, Vector.getElem_push]
+    split
+    · rename_i h
+      exact ih _ (fun j => P j.castSucc) (fun j => step j.castSucc) prior ⟨i.val, h⟩
+    · have eq : i = Fin.last n := by ext; simp; omega
+      rw [eq]
+      exact step _ _ _ _ _ _ read
+
+/-- Even when keys or operations repeat, a successful page returns every source
+at its original position. A supplied winner reader observed that very key and
+entry; the database still owes the truth of its replies. -/
+public theorem decisionPage_sources {α β : Type} {requests : Array (Key × Array β)}
+    {sqlite database : System.FilePath} {lineage : LedgerLineage} {identity binding : String}
+    {request : β → UInt64 × GrantRecovery.Request UInt64 String}
+    {observe : Option (Key → Authorized.Entry → String → IO α)}
+    {page : Vector (Decision requests α) requests.size} {s t : World}
+    (ok : decisionPage sqlite database lineage identity binding requests request observe s = .ok page t) :
+    ∀ i : Fin requests.size, page[i].index = i ∧ (page[i].key, page[i].offers) = requests[i] ∧
+      ∀ parse, observe = some parse → ∃ line a b x,
+        parse page[i].key page[i].entry line a = .ok x b ∧ page[i].winner = some x := by
+  unfold decisionPage at ok; dsimp only at ok
   split at ok <;> try exact (EIO.throw_bind_ok_absurd ok).elim
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; obtain ⟨reply, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨reply, _, _, ok⟩ := EIO.bind_ok ok
   generalize reply.splitOn "\n" = lines at ok
-  rcases lines with _ | ⟨_, lines⟩; · exact (EIO.throw_ok_absurd ok).elim
+  rcases lines with _ | ⟨_, _⟩; · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok; split at ok <;> try exact (EIO.throw_bind_ok_absurd ok).elim
-  obtain ⟨res, _, loop, done⟩ := EIO.bind_ok ok
-  rw [← Array.forIn_toList, List.forIn_cons] at loop; obtain ⟨_, _, one, more⟩ := EIO.bind_ok loop
-  rcases lines with _ | ⟨_, _ | ⟨row, lines⟩⟩
-  · exact (EIO.throw_bind_ok_absurd one).elim
-  · obtain ⟨e, _, _, read⟩ := EIO.bind_ok one; exact (EIO.throw_bind_ok_absurd read).elim
-  peel_eio at one
-  obtain ⟨e, _, _, decoded, _, win, ⟨rest, seen⟩, readsLoop, final⟩ := one
-  cases final; dsimp only at more; rw [List.forIn_nil] at more; cases (EIO.pure_ok more).1
-  dsimp only at done; split at done <;> try exact (EIO.throw_bind_ok_absurd done).elim
-  cases (EIO.pure_ok done).1; rw [← Array.forIn_toList] at readsLoop
-  refine ⟨rfl, ⟨row, _, _, win⟩, by simpa using read_operations (fun ⟨⟨⟩, _, _⟩ lines rows s t out ok => by
-    rcases lines with _ | ⟨hd, tl⟩ <;> [exact (EIO.throw_bind_ok_absurd ok).elim;
-      (apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; subst_vars; exact ⟨tl, _, rfl⟩)]) readsLoop⟩
+  unfold decisionPage.decode at ok
+  obtain ⟨⟨_, _⟩, _, all, rest⟩ := EIO.bind_ok ok
+  dsimp only at rest
+  split at rest <;> try exact (EIO.throw_bind_ok_absurd rest).elim
+  cases (EIO.pure_ok rest).1
+  refine at_each_row _ (fun i (row : Decision requests α) =>
+    row.index = i ∧ (row.key, row.offers) = requests[i] ∧
+    ∀ parse, observe = some parse → ∃ line a b x,
+      parse row.key row.entry line a = .ok x b ∧ row.winner = some x) ?_ all
+  intro i lines rest x s t step
+  simp only [StateT.run_bind, StateT.run_pure] at step
+  obtain ⟨⟨entry, lines⟩, _, _, step⟩ := EIO.bind_ok step
+  obtain ⟨⟨_, _⟩, _, seen, step⟩ := EIO.bind_ok step
+  obtain ⟨_, _, _, step⟩ := EIO.bind_ok step
+  cases (EIO.pure_ok step).1
+  refine ⟨rfl, rfl, ?_⟩
+  rintro parse rfl
+  cases lines with
+  | nil => exact (EIO.throw_bind_ok_absurd seen).elim
+  | cons line more =>
+    simp only [Option.mapM_some, StateT.run, ← bind_pure_comp] at seen
+    obtain ⟨⟨x, _⟩, _, read, last⟩ := EIO.bind_ok seen
+    cases (EIO.pure_ok last).1
+    rw [readRow] at read
+    obtain ⟨value, _, called, last⟩ := EIO.bind_ok read
+    cases (EIO.pure_ok last).1
+    exact ⟨line, _, _, _, called, rfl⟩
 
-private theorem matching_receipt {g : Grant} {reads : List Output}
-    (found : reads.any (fun (_, op, r) => op == g.operation && r == some (.recorded (.granted g.assignment)))) :
-    ((), g.operation, some (.recorded (.granted g.assignment))) ∈ reads := by
-  obtain ⟨⟨⟨⟩, op, r⟩, mem, h⟩ := List.any_eq_true.mp found
-  simp only [Bool.and_eq_true, beq_iff_eq] at h; simpa [h.1, h.2] using mem
+/-- The exact singleton request and answer that `observe` uses. -/
+private def RunDecisionPage (db : SQLite.Backend) (id : Identity) (key : Key)
+    (offers : Array Offer) (entry : Authorized.Entry) (g : Option Grant) (reads : Receipts offers)
+    (a b : World) : Prop :=
+  ∃ evaluation realization suffix page,
+    db.source.splitOn ":" = [evaluation, realization, suffix] ∧
+    ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
+      (SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger)
+      id.scope (evaluation ++ ":" ++ realization) #[(key, offers)]
+      (fun p => (p.operation, ⟨p.claimant, none, p.descriptor⟩)) (some (SQLite.winner offers)) a =
+        .ok page b ∧ page[0] = ⟨0, entry, some g, reads, key, offers, rfl⟩
 
-/-- Master inversion of `SQLite.observe`. -/
-private theorem observe_ok {db : SQLite.Backend} {id : Identity} {expected : Option Key}
-    {result : Observation} {a b : World}
-    (read : SQLite.observe db id expected a = .ok result b) :
-    (match result with
-      | .absent => True
-      | .keyMismatch => expected ≠ none
-      | .registered key _ _ _ => ∀ e, expected = some e → e = key) ∧
-      ∀ key build decision g, result = .registered key build decision g →
-        ∃ mid json offers evaluation realization suffix entry reads,
-          SQLite.lookup db id a = .ok (some (build, key, json)) mid ∧
-          (DurableQueue.Capacity.Mode.named db.limits).decodePlacements json = .ok offers ∧
-          db.source.splitOn ":" = [evaluation, realization, suffix] ∧
-          ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
-            (SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger)
-            id.scope (evaluation ++ ":" ++ realization) #[(key, offers.map requestFor)]
-            (some (SQLite.winner offers)) mid = .ok [(key, entry, some g, reads)] b ∧
-          entry.observe = decision ∧
-          ∀ grant, g = some grant →
-            ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads := by
-  refine ⟨?_, ?_⟩
-  · unfold SQLite.observe at read; apply Triple.of_ok read
-    set_option experimental.vcgen true in vcgen <;> subst_vars <;>
-      first | trivial | (cases expected <;> simp_all)
-  · intro key build decision g hres; subst hres
-    unfold SQLite.observe at read; apply Triple.of_ok read
-    set_option experimental.vcgen true in vcgen <;> subst_vars <;> try contradiction
-    all_goals
-      cases ‹Observation.registered _ _ _ _ = Observation.registered _ _ _ _›
-      first
-      | (have hpage := ‹ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger _ id.scope _ _ _ _ = _›
-         have ⟨rfl, _⟩ := singleton_page hpage
-         exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, hpage, rfl, fun _ eq => by cases eq; exact matching_receipt (by assumption)⟩)
-      | (have hpage := ‹ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger _ id.scope _ _ _ _ = _›
-         have ⟨rfl, _⟩ := singleton_page hpage
-         have : _ = none := Option.eq_none_iff_forall_ne_some.mpr (by assumption); subst this
-         exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, hpage, rfl, by simp⟩)
+/-- The recorded winner came from the callback on the original key and entry. -/
+private theorem singleton_page {db : SQLite.Backend} {id : Identity} {key : Key}
+    {offers : Array Offer} {entry : Authorized.Entry} {g : Option Grant} {reads : Receipts offers}
+    {s t : World} (ran : RunDecisionPage db id key offers entry g reads s t) :
+    ∃ row a b, SQLite.winner offers key entry row a = .ok g b := by
+  obtain ⟨_, _, _, page, _, ok, one⟩ := ran
+  have seen := (decisionPage_sources ok 0).2.2 _ rfl
+  simp only [Fin.getElem_fin, Fin.val_zero, one] at seen
+  obtain ⟨line, a, b, _, observed, eq⟩ := seen
+  cases Option.some.inj eq
+  exact ⟨line, a, b, observed⟩
 
 /-- Stored target bytes decode to the indexed build. -/
 private theorem stored_frozen {db : SQLite.Backend} {build : Build} {json : Json} {bytes : ByteArray}
@@ -277,38 +286,38 @@ public def sqliteStorage : Hydra.Controller.BuildIngress.Session.Storage where
     exact submit_ok h
   DecodedPlacements := fun db json offers =>
     (DurableQueue.Capacity.Mode.named db.limits).decodePlacements json = .ok offers
-  RunDecisionPage := fun db id key offers entry g reads a b =>
-    ∃ evaluation realization suffix,
-      db.source.splitOn ":" = [evaluation, realization, suffix] ∧
-      ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
-        (SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger)
-        id.scope (evaluation ++ ":" ++ realization) #[(key, offers.map requestFor)]
-        (some (SQLite.winner offers)) a = .ok [(key, entry, some g, reads)] b
+  RunDecisionPage := RunDecisionPage
   WinnerRow := fun _ _ entry g p =>
     entry.assignment = some g.assignment ∧
       ∃ (op who row : String) (s t : World),
         row.splitOn ":" = [op, who, toString g.assignment, if g.chargeHeld then "1" else "0"] ∧
         RegistrationSql.decodeUInt64 op s = .ok g.operation t ∧
         who = toString p.claimant
-  singleton_page_some := fun ⟨_, _, _, _, hpage⟩ => by
-    obtain ⟨_, ⟨row, a, b, hwin⟩, hops⟩ := singleton_page hpage
+  singleton_page_some := fun ran => by
+    obtain ⟨row, a, b, hwin⟩ := singleton_page ran
     obtain ⟨hassign, op, who, hsplit, hdec, hmatch⟩ := winner_fields hwin
-    exact ⟨hassign, hops, fun p hp hop => ⟨hassign, op, who, row, a, b, hsplit, hdec, hmatch p hp hop⟩⟩
-  singleton_page_ops := fun ⟨_, _, _, _, hpage⟩ =>
-    (singleton_page hpage).2.2
-  observe_ok := fun {_ _ _ _ _ _ expected result _ _} ⟨_, hsvc, _⟩ h => by
+    exact ⟨hassign, fun p hp hop => ⟨hassign, op, who, row, a, b, hsplit, hdec, hmatch p hp hop⟩⟩
+  observe_ok := fun {_ _ _ _ _ _ expected _ _ _} ⟨_, hsvc, _⟩ h => by
     subst hsvc
-    obtain ⟨hobs, hreg⟩ := observe_ok h
-    refine ⟨?_, fun key build decision g hres => ?_⟩
-    · cases result with
-      | absent => trivial
-      | keyMismatch => exact hobs
-      | registered k _ _ _ =>
-        intro exp hexp
-        exact hobs exp hexp
-    · obtain ⟨mid, json, offers, evaluation, realization, suffix, entry, reads,
-        hlook, hdec, hsrc, hpage, hobs', hgrant⟩ := hreg key build decision g hres
-      exact ⟨mid, json, offers, entry, reads, hlook, hdec,
-        ⟨evaluation, realization, suffix, hsrc, hpage⟩, hobs', hgrant⟩
+    change SQLite.observe _ _ _ _ = _ at h
+    unfold SQLite.observe at h
+    apply Triple.of_ok h
+    set_option experimental.vcgen true in vcgen <;> subst_vars <;> try contradiction
+    · intro missing; subst expected; contradiction
+    · have aligned := ‹¬expected.any _ = true›
+      intro k expectedKey; subst expected
+      simpa only [Option.any_some, bne_iff_ne, not_not] using aligned
+    · cases ‹Observation.registered _ _ _ _ = Observation.registered _ _ _ _›
+      rename_i pageOK idx entry grant replies _ _ source point good _ _
+      dsimp only [lineage] at pageOK
+      dsimp only [reads] at good
+      cases Fin.eq_zero idx
+      change (_, _) = (_, offers) at source
+      cases source
+      refine ⟨_, _, offers, entry, replies, by assumption, by assumption, ?_, rfl, ?_⟩
+      · exact ⟨_, _, _, _, by assumption, pageOK, point⟩
+      · simpa only [Option.all_eq_true, Nat.anyLTTR_eq_true, Bool.and_eq_true, beq_iff_eq,
+          Fin.exists_iff, Fin.getElem_fin, Vector.getElem_cast] using good
+    · trivial
 
 end Hydra.Controller.BuildIngress.SQLiteLaws

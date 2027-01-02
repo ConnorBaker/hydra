@@ -679,15 +679,14 @@ public def AbandonedRead (gateway : Hydra.Jobset.Service) (durable : DurableServ
     durable.inventoryPage run.scope (n-1).toUInt64 1 s = .ok #[run] a ∧
     HydraWebGateway.ManagedWarm.groupedQueue link durable.registry.lookup p.managedWarmQueue.evaluationPlacement
       id none none run a = .ok (queue, obs) b ∧
-    RemoteEvaluator.inspectAttempt #[route] queue.evaluation queue.evaluationAttempt run limit queue.evaluationSource b =
+    RemoteEvaluator.inspectAttempt #[route] queue.evaluation queue.evaluationAttempt run limit queue.evaluationSource true b =
       .ok (some (grant, rows, result)) c ∧
     HydraWebGateway.ManagedWarm.citation run producer item = .ok (answer.snd.result.derivationPath, outputs) ∧
     rows = #[({item with evidence := WorkEvidence.encode answer.snd.result.derivationPath outputs}, answer.fst.key)] ∧
     (∃ x y u session,
       queue.evaluation run b = .ok (some (grant, rows)) x ∧ queue.evaluationAttempt run x = .ok none y ∧
       (∃ v, queue.evaluationSource run y = .ok none v ∧
-        (DurableEvaluator.Resolver.combine #[IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
-          (fun job _ => WorkEvidence.encode job.drvPath job.outputs) limit]).openAt run none v = .ok session u) ∧
+        RemoteEvaluator.openObserver #[route] grant.authority run none none false limit none v = .ok session u) ∧
       if online then ∃ checked data state,
         page u = .ok (.ok checked) c ∧ checked.value = .page data ∧ data.attempt = run.attempt ∧
         data.source = run.binding.producer.reportSource ∧ data.start = 0 ∧

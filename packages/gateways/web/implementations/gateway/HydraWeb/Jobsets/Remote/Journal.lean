@@ -68,6 +68,21 @@ structure AccountingCache where
   latest : AccountingEntry
   historical : List AccountingEntry := []
 
+/-- A queue owns the entire run observation, including any historical
+receiver. Only a direct gateway can dispatch; a detached listener may
+observe native work without a local runtime. -/
+inductive RunReader where
+  | direct (backend : RealizationBackend) (runtime : Option (Runtime × String))
+  | scheduled (gateway : NamedQueue.Gateway) (publication : Option NamedPublication.Observer)
+
+def RunReader.queue : RunReader → Option NamedQueue.Gateway
+  | .scheduled gateway _ => some gateway
+  | .direct .. => none
+
+@[expose] def RunReader.publication : RunReader → Option Publication.Gateway
+  | .direct (.retained gateway) _ => some gateway
+  | _ => none
+
 structure RemoteService where
   private mk ::
   targets : Array Jobset
@@ -75,27 +90,11 @@ structure RemoteService where
   durable : DurableService
   evaluator : DurableEvaluator.Resolver ByteArray
   stores : Stores
-  scheduled : Option NamedQueue.Gateway
-  direct : Option (Runtime × String)
+  reader : RunReader
   observations : Std.Mutex (Std.ExtTreeMap Scope RunObservation lexOrd.compare)
   recovery : Recovery
   accounting : Std.Mutex (Std.HashMap Scope AccountingCache)
   shardDatabase : Option (System.FilePath × System.FilePath)
-  namedPublication : Option NamedPublication.Observer := none
-
-def RemoteService.create (targets : Array Jobset) (remote : RemoteConfig)
-    (durable : DurableService) (evaluator : DurableEvaluator.Resolver ByteArray)
-    (stores : Stores) (scheduled : Option NamedQueue.Gateway)
-    (direct : Option (Runtime × String))
-    (observations : Std.Mutex (Std.ExtTreeMap Scope RunObservation lexOrd.compare))
-    (recovery : Recovery) (accounting : Std.Mutex (Std.HashMap Scope AccountingCache))
-    (shardDatabase : Option (System.FilePath × System.FilePath))
-    (namedPublication : Option NamedPublication.Observer := none) : RemoteService :=
-  ⟨targets, remote, durable, evaluator, stores, scheduled, direct, observations, recovery,
-    accounting, shardDatabase, namedPublication⟩
-
-def RemoteService.withoutNamedPublication (service : RemoteService) : RemoteService :=
-  { service with namedPublication := none }
 
 def RemoteService.setAccounting (service : RemoteService) (run : DurableReceipt)
     (source : ByteArray) (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : BaseIO Unit :=
@@ -216,7 +215,8 @@ def RemoteService.unconfirmedPublication (service : RemoteService) (run : Durabl
   throw (IO.userError message)
 
 def RemoteService.dispatcher (service : RemoteService) : IO (Runtime × String) := do
-  let some direct := service.direct | throw (IO.userError "scheduled gateways cannot dispatch builds")
+  let .direct _ (some direct) := service.reader
+    | throw (IO.userError "scheduled gateways cannot dispatch builds")
   return direct
 
 /-! Build dispatch and durable evaluation coordination for remote jobset services. -/
@@ -228,7 +228,7 @@ def RemoteService.buildUnreserved (service : RemoteService) (run : DurableReceip
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
   let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
     ⟨evidence.derivationPath, evidence.outputs⟩⟩
-  if let some publication := service.stores.publication then
+  if let some publication := service.reader.publication then
     let some work ← publication.acquire key admission | do
       if let some message ← publication.resume key admission then
         service.unconfirmedPublication run key message
@@ -344,8 +344,8 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
 
 @[expose] public def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do
-  match service.stores.realization with
-  | .native _ driver =>
+  match service.reader with
+  | .direct (.native _ driver) _ =>
     let some driver := driver
       | throw (IO.userError "native realization requires the reconciliation controller")
     let evidence ← WorkEvidence.decode intent
@@ -354,11 +354,11 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
       driver.advance key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
       return none
     return true
-  | .reservedRetained publication =>
+  | .direct (.reservedRetained publication) _ =>
     service.buildReservedPublication publication run intent key
-  | .shared pool =>
+  | .direct (.shared pool) _ =>
     service.buildShared pool run intent key
-  | .ordinary | .retained _ =>
+  | .direct .ordinary _ | .direct (.retained _) _ | .scheduled .. =>
     service.buildUnreserved run intent key
     return true
 
@@ -377,7 +377,7 @@ Revisit only the same native grant while discovery is open. After the
 consumer returns, the ordinary recovery sweep owns further retries. -/
 private def RemoteService.advanceWhileOpen (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) (consuming : Std.Mutex Bool) : IO Bool := do
-  if service.stores.worker.isNone then return ← service.build run intent key
+  let .direct (.native ..) _ := service.reader | return ← service.build run intent key
   repeat
     if ← IO.checkCanceled then return false
     match ← (service.build run intent key).toBaseIO with
@@ -434,7 +434,7 @@ private def RemoteService.coordinate (service : RemoteService) (run : DurableRec
 
 def RemoteService.reconcile (service : RemoteService) (run : DurableReceipt)
     (automatic : Bool := false) : BaseIO Bool := do
-  if service.scheduled.isSome then return true
+  if let .scheduled .. := service.reader then return true
   unless (run.binding.producer.shards.isSome && run.binding.producer.operation.isSome) ||
       service.evaluator.available run do
     return true

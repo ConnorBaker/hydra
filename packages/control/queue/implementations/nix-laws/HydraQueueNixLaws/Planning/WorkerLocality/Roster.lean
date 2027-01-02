@@ -1,33 +1,21 @@
 module
 
-public import HydraPlanningLaws.Forecast.Locality.Coverage
-public import HydraPlacementLaws.Planning.Binding
-public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped
 public import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
-public import HydraQueueNix.Planning.WorkerLocality.Roster
-public import HydraFoundationProof.WP
 import all HydraQueue.Planning.WorkerLocality.Roster
-import all HydraQueueNix.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality.Roster.Refine
-import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
-import all HydraPlanningLaws.Forecast.Locality.Coverage
-import HydraPlanning.PhaseAdvice
 
 /-! Roster observation compatibility, timed readers, and bounded window execution laws. -/
 
 namespace Hydra.Controller.Planning.WorkerLocality.Roster
 
-open Hydra.Scheduler Hydra.Completion Locality.Grouped Snapshot
+open Hydra.Scheduler Hydra.Completion Snapshot
 open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
-open Hydra.Controller.Planning.WorkerLocality.Grouped (destination)
 open Hydra.WP Std.WP
 
-section
 set_option experimental.vcgen true
 
-variable {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
-  {invocation cut : String} {q : Request} {r : Accepted q}
+variable {q : Request} {r : Accepted q}
 
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
@@ -39,13 +27,7 @@ private theorem readTimed_some {clock : IO Nat} {provider : Provider} {start dea
   unfold readTimed
   vcgen
   all_goals subst_vars
-  all_goals try grind
-  · simp_all [check, Option.bind_eq_some_iff, Bool.and_eq_true, decide_eq_true_eq]
-    grind
-
-end
-
-section Window
+  all_goals grind only [check, = Option.bind_apply, Option.bind_eq_some_iff]
 
 variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
   {acquire : Acquire} {lineage : Option LedgerLineage} {pool : String}
@@ -64,16 +46,16 @@ private def Priced (clock : IO Nat) (config : Config) (policy : Policy)
     clock c = .ok priced d ∧ window.current d = .ok true t ∧
     opened ≤ before ∧ before ≤ measured ∧ measured ≤ priced ∧ priced < deadline
 
-private theorem priced_ok {inc : PhaseAdvice.Incumbent offers.snapshot} {groups : Choices} {opened deadline priced : Nat}
-    (built : choices offers.snapshot inc config.maxOffers budget = some groups)
+private theorem priced_ok {inc : PhaseAdvice.Incumbent offers.snapshot} {opened deadline priced : Nat}
+    {groups : {gs // choices offers.snapshot inc config.maxOffers budget = some gs}}
     (done : priceWindow clock config policy offers inc groups window opened deadline s =
       .ok (some (result, priced)) t) :
     Priced clock config policy offers inc result budget window opened deadline priced s t := by
   apply Triple.of_ok done
   unfold priceWindow
-  set_option experimental.vcgen true in vcgen
+  vcgen
   all_goals subst_vars
-  all_goals try grind
+  all_goals try grind only
   · rename_i q hMade u rows measured winner hChosen c hTick hFin _ hEq hRead hCur
     cases hEq
     obtain ⟨before, a, b, first, provided, last, lo, order, _⟩ := readTimed_some hRead
@@ -81,9 +63,7 @@ private theorem priced_ok {inc : PhaseAdvice.Incumbent offers.snapshot} {groups 
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hFin
     refine ⟨q, rows, before, measured, a, b, u, c, hMade, first, provided, last, ?_,
       hTick, hCur, lo, order, hFin⟩
-    unfold selectPlan
-    rw [(congrArg (fun s => choices s inc config.maxOffers budget) same).trans built]
-    exact (choose_eq rows groups _).symm.trans hChosen
+    exact (selectPlan_eq_bounded rows (same.symm ▸ inc.property) (same.symm ▸ groups.property)).trans hChosen
 
 /-- A comparison that passed both ledger checks, released its acquired
 window and was still timely at the final clock reading. -/
@@ -106,14 +86,14 @@ private theorem compared_ok {authority : LedgerLineage} {inc : PhaseAdvice.Incum
     (changed : advice.result.1 ≠ inc) :
     Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
   have nonempty : inc.val.selected.isEmpty = false := by
-    by_contra! h
-    exact changed (by simp [PhaseAdvice.Advice.result, h])
+    have effect := advice.changed_iff.mpr changed
+    grind only [PhaseAdvice.Advice.omitted_iff]
   apply Triple.of_ok ok
   unfold compareWindow
-  set_option experimental.vcgen true in vcgen
+  vcgen
   all_goals subst_vars
   all_goals try exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  rename_i a hTick _ b hPin hLimit groups hBuilt c hBefore hTimely
+  rename_i a hTick _ b hPin hLimit groups _ c hBefore hTimely
     d w f plan priced' _ g hVer _ hLast hFin hAcq hUse
   obtain ⟨e, selected, released⟩ := EIO.tryFinally_ok hUse
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hTimely hFin
@@ -121,7 +101,7 @@ private theorem compared_ok {authority : LedgerLineage} {inc : PhaseAdvice.Incum
   split at changed <;> rename_i accepted
   · rw [ite_eq_left accepted]
     exact ⟨start, opened, w, priced', closed, a, b, c, d, e, f, g, hTick, hPin, hLimit,
-      by simp [preflight, hBuilt], hBefore, hAcq, ⟨inc.property, priced_ok hBuilt selected⟩,
+      by rw [preflight, groups.property]; rfl, hBefore, hAcq, ⟨inc.property, priced_ok selected⟩,
       released, hVer, hLast, hTimely.1, hFin⟩
   · exact False.elim (changed rfl)
 
@@ -158,7 +138,5 @@ public theorem candidates_trace {watch : Option (Observer UInt64 UInt64 String S
   · exact .inl same
   obtain ⟨authority, pin, trace⟩ := refine_changed compared same
   exact .inr ⟨same, authority, _, pin, trace⟩
-
-end Window
 
 end Hydra.Controller.Planning.WorkerLocality.Roster

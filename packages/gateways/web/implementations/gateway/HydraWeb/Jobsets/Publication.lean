@@ -268,26 +268,26 @@ public def Destination.read (destination : Destination)
 /-- The logical destination bound by the work registry. -/
 public def Destination.name (destination : Destination) : String := destination.config.destination
 
+private def decodeOrigins (attachments : Array (Option String)) : Except String (Array (Option Origin)) :=
+  attachments.mapM fun entry => entry.mapM fun raw => Hydra.Config.decodeCanonical
+    Hydra.Config.parseJson (fun origin => (toJson origin).compress) raw "invalid publication origin encoding"
+
 /-- Both SQLite gateways grant only operation zero. Require the canonical
 reference of each distinct work item before observing any roots. -/
 public def Destination.captureSelectedOrigins (destination : Destination)
     (references : Array (Key × ByteArray)) :
-    IO (Option (PublicationEvidence.Receipt × Array (Option Origin))) := do
+    IO (Option (PublicationEvidence.Receipt × Array (Option Origin))) := OptionT.run do
   let mut handles := #[]
   let mut seen : Std.ExtTreeSet String compare := {}
   for (key, reference) in references do
-    let owned ← IO.ofExcept (ManagedPublication.checkOwner destination.config.authority.toUInt64
-      ⟨key, 0⟩ reference)
-    if seen.contains owned.val.key then return none
+    let owned ← OptionT.lift <| IO.ofExcept <|
+      ManagedPublication.checkOwner destination.config.authority.toUInt64 ⟨key, 0⟩ reference
+    guard (!seen.contains owned.val.key)
     seen := seen.insert owned.val.key
     handles := handles.push owned.val
-  let some (capture, attachments) ← destination.registry.observeSelectedWithAttachments handles (← observation)
-    | return none
-  let origins ← attachments.mapM fun attachment => attachment.mapM fun raw => do
-    let source : Origin ← Hydra.Config.parseJsonIO raw
-    unless (toJson source).compress == raw do throw (IO.userError "invalid publication origin encoding")
-    return source
-  return some (capture, origins)
+  let (capture, attachments) ← OptionT.mk <|
+    destination.registry.observeSelectedWithAttachments handles (← observation)
+  return (capture, ← OptionT.lift <| IO.ofExcept (decodeOrigins attachments))
 
 /-- Observe the destination without using any recorded origin to certify a build. -/
 public def Destination.captureSelected (destination : Destination)
@@ -351,29 +351,26 @@ private def consistent (requests : Array Request) : Bool := Id.run do
         return false
   return true
 
-private def matchesCapture (requests : Array Request) (roots : Array PublicationEvidence.Artifact)
-    (builds : Array Build) : Bool :=
-  let paths := Std.ExtTreeMap.ofArray ((requests.zip roots).map fun (r, root) =>
-    ((r.work.name, r.work.output), root.path)) lexOrd.compare
-  let jobs := Std.ExtTreeMap.ofArray (requests.map fun r =>
-    (r.work.name, (⟨r.work.derivationPath, r.outputs⟩ : Iets.Job))) compare
-  jobs.toArray.all fun (name, job) =>
-    PublicationReads.matchesBundle name job (fun output => paths[(name, output)]?) builds
-
 /-- The names are bound by the winning grants, in the same order as the
 retention handles and the capture roots. This destination mapping does not
 establish that one Nix build at the origin produced all the outputs. -/
 public def display (destination : String) (requests : Array Request) (history : Array Build)
     (receipt : PublicationEvidence.Receipt) : Option (Array Build) :=
-  let builds := Array.zipWith (fun build root => { build with
-    outputPath := some root.path
-    publication := some ⟨destination, true, none⟩ }) history receipt.roots
-  if receipt.roots.size = requests.size ∧ history.size = requests.size ∧
-      receipt.scope.destination = destination ∧ consistent requests = true ∧
-      ((requests.zip builds).all fun (request, build) =>
-        request.selection == build.selection && build.status == .succeeded &&
-          (request.cached.bind Except.toOption).all (fun r => some r.path == build.outputPath)) = true ∧
-      matchesCapture requests receipt.roots builds = true then some builds
+  if h : receipt.roots.size = requests.size ∧ history.size = requests.size ∧
+      receipt.scope.destination = destination ∧ consistent requests then
+    -- `consistent` gives each selection one declaration in its job's common
+    -- report. The receiver supplies its path at that same position.
+    if ∀ (i : Nat) (hi : i < requests.size),
+        let r := requests[i]
+        let b := history[i]
+        let path := receipt.roots[i].path
+        b.selection = r.selection ∧ b.status = .succeeded ∧ b.derivationPath = r.work.derivationPath ∧
+          (r.cached.bind Except.toOption).all (·.path == path) ∧
+          r.work.reportedPath.all (· == path) then
+      some (Array.zipWith (fun build root => { build with
+        outputPath := some root.path
+        publication := some ⟨destination, true, none⟩ }) history receipt.roots)
+    else none
   else none
 
 /-- Check every reported path against one mapping for each segmented job
@@ -382,29 +379,35 @@ public def compatiblePaths (paths : Array ((List String × String) × String)) :
   let all := Std.ExtTreeMap.ofArray paths lexOrd.compare
   paths.all fun (name, path) => all[name]? == some path
 
+-- Validate one ordered receiving observation against these winners. An
+-- absent attachment contributes its selected path, not a worker report.
+private def compatibleOrigins (grants : Array (Request × DispatchHandle))
+    (roots : Array PublicationEvidence.Artifact) (origins : Array (Option Origin)) : Bool := Id.run do
+  unless grants.size == roots.size && grants.size == origins.size do return false
+  let mut paths := #[]
+  for (request, winner) in grants, root in roots, origin in origins do
+    let name := request.work.name
+    if let some source := origin then
+      -- `supports` includes the selected path exactly once.
+      unless source.supports winner request.work.output root do return false
+      for (output, path) in source.outputs do paths := paths.push ((name, output), path)
+    else paths := paths.push ((name, request.work.output), root.path)
+  return compatiblePaths paths
+
 private def Destination.captureWinners (destination : Destination) (pool : EvidencedPool)
     (rows : Array (Request × Observation (Evidenced.Decision ByteArray))) :
-    IO (Option PublicationEvidence.Receipt) := do
+    IO (Option PublicationEvidence.Receipt) := OptionT.run do
   let mut references := #[]
   let mut grants := #[]
   for (request, status) in rows do
-    let .terminal (.succeeded reference) := status | return none
-    let some winner ← pool.terminalHandle request.key request.work.encode | return none
-    unless request.work.matches winner.descriptor do return none
+    let .terminal (.succeeded reference) := status | failure
+    let winner ← OptionT.mk (pool.terminalHandle request.key request.work.encode)
+    guard (request.work.matches winner.descriptor)
     references := references.push (request.key, reference)
     grants := grants.push (request, winner)
-  let some (capture, origins) ← destination.captureSelectedOrigins references | return none
-  unless grants.size == capture.roots.size && grants.size == origins.size do return none
-  let mut paths := #[]
-  for (request, winner) in grants, root in capture.roots, origin in origins do
-    -- A legacy binding still contributes its selected receiving path.
-    let name := request.work.name
-    paths := paths.push ((name, request.work.output), root.path)
-    if let some source := origin then
-      unless source.supports winner request.work.output root do return none
-      for (output, path) in source.outputs do
-        paths := paths.push ((name, output), path)
-  return if compatiblePaths paths then some capture else none
+  let (capture, origins) ← OptionT.mk (destination.captureSelectedOrigins references)
+  guard (compatibleOrigins grants capture.roots origins)
+  return capture
 
 /-- Read the historical decision of each registered request. Only disclose
 paths when the entire original inventory has winning grants for those reports

@@ -377,8 +377,8 @@ private def checkClient (perl library script : String) : IO Unit := do
         entered.resolve ()
         discard <| IO.wait release.result?
         finished.resolve ()
-        return .registered 7 false
-      return .registered 7 true }
+        return .registered 7 false none
+      return .registered 7 true none }
   Hydra.Web.Http.withServer service 0 fun server => do
     let some address := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let peer ← Std.Async.TCP.Socket.Client.mk
@@ -423,7 +423,7 @@ private def checkOverlappingRetry (curl : System.FilePath) : IO Unit := do
       unless replayed do
         entered.resolve ()
         discard <| IO.wait release.result?
-      return .registered 7 replayed }
+      return .registered 7 replayed none }
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let post := fun (path : String) (args : Array String) (replayed : Bool) => do
@@ -677,14 +677,14 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     trigger := fun project name force id => do
       submissions.modify (·.push (project, name, force, id))
       if (project, name, force, id) == ("other", "publication", false, some "foreign") then
-        return .registered 7 true
+        return .registered 7 true none
       if (project, name) != (detail.project, detail.name) then return .unknown
       if !force then return .accepted 8 false
-      if id.isNone then return .registered 7 true
+      if id.isNone then return .registered 7 true none
       if id != some "retry" then return .triggerConflict
       calls.modify (· + 1)
       if (← calls.get) == 1 then throw (IO.userError "private commit diagnostic")
-      return .registered 7 true }
+      return .registered 7 true none }
   let diagnostics ← IO.mkRef ({} : IO.FS.Stream.Buffer)
   IO.withStderr (.ofBuffer diagnostics) do
     let .unavailable ← Hydra.Web.Http.dispatch service .steps
@@ -1959,7 +1959,7 @@ private def checkTriggerLookup : IO Unit := do
   -- Real durable registry tests: lost reply recovery, force mismatch, intervening triggers,
   -- unknown jobset, read-only miss (zero allocation/cursor change), and distinct history epochs
   -- sharing the same numeric runId=1.
-  let mkDurable (ep : String) : IO (Hydra.Web.Jobsets.DurableService × Hydra.Jobset.Service × IO.Ref Nat) := do
+  let mkDurable (ep : Option String) : IO (Hydra.Web.Jobsets.DurableService × Hydra.Jobset.Service × IO.Ref Nat) := do
     let rows ← IO.mkRef (#[] : Array (ByteArray × ByteArray × Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray))
     let nextId ← IO.mkRef (1 : Nat)
     let reg : Hydra.Controller.JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray := {
@@ -1988,11 +1988,13 @@ private def checkTriggerLookup : IO Unit := do
     let dur ← Hydra.Web.Jobsets.openDurable jobsets reg fun _ =>
       pure { profile := "p", journalSource := "js".toUTF8, authority := some "auth",
              operation := some (ByteArray.mk (Array.replicate 32 1)),
-             historyEpoch := some ep }
+             historyEpoch := ep }
     let svc := dur.gateway (pure #[]) (fun _ _ => pure none) (fun _ => pure false)
-    return (dur, svc, nextId)
-  let (dur1, svc1, alloc1) ← mkDurable "200001"
-  let (dur2, svc2, alloc2) ← mkDurable "200002"
+    let read := dur.readHistory jobsets fun r =>
+      pure ⟨{ id := r.attempt.invocation.toNat, source := r.binding.source }, rfl, rfl⟩
+    return (dur, { svc with run := read }, nextId)
+  let (dur1, svc1, alloc1) ← mkDurable (some "200001")
+  let (dur2, svc2, alloc2) ← mkDurable (some "200002")
   -- Miss does not allocate or change latest.
   let (.notFound, _) ← Hydra.Web.Http.Trigger.lookup svc1 "demo" "a" "{\"triggerId\":\"absent\"}".toUTF8
     | throw (IO.userError "durable miss did not return 404")
@@ -2007,8 +2009,37 @@ private def checkTriggerLookup : IO Unit := do
   let (.accepted, _) ← Hydra.Web.Http.Trigger.submit svc1 "demo" "a"
       "{\"force\":true,\"triggerId\":\"tok-1\"}".toUTF8
     | throw (IO.userError "durable trigger 1 failed")
-  discard <| Hydra.Web.Http.Trigger.submit svc1 "demo" "a" "{\"force\":false,\"triggerId\":\"tok-2\"}".toUTF8
-  discard <| Hydra.Web.Http.Trigger.submit svc1 "demo" "a" "{\"force\":false,\"triggerId\":\"tok-3\"}".toUTF8
+  -- A retained POST and a present history must agree on the epoch, not
+  -- just the run number. Check fresh and replayed POSTs across a later run.
+  let postRead (replayed : Bool) : IO Unit := do
+    let (.accepted, reply) ← Trigger.submit svc1 "demo" "a" r#"{"force":false,"triggerId":"tok-2"}"#.toUTF8
+      | throw (IO.userError "missing durable POST")
+    let expected := Json.mkObj [("accepted", toJson true), ("runId", toJson 2), ("durable", toJson true),
+      ("replayed", toJson replayed), ("epoch", toJson "200001")]
+    unless reply == expected do throw (IO.userError "wrong durable handle")
+    let (.ok, detail) ← Historical.read svc1 "demo" "a" "200001" "2"
+      | throw (IO.userError "lost historical GET")
+    let target : Hydra.Jobset.RunDetail := ⟨"demo", "a", "200001", #[⟨["ci", "job"], "out"⟩],
+      { id := 2, source := "src" }, none⟩
+    unless detail == toJson target do throw (IO.userError "changed historical run")
+    let (.notFound, _) ← Historical.read svc1 "demo" "a" "200002" "2"
+      | throw (IO.userError "matched a different epoch")
+  postRead false
+  discard <| Trigger.submit svc1 "demo" "a" r#"{"force":false,"triggerId":"tok-3"}"#.toUTF8
+  postRead true
+  unless (← alloc1.get) == 4 do throw (IO.userError "historical replay allocated another run")
+  -- A legacy receipt still reports registration but supplies no public link.
+  let (_, legacy, _) ← mkDurable none
+  for replayed in [false, true] do
+    let (.accepted, reply) ← Trigger.submit legacy "demo" "a" r#"{"force":false,"triggerId":"tok-2"}"#.toUTF8
+      | throw (IO.userError "missing legacy POST")
+    unless reply == (Trigger.reply (.registered 1 replayed none)).2 && (reply.getObjVal? "epoch").isOk.not do
+      throw (IO.userError "invented a legacy epoch")
+    let (.ok, hit) ← Trigger.lookup legacy "demo" "a" r#"{"triggerId":"tok-2","force":false}"#.toUTF8
+      | throw (IO.userError "legacy receipt lost on lookup")
+    unless hit == (Trigger.reply (.registered 1 true none)).2 do throw (IO.userError "changed legacy receipt")
+    let (.notFound, _) ← Historical.read legacy "demo" "a" "200001" "1"
+      | throw (IO.userError "treated a missing epoch as a wildcard")
   -- Lookup tok-1 recovers runId 1, epoch 200001 even after intervening triggers.
   let (.ok, rec1) ← Hydra.Web.Http.Trigger.lookup svc1 "demo" "a"
       "{\"triggerId\":\"tok-1\",\"force\":true}".toUTF8

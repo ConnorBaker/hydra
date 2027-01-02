@@ -46,15 +46,6 @@ variable {planner : Planner} {header : Header} {pages : Array Page}
   {snapshot : Snapshot} {plan : Snapshot.Plan} {rows : Array ByteArray}
   {before after : World} {budget : Nat}
 
-/-- Successful solving comprises planner execution on the assembled snapshot, validation, and encoding within budget. -/
-private theorem solve_ok
-    (ok : solve planner budget header pages before = .ok (.ok rows) after) :
-    ∃ snapshot plan, assemble header pages.toList = some snapshot ∧
-      planner snapshot before = .ok (.ok plan) after ∧
-      snapshot.validate plan = .ok () ∧ rows = Delivery.encodeRows plan ∧
-      rows.foldl (fun size row => size + row.size) 0 ≤ budget :=
-  Routes.solve_ok ok
-
 variable {token : String} {now offset : Nat} {entries next : Entries} {view : View}
 
 private theorem position_ok {pos : Nat} (ok : position (toString offset) = .ok pos) : pos = offset := by
@@ -123,7 +114,7 @@ private theorem recovery_iff {first last : World} {extent : Nat}
     (codec : ∀ candidate, planner snapshot first = .ok (.ok candidate) last →
       snapshot.Valid candidate → Delivery.Codec snapshot candidate) :
     planner snapshot first = .ok (.ok plan) last ↔ (extent = 0 → rows.size = 0) := by
-  obtain ⟨_, retained, input, ran, checked, rfl, _⟩ := solve_ok solved; rw [assembled] at input; cases input
+  obtain ⟨_, retained, input, ran, checked, rfl, _⟩ := Routes.solve_ok solved; rw [assembled] at input; cases input
   refine ⟨fun actual empty => ?_, fun zero => ?_⟩
   · rw [ran] at actual; cases actual; simpa [Delivery.encodeRows, empty] using (Response.reconstruct_exact (Read.readPlan_trace read).choose_spec.2).2.2.1
   · have valid := (snapshot.validate_iff retained).mp checked
@@ -517,7 +508,7 @@ public theorem registered_correspondence {server : _root_.Grpc.Server} {table : 
   obtain ⟨u, v, registered, allocated⟩ := corr.installed
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, completedAt, issued, appended, permit, solved, _, _, roundtrip, extentEvidence, stored⟩ := corr.beginAndFinish
   obtain ⟨_, _, _, assembled⟩ := appended.assembled inputsOrder corr.inputCodec issued permit.2.1
-  obtain ⟨s, retained, inEq, ran, valid, rfl, _⟩ := Server.solve_ok solved; rw [assembled] at inEq; cases inEq
+  obtain ⟨s, retained, inEq, ran, valid, rfl, _⟩ := Routes.solve_ok solved; rw [assembled] at inEq; cases inEq
   have countEq : extent = (Delivery.encodeRows retained).size := by
     rcases extentEvidence with eq | ⟨fu, fv, pay, status, fran, good, reqDec, hist, ackDec⟩
     · exact eq
@@ -607,12 +598,12 @@ public theorem plan_correspondence {name : String} {address : Std.Net.SocketAddr
           (Placement.Upload.Session.history snapshot token plan.selected.size inputs
             (pages.map (·.rows.toList)) plan) := by
   cases withRetry <;> simp only [Bool.false_eq_true, ↓reduceIte] at ok ⊢
-  · unfold planBefore planWithEndpointBefore runChecked Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
+  · unfold planBefore planWithEndpointBefore Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
     obtain ⟨_, token, extent, startRead, lastRead, ⟨_, bound, opened, sealed, inputs, began, apps, assembled, closed⟩, rd, cln⟩ := Client.run_success ok
     obtain ⟨pages, trace, recon⟩ := Read.readPlan_trace rd; obtain ⟨_, _, sizeEq, _⟩ := Response.reconstruct_exact recon; subst extent
     exact ⟨token, inputs, pages, opened, sealed, sealed, startRead, lastRead, began, apps,
       Placement.Upload.Session.input_order assembled, rfl, closed, trace, recon, cln, fun _ _ _ _ _ _ _ => correspondence_epilogue assembled apps.positive bound trace recon rd⟩
-  · unfold planWithFinishRetryBefore planWithEndpointBefore runChecked Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
+  · unfold planWithFinishRetryBefore planWithEndpointBefore Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
     obtain ⟨_, token, extent, startRead, lastRead, ⟨_, bound, opened, sealed, inputs, began, apps, assembled, payFin, callFin, decFin⟩, rd, cln⟩ := Client.run_success ok
     obtain ⟨sent, gapOk, lastFin⟩ := Client.retryFinish_ok callFin; rw [Client.reads_retry] at rd
     obtain ⟨pages, trace, recon⟩ := Read.readPlan_trace rd; obtain ⟨_, _, sizeEq, _⟩ := Response.reconstruct_exact recon; subst extent

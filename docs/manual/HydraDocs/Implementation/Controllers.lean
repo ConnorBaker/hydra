@@ -13,6 +13,7 @@ import HydraNotifications.Notifications
 import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
+import HydraQueueSQLiteLaws.BuildIngress
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 import HydraAdmission.PreparedGrant
@@ -85,16 +86,20 @@ For the process-local service, the executable jobset and editable configuration 
 For nonblank tokens, the durable gateway registers iff it accepts a matching receipt; retrying the exact project, jobset, token, and force against a protected snapshot recovers the original invocation and receipt even after reply loss (differing force conflicts).
 :::
 
+:::theorem "trigger-history-epoch" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, protected-trigger-page") (lean := "Hydra.Web.Http.Observation.registered_payload, Hydra.Web.Http.Observation.submit_registered_iff, Hydra.Web.Jobsets.NativeAttribution.trigger_history, Hydra.Web.Jobsets.DurableService.history_refused")
+The durable POST reply carries the invocation, replay bit and the registration’s optional epoch. For a checked token-bearing registration, protection of its exact row and a faithful page at a serving extension, a successful historical read for that invocation identifies the same receipt and forces the POST epoch to be present and equal to the requested epoch. This holds for both fresh and replayed registrations. An older registration without an epoch can still replay, but no historical link addresses it. Omitting the epoch in a proof of the successful pair would require the same receipt to have both no epoch and a public epoch. `JobsetGateway.lean` exercises both reply shapes, an intervening registration and a crossed epoch. This concerns handler observations, not delivery to the caller.
+:::
+
 :::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, jobset-gateway-exchange") (lean := "Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.endpoint_iff, Hydra.Web.Jobsets.DecisionStatus.cancelled_iff")
 Each decoded HTTP handler calls the exact service command, checks its reply, and projects to a legal exchange (exceptions yield unavailability); durable runs report `cancelled` iff accounting completes, evaluation succeeded, builds match selections, and at least one build cancelled without failures.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "fresh-admission-after-error, warm-pool-controller") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Web.Jobsets.openScheduledGatewayFor, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.runOnce")
-Verifies registered histories, pool bindings, and report policies before serving; companion `hydra-evaluation-reconciler-postgres` reconciles chunked reports and transfers selected child proposals while keeping physical release dependent on join quiescence.
+Managed bootstrap checks registered histories, pool bindings and report policies before opening the gateway. The companion `hydra-evaluation-reconciler-postgres` reconciles chunked reports and transfers selected child proposals while keeping physical release dependent on join quiescence.
 :::
 
-:::theorem "managed-warm-selection-recovery" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, fresh-admission-after-error, named-sender-delivery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.visit_success, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Web.Jobsets.NamedPublication.trigger_publication")
-Exact and roster visits recover interrupted pending tickets and missing enrollments (`visit_success`, `inspectAnyGroup`); confirmed receiving observations attest invocation, output, dispatch, launch JSON, ordinal, and closure table (`permits_iff`, `trigger_publication`) without altering worker status when absent.
+:::theorem "managed-warm-selection-recovery" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, fresh-admission-after-error, named-sender-delivery, trigger-history-epoch") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.visit_success, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Web.Jobsets.ScheduledRead.mounted, Hydra.Web.Jobsets.NamedPublication.trigger_publication")
+A successful `visit` either found a need for recovery, recovered the selection and reported it sent, or followed `runOnce`. The managed delivery guard requires a checked claim for the expected root, including its NAR hash and size. The managed `openScheduledGatewayFor` mounts history on `readScheduledRunAttempt` after obtaining the queue and observer for that receipt (`mounted`). In contrast, `trigger_publication` is for an ordinary scheduled `RemoteService` with its observer installed and `readRun true`. Under protected registration, serving history and assignment premises, a token trigger with `force: false` and a successful historical read for its invocation imply epoch agreement and tie each displayed publication to its selection and grant. This does not establish the same result for the managed opener or promise a publication.
 :::
 
 :::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open, Hydra.Web.Jobsets.NamedQueue.openSQLite")
@@ -135,15 +140,33 @@ Filtering by segmented job name and offered output preserves configured order an
 A successful batch lookup witnesses the checked scope and full proposal row at the reported index. Within the already filtered page, the index for a visible position counts strictly smaller visible occurrences. Ties share a rank and still count separately before later entries. The displayed ordinal adds one; it grants no authority.
 :::
 
-:::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, nix-store-interval, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.NativeAttribution.historical_publication, Hydra.Web.Jobsets.Publication.reserved_get, Hydra.Web.Jobsets.PublicationReads.run_eligible_iff")
-Matching a durable trigger 202 to an HTTP 200 historical GET ties every published build row to its attempt-filtered inventory, terminal decision, grant receipt, dispatch, and verified receiving capture (`historical_publication`, `reserved_get`); multi-output reads require one coherent receiving view accepting the union of closures (`run_eligible_iff`).
+:::theorem "routed-evaluator-read" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, checked-remote-modes") (lean := "Hydra.Web.Jobsets.ScheduledRead.unique_openAt, Hydra.Web.Jobsets.ScheduledRead.sealed, Hydra.Web.Jobsets.ScheduledRead.inspectAttempt_routes_successor")
+A combined resolver opening successfully selects exactly one available element. For an eligible ordinary inspection with the registered roster and a sealed reply, the assignment scan selects a grant, the report callback supplies its rows and the journal pull uses the sole matching route. For successor inspection with overrides enabled, assignment one and a pinned replacement attempt, a sealed reply retains the original receipt but uses the selected producer source or its specified fallback. Duplicating the winning route must not pick the first copy. These statements do not prove an endpoint truthful or available.
+:::
+
+:::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "trigger-history-epoch, nix-store-interval, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.NativeAttribution.historical_publication, Hydra.Web.Jobsets.Publication.reserved_get, Hydra.Web.Jobsets.PublicationReads.run_eligible_iff")
+On the direct native route with dynamic scope, a durable trigger and successful historical read for its invocation under the token, protection and serving premises imply epoch agreement and identify the matched registration and its attempt-filtered build rows. `historical_publication` links visible published paths to native execution and receiving observations. The page and the inventory are separate reads.
+
+On the direct reserved-retained route, given the installed reader, opened destination and successful historical GET, any visible path requires one joint capture covering all displayed positions (`reserved_get`). This theorem does not supply a trigger or prove one common origin build. Given a successful display, recorded source, discovery membership, bundle checks and joint deliveries coherent in one view, `run_eligible_iff` characterizes eligibility by exact inventory, no fatal diagnostics and one admitted interpretation per registered job supplying all its displayed rows. Neither reader establishes continuing retention.
 :::
 
 :::theorem "build-ingress-reply-grammar" (parent := "jobset-web-implementation") (uses := "build-ingress-retry, unary-reply-observation") (lean := "Hydra.Controller.BuildIngress.Native.decodeReceipt_iff, Hydra.Controller.BuildIngress.Native.Received.tagged_submit, Hydra.Controller.BuildIngress.Native.Received.tagged_observe, Hydra.Controller.BuildIngress.Native.Observe.roundtrip")
 Submit accepts exactly the canonical receipt for the retained bytes within the request bound. Observe uses the same bounded byte readers but a different grammar: positional outer tags, schema-checked inner fields, and explicit hold status. A missing generation can mean zero in an observed key; omitting it from a Submit receipt fails. The Observe round trip is one-way, for representable native responses within bounds. The tagged loopback results require intact callback delivery and faithful compression. Reattaching the current challenge to an old body defeats correlation alone.
 :::
 
-:::theorem "build-ingress-native-handle-refinement" (parent := "jobset-web-implementation") (uses := "build-ingress-reply-grammar, report-registration-checkpoint") (lean := "Hydra.Controller.BuildIngress.Native.Delivered.submit, Hydra.Controller.BuildIngress.Native.Delivered.observe, Hydra.Controller.BuildIngress.Native.Received.success_after_submit")
+:::theorem "indexed-decision-page" (parent := "jobset-web-implementation") (uses := "build-ingress-reply-grammar") (lean := "Hydra.Controller.BuildIngress.SQLiteLaws.decisionPage_sources")
+A successful SQLite decision page returns each key and its offers at the original index. When supplied, the winner callback ran on that key and entry. Matching vector lengths alone would allow repeating one row. On a generic page, reversing two replies for one operation with different descriptors can preserve lengths and keys but change the comparisons. The ingress placement decoder separately rejects duplicate operations.
+:::
+
+:::definition "sqlite-ingress-storage" (parent := "jobset-web-implementation") (uses := "indexed-decision-page") (lean := "Hydra.Controller.BuildIngress.SQLiteLaws.sqliteStorage")
+The SQLite adapter implements the storage interface with one decision page for the registered key. Its winner-row condition checks the assignment and claimant.
+:::
+
+:::theorem "indexed-grant-comparison" (parent := "jobset-web-implementation") (uses := "sqlite-ingress-storage") (lean := "Hydra.Controller.BuildIngress.Session.decision_read, Hydra.Controller.BuildIngress.Session.Compared.claimant, Hydra.Controller.BuildIngress.Session.DecisionPage.exact")
+Build ingress pairs the operation and grant receipt at the same offer position and obtains the backend’s winner-row condition for that offer. Given the scalar `PageRows` correspondence at a common ledger cut, the vector gives every exact comparison. Source position alone does not prove database truth.
+:::
+
+:::theorem "build-ingress-native-handle-refinement" (parent := "jobset-web-implementation") (uses := "build-ingress-reply-grammar, report-registration-checkpoint, indexed-grant-comparison") (lean := "Hydra.Controller.BuildIngress.Native.Delivered.submit, Hydra.Controller.BuildIngress.Native.Delivered.observe, Hydra.Controller.BuildIngress.Native.Received.success_after_submit")
 `Delivered` assumes intact, indexed identity-profile callbacks. With tagged calls, the registration, protection, transaction and worker-page premises of `success_after_submit` tie an observed terminal success with a grant to the submitted build and key and identify the grant at that cut. This does not establish continuing authority.
 :::
 

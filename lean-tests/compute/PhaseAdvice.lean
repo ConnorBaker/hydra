@@ -152,6 +152,31 @@ private def sameMachine : Except String PhaseAdvice.Effect := do
 
 #guard sameMachine = .ok .changed
 
+-- Local offer IDs can recur across rows. Select a sparse, reversed subset
+-- across the lookup threshold and reuse the same machine for both offers.
+private def sparse (n : Nat) : Except String Unit := do
+  let request := fun i => (⟨s!"job-{i}", .realization,
+    #[⟨"one", "host", #[0]⟩, ⟨"two", "host", #[i+1]⟩]⟩ : Snapshot.Request)
+  let rows := (Array.range 64).map request
+  let s : Snapshot := ⟨"work", #[⟨"slots", 2048, 0⟩], rows⟩
+  let work := (Array.range n).map fun i => 63 - i * 2
+  let first : Snapshot.Plan := ⟨s.id, work.map fun i =>
+    ⟨(request i).id, .realization, ⟨"one", "host", #[0]⟩⟩⟩
+  let target : Snapshot.Plan := ⟨s.id, work.map fun i =>
+    ⟨(request i).id, .realization, ⟨"two", "host", #[i+1]⟩⟩⟩
+  let c ← PhaseAdvice.prepare s first ⟨s.id, #[⟨"slot-hour", n, 0⟩], fun _ _ => some #[1]⟩
+  let some p := c.projection | throw "lost projection"
+  let choices := target.selected.map fun x => { x with alternative.charges := x.alternative.charges.push 1 }
+  let finish := fun xs => PhaseAdvice.finishObserved c (some ⟨p.id, xs⟩)
+  unless finish choices == (target, .changed) do throw "changed original offer"
+  unless finish (choices.modify 0 fun x => {x with alternative.charges := #[62, 1]}) ==
+    (first, .declined) do throw "accepted equal IDs and charges from a different request"
+  unless finish (choices.modify 1 fun x => {x with kind := .evaluation}) ==
+    (first, .declined) do throw "accepted wrong kind"
+
+#guard sparse 16 = .ok ()
+#guard sparse 17 = .ok ()
+
 -- No hard dimensions: truncating first would hide a forged forecast.
 private def suffixOnly (units : Nat) : Except String PhaseAdvice.Effect := do
   let only := { evaluate with charges := #[] }

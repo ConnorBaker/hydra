@@ -78,6 +78,10 @@ In the sequential model a first commit requires exactly the pending assignment. 
 Any recorded classification for an exact query, including rejection or mismatch, determines the result of repeating that reservation call after a finite legal extension of the completion history. Replay preserves the entire later state, even with changed capacity. Absence gives no such result. Neither the classification nor the proof grants current writer or dispatch authority.
 :::
 
+:::theorem "fresh-reservation-outcomes" (parent := "sql-backend") (uses := "reserved-replay-observation") (lean := "Hydra.ReservedGrant.State.reserveGrant_known, Hydra.ReservedGrant.State.fresh_grant_iff, Hydra.ReservedGrant.State.reservation_refusal_unchanged, Hydra.ReservedGrant.State.fresh_grant_refusal")
+An existing classification takes precedence over capacity. With no prior record, a grant requires both an admissible reservation and the corresponding assignment. Reservation refusal changes nothing. If the reservation would succeed but assignment fails, the model records rejection without keeping new allocations. This is one decision over the same state, not permission to use a stale miss during a concurrent write.
+:::
+
 :::theorem "proposal-retirement-order" (parent := "sql-backend") (uses := "reserved-grant-proposal") (lean := "Hydra.ProposalRetirement.submit_retired, Hydra.ProposalRetirement.changed_retirement_conflicts, Hydra.ProposalRetirement.grant_then_retire")
 In the transition model, submitting an exactly retired operation preserves the state; changing its request conflicts. If a fresh admissible call wins the assignment first, subsequent retirement of that call observes the comparison without releasing the hold.
 :::

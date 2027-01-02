@@ -21,16 +21,6 @@ open Hydra.Completion Hydra.Scheduler
 open Hydra.GrantProposal (Call)
 open Hydra.ReservedGrant (State Placement)
 
-private theorem records_other {Op Principal Work : Type*} [DecidableEq Op] [DecidableEq Principal]
-    [DecidableEq Work] (state : GrantRecovery.State Op Principal Work) (key : Key) (operation : Op)
-    (request : GrantRecovery.Request Principal Work) (other : Key × Op)
-    (distinct : other ≠ (key, operation)) :
-    (state.grant key operation request).2.records other = state.records other := by
-  cases recorded : state.records (key, operation) with
-  | none => simp [GrantRecovery.State.grant, recorded, GrantRecovery.State.remember,
-      Hydra.Semantics.WithReceipts.updateKey, distinct]
-  | some _ => simp [GrantRecovery.State.grant, recorded]
-
 section Authority
 
 variable {Allocation Context OperationId Claimant Claim Descriptor Resource Quantity : Type*}
@@ -85,26 +75,17 @@ public theorem competing_grant_refused_of_overload
       some ⟨first.operation, first.request.claimant, assignment, first.request.descriptor⟩ ∧
     next.completion.lookupGrantReceipt second.key second.operation second.request = none := by
   intro next
-  obtain ⟨allowed, assigned⟩ := (state.fresh_grant_iff limit charge authorized eligible
-    first.key first.operation first.request assignment firstFresh).mp committed
-  have retained := (state.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr allowed
-  have compared : (state.completion.grant first.key first.operation first.request).1 =
-      .recorded (.granted assignment) := by
-    simpa [assigned] using congrArg Prod.fst
-      (state.completion.fresh_grant_refines first.key first.operation first.request firstFresh)
-  have completion : next.completion = (state.completion.grant first.key first.operation first.request).2 := by
-    simp [next, State.reserveGrant, firstFresh, retained, compared]
   have unrecorded : next.completion.records (second.key, second.operation) = none := by
-    rw [completion, records_other _ _ _ _ _ distinct, secondFresh]
+    simp only [next, State.reserveGrant, State.reserveFresh_eq, dite_eq_left firstFresh]
+    split_ifs <;> simp [state.completion.records_other _ _ first.request distinct, secondFresh]
   obtain ⟨reservation, dispatch⟩ := state.fresh_grant_installs limit charge authorized eligible
     first.key first.operation first.request assignment firstFresh committed
   have refused : (next.reservation.reserve limit charge authorized eligible
       (State.reservationProposal second.key second.request)).1 = false := by
     apply Bool.eq_false_iff.mpr
     intro accepted
-    have added := state.reservation.reserve_state_of_success limit charge authorized eligible _ retained
-    exact state.reservation.reserve_cannot_both_succeed limit charge authorized eligible _ _ overloaded
-      ⟨retained, (reservation.trans added.symm) ▸ accepted⟩
+    obtain ⟨_, _, _, _, fits⟩ := (next.reservation.reserve_succeeds_iff limit charge authorized eligible _).mp accepted
+    exact overloaded (by rw [reservation] at fits; exact fits)
   exact ⟨next.reservation_refusal_unchanged limit charge authorized eligible
     second.key second.operation second.request unrecorded refused, dispatch,
     (next.completion.lookupGrantReceipt_eq_none_iff second.key second.operation second.request).mpr unrecorded⟩

@@ -37,8 +37,7 @@ public theorem replay_of_lookup {Resource Quantity : Type*}
     {result : GrantRecovery.Result} (hit : before.completion.lookupGrantReceipt key op request = some result) :
     after.reserveGrant limit charge authorized eligible key op request = (.grant result, after) := by
   have kept := GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request hit
-  obtain ⟨row, stored, _⟩ := Option.map_eq_some_iff.mp kept
-  simp [reserveGrant, stored, after.completion.lookupGrantReceipt_agrees_with_replay key op request kept]
+  exact after.reserveGrant_known limit charge authorized eligible key op request kept
 
 /-- Forget the evidence while keeping the same allocation inventory and exact grants. -/
 public def forget (state : State Allocation Context OperationId Claimant Claim Descriptor (Evidenced.Decision Reference)) :

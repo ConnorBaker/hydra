@@ -94,13 +94,16 @@ the snapshot's placement contract. -/
 public theorem validate_iff (snapshot : Snapshot) (result : Plan) :
     validate snapshot result = .ok () ↔ Valid snapshot result := by
   simp only [validate, Valid, ← Placement.validate_iff, ← Option.isSome_iff_exists]
-  cases check snapshot with
-  | error _ => simp [Bind.bind, Except.bind]
-  | ok _ =>
-    by_cases identity : result.snapshotId = snapshot.id
-    · cases Placement.validate (limit snapshot) (charge snapshot) offered offered initial
-        (items snapshot) (choices result) <;> simp [identity, Bind.bind, Except.bind, throw, Pure.pure, Except.pure]
-    · simp [identity, Bind.bind, Except.bind, throw]
+  cases check snapshot <;> simp only [Bind.bind, Except.bind, reduceCtorEq, false_and, true_and]
+  simp only [ite_eq_iff, throw, Pure.pure, Except.pure, reduceCtorEq, and_false, and_true,
+    false_or, bne_iff_ne, ne_eq, not_not, Bool.not_eq_true, Option.isNone_eq_false_iff]
+
+/-- Replaying no selections with the snapshot's own identity adds no constraints.
+On malformed input, the exact schema error is preserved. -/
+public theorem validate_empty (s : Snapshot) : s.validate ⟨s.id, #[]⟩ = s.check := by
+  cases schema : s.check with
+  | error _ => rw [validate, schema]; rfl
+  | ok _ => exact (validate_iff ..).mpr ⟨schema, rfl, _, .nil _, List.nodup_nil, fun _ h => nomatch h⟩
 
 /-- Every successful plan passes the same exact, cumulative placement check
 available to other plan producers. -/
@@ -124,9 +127,9 @@ public theorem validate_of_restriction (snapshot : Snapshot) (requests : Array R
     (included : requests.toList ⊆ snapshot.requests.toList)
     (accepted : validate { snapshot with id, requests } result = .ok ()) :
     validate snapshot { result with snapshotId := snapshot.id } = .ok () := by
-  obtain ⟨schema, _, _⟩ := (validate_iff snapshot _).mp original
+  rw [validate_empty] at original
   obtain ⟨_, _, final, valid⟩ := (validate_iff { snapshot with id, requests } result).mp accepted
-  refine (validate_iff _ _).mpr ⟨schema, rfl, final, valid.feasible, valid.unique, ?_⟩
+  refine (validate_iff _ _).mpr ⟨original, rfl, final, valid.feasible, valid.unique, ?_⟩
   intro choice selected
   obtain ⟨r, hr, a, ha, rfl⟩ := offered_iff.mp (valid.offered choice selected)
   exact offered_iff.mpr ⟨r, included hr, a, ha, rfl⟩

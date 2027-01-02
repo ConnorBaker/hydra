@@ -146,16 +146,18 @@ private def context : Bool :=
     o.registry.scope = m.registry ∧ (∀ b ∈ o.batches, b.scope = m.registry) ∧ o.destination.cut = m.destination)
 private def uniqueOrdinals (s : Scan) : Bool :=
   decide (s.reports.filterMap fun row => row.2.toOption.map Job.ordinal).Nodup
-private def completed (a : Attempt) : Bool :=
+/-- Each pass shares one context decision; an empty roster need not inspect the registry. -/
+private def checkedContext := Thunk.mk fun _ => context m o
+private def completed (valid : Bool) (a : Attempt) : Bool :=
   let s := o.scan a
-  context m o && (uniqueOrdinals s && s.succeeded) && decide (a ∈ attempts m ∧ s.attempt = a ∧
+  valid && (uniqueOrdinals s && s.succeeded) && decide (a ∈ attempts m ∧ s.attempt = a ∧
     o.history a = some s ∧ names m ⊆ s.coverage)
 public def policy : Policy Attempt Path String String String Job Unit Evidence Unit String String String String Nat where
   selected := names m
   output := output m
   expected a := (input (expected m a).1, (expected m a).2)
   scan a := (((o.scan a).attempt, result (o.scan a)), (o.scan a).reports.map Prod.fst)
-  completed := {a | completed m o a}
+  completed := {a | completed m o (context m o) a}
   history a := (o.history a).map result
   fatal n _ := n ∈ names m
   registry := state o.registry
@@ -168,23 +170,52 @@ public def policy : Policy Attempt Path String String String Job Unit Evidence U
   destination := ⟨fun p => {q | q ∈ (o.destination.objects.lookup p).getD []}, some, {p | p ∈ artifacts o}⟩
   facts := ∅
   joint _ _ := True
-private def matchesJob (a : Attempt) (n : Path) (c : Receipt) : Bool :=
-  let s := o.scan a
-  decide (s.reports.lookup n = some (.ok c.job) ∧
-    o.registry.rows.lookup ⟨a, n, output m n⟩ = some (c.job.ordinal, (s.source, c.job), c.key) ∧
-    output m n = c.job.output ∧ c.job.artifact = c.artifact ∧ c.artifact ∈ artifacts o)
+-- Keep the scan and binding at this path, not one lookup per receipt.
+-- A missing batch needs neither; a different job needs no binding.
+private structure Probe where
+  report : Thunk (Option (Except Unit Job))
+  citation : Thunk (Source × String × Option Binding)
+private def probe (a : Attempt) (n : Path) : Probe :=
+  let scan := Thunk.mk fun _ => o.scan a
+  ⟨Thunk.mk fun _ => scan.get.reports.lookup n, Thunk.mk fun _ =>
+    let tag := output m n
+    (scan.get.source, tag, o.registry.rows.lookup ⟨a, n, tag⟩)⟩
+private def matchesJob (test : Probe) (c : Receipt) : Bool :=
+  decide (test.report.get = some (.ok c.job) ∧
+    test.citation.get.2.2 = some (c.job.ordinal, (test.citation.get.1, c.job), c.key) ∧
+    test.citation.get.2.1 = c.job.output ∧ c.job.artifact = c.artifact ∧ c.artifact ∈ artifacts o)
 /-- Search all batches supplied for this observation. -/
 public def choose (a : Attempt) (n : Path) : Option Receipt :=
-  (o.batches.flatMap Batch.successes).find? (matchesJob m o a n)
-/-- Reject incomplete, duplicate or foreign inventories before ranking. -/
-public def eligible (a : Attempt) : Bool :=
+  let test := probe m o a n
+  o.batches.findSome? fun b => b.successes.find? (matchesJob o test)
+private def inventory (valid : Bool) (a : Attempt) : Bool :=
   let s := o.scan a; let seen := s.reports.map Prod.fst
-  completed m o a && decide (s.source = (expected m a).1 ∧ names m ≠ [] ∧
-    seen.length = (names m).length ∧ seen.Nodup ∧ seen ⊆ names m) && (names m).all fun n => (choose m o a n).isSome
+  completed m o valid a && decide (s.source = (expected m a).1 ∧ names m ≠ [] ∧
+    seen.length = (names m).length ∧ seen.Nodup ∧ seen ⊆ names m)
+private def eligibleAt (valid : Bool) (a : Attempt) : Bool :=
+  inventory m o valid a && (names m).all fun n => (choose m o a n).isSome
+/-- Reject incomplete, duplicate or foreign inventories before ranking. -/
+public def eligible (a : Attempt) : Bool := eligibleAt m o (context m o) a
+
+private def rank (a : Attempt) := (expected m a).2
+/-- Compute the upper bound once. Filter the original list, not a set of ranks. -/
+private def greatest {α : Type} (f : α → Nat) (xs : List α) : List α :=
+  match xs with
+  | [] => []
+  | x :: tail =>
+    let top := tail.foldl (fun high y => max high (f y)) (f x)
+    xs.filter fun y => decide (top ≤ f y)
+private theorem mem_greatest {α : Type} {f : α → Nat} {xs : List α} {x : α} :
+    x ∈ greatest f xs ↔ x ∈ xs ∧ ∀ y ∈ xs, f y ≤ f x := by
+  cases xs with
+  | nil => simp [greatest]
+  | cons y ys =>
+    rw [greatest, List.mem_filter, decide_eq_true_eq, ← List.foldl_map]
+    exact and_congr_right fun _ => (List.max_le_iff (l := (y :: ys).map f) (by simp)).trans List.forall_mem_map
 /-- Return every tie at the highest eligible rank. -/
 public def current : List Attempt :=
-  let candidates := (attempts m).filter (eligible m o)
-  candidates.filter fun a => candidates.all fun b => decide ((expected m b).2 ≤ (expected m a).2)
+  let valid := checkedContext m o
+  greatest (rank m) ((attempts m).filter (eligibleAt m o valid.get ·))
 private theorem usable (ok : closed o) (x : String) :
     AddressedClosure.usable (policy m o).destination.references (policy m o).destination.resolve
       (policy m o).destination.accepted {x} ↔ x ∈ artifacts o := by
@@ -198,16 +229,18 @@ private theorem usable (ok : closed o) (x : String) :
     obtain ⟨_, _, eq, _⟩ := List.lookup_eq_some_iff.mp found
     exact ⟨q, (of_decide_eq_true ok).2 _ (eq ▸ List.mem_append_right _ List.mem_cons_self) (by simpa [found] using ref), rfl⟩
 private theorem match_iff (ok : closed o) (a : Attempt) (n : Path) (c : Receipt) :
-    matchesJob m o a n c ↔ (policy m o).supplies a (result (o.scan a)) n c.witness ∧
+    matchesJob o (probe m o a n) c ↔ (policy m o).supplies a (result (o.scan a)) n c.witness ∧
       AddressedClosure.usable (policy m o).destination.references (policy m o).destination.resolve
         (policy m o).destination.accepted {c.witness.artifact} := by
   rw [usable m o ok]
   have lookup : (result (o.scan a)).discovery.lookup n = .present c.job ↔
       (o.scan a).reports.lookup n = some (.ok c.job) := Discovery.lookup_report_iff _ _ (.ok c.job)
-  simp only [matchesJob, decide_eq_true_eq, Policy.supplies, Receipt.witness, lookup]
+  unfold matchesJob probe Thunk.get
+  rw [decide_eq_true_eq]
+  simp only [Policy.supplies, Receipt.witness, lookup]
   simp [policy, result, input, state, Realization.Interpretation.output,
     Realization.Interpretation.resolveChain_nil, interpret, Option.map_eq_some_iff]; tauto
-private theorem completed_info (a : Attempt) (h : completed m o a) :
+private theorem completed_info (a : Attempt) (h : completed m o (context m o) a) :
     o.registry.check ∧ closed o ∧ a ∈ attempts m ∧ (o.scan a).attempt = a ∧
     o.history a = some (o.scan a) ∧ names m ⊆ (o.scan a).coverage := by
   simp only [completed, context, Bool.and_eq_true, decide_eq_true_eq] at h; exact ⟨h.1.1.1.1, h.1.1.1.2, h.2⟩
@@ -216,10 +249,10 @@ public def selected (a : Attempt) (ok : eligible m o a) (n : (policy m o).select
   (choose m o a n.val).get (List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).2 _ (List.mem_toFinset.mp n.property))
 private theorem found (a : Attempt) (ok : eligible m o a) (n : (names m).toFinset) :
     (∃ b ∈ o.batches, selected m o a ok n ∈ b.successes) ∧
-      matchesJob m o a n.val (selected m o a ok n) :=
-  have h : (o.batches.flatMap Batch.successes).find? (matchesJob m o a n.val) =
-      some (selected m o a ok n) := (Option.some_get _).symm
-  ⟨List.mem_flatMap.mp (List.mem_of_find?_eq_some h), List.find?_some h⟩
+      matchesJob o (probe m o a n.val) (selected m o a ok n) :=
+  have h : choose m o a n.val = some (selected m o a ok n) := (Option.some_get _).symm
+  let ⟨b, hb, hit⟩ := List.exists_of_findSome?_eq_some h
+  ⟨⟨b, hb, List.mem_of_find?_eq_some hit⟩, List.find?_some hit⟩
 /-- Each selected receipt is justified at the same retained scan and cut.
 The result contains the actual successful search witnesses. -/
 public theorem accepted (a : Attempt) (ok : eligible m o a) :
@@ -245,21 +278,19 @@ private theorem eligible_of_accepts {a : Attempt} {r : Result String String Stri
     (yes : (policy m o).accepts a r family) : eligible m o a := by
   obtain ⟨scan, source, done⟩ := Policy.exact_scan yes
   obtain rfl : result (o.scan a) = r := congrArg Prod.snd scan
-  obtain ⟨_, joint, _, _, _, _⟩ := completed_info m o a done
+  have joint := (completed_info m o a done).2.1
   have sourceEq : (o.scan a).source = (expected m a).1 :=
     Prod.ext (congrArg InputObservation.id source)
       (Prod.ext (congrArg InputObservation.effectiveInputs source) (congrArg InputObservation.provenance source))
   refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨done,
     decide_eq_true ⟨sourceEq, yes.1.2.2.2.2.2.1, yes.2.1⟩⟩, List.all_eq_true.mpr fun n mem => ?_⟩
-  obtain ⟨_, _, _, _, receipts, available, _⟩ := ((policy m o).accepts_iff _ _ _).mp yes
-  rw [usable_iUnion] at available
+  rw [Policy.accepts, Policy.mergedBatches_eq] at yes
   let i : (policy m o).selected.toFinset := ⟨n, List.mem_toFinset.mpr mem⟩
-  obtain ⟨⟨s, hs, hmem⟩, supplies⟩ := receipts i
+  obtain ⟨⟨s, hs, hmem⟩, matched⟩ := yes.2.2.1.2.2 i
   obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
   obtain ⟨c, hc, eq⟩ := hmem
-  apply List.find?_isSome.mpr
-  exact ⟨c, List.mem_flatMap.mpr ⟨b, hb, hc⟩,
-    (match_iff m o joint a n c).mpr (by rw [eq]; exact ⟨supplies, available i⟩)⟩
+  exact List.findSome?_isSome_iff.mpr ⟨b, hb, List.find?_isSome.mpr ⟨c, hc,
+    (match_iff m o joint a n c).mpr (eq ▸ matched)⟩⟩
 /-- The selected artifacts publish under the original history and destination. -/
 public theorem publishes (a : Attempt) (ok : eligible m o a) :
     let p := policy m o
@@ -273,7 +304,7 @@ Conversely, every tied attempt with such a family appears in the result. -/
 private theorem mem_current (a : Attempt) :
     a ∈ current m o ↔ ∃ ok : eligible m o a,
       (policy m o).current a (result (o.scan a)) (fun n => (selected m o a ok n).witness) := by
-  simp only [current, List.mem_filter, List.all_eq_true, decide_eq_true_eq]
+  simp only [current, mem_greatest, List.mem_filter]
   exact ⟨fun ⟨⟨_, ok⟩, best⟩ => ⟨ok, accepted m o a ok, fun b s family yes =>
       best b ⟨(completed_info m o b (Policy.exact_scan yes).2.2).2.2.1, eligible_of_accepts m o yes⟩⟩,
     fun ⟨ok, valid⟩ => ⟨⟨(completed_info m o a (Policy.exact_scan valid.1).2.2).2.2.1, ok⟩,
@@ -315,12 +346,9 @@ public def family (a : Attempt) (ok : eligible m o a) : Family m o := fun n => (
 private theorem unique_witness {a : Attempt} {r : Evaluation.Result String String String Path Job Unit}
     {n : Path} {c d : Constituent Job String String String}
     (left : (policy m o).supplies a r n c) (right : (policy m o).supplies a r n d) : c = d := by
-  obtain ⟨_, j, i, _, _⟩ := c; obtain ⟨_, j', i', _, _⟩ := d
-  obtain ⟨job, binding, allowed, terminal, artifact⟩ := left
-  obtain ⟨job', binding', allowed', terminal', artifact'⟩ := right
-  cases job.symm.trans job'; cases binding.symm.trans binding'
-  change i = interpret j at allowed; change i' = interpret j at allowed'
-  subst i i'; cases terminal.symm.trans terminal'; cases artifact.symm.trans artifact'; rfl
+  cases c; cases d
+  simp only [Policy.supplies, policy, Set.mem_singleton_iff] at left right
+  grind only
 /-- Every accepted family is exactly the executable choice, including the
 interpretations, completion keys and artifacts. Duplicate receipt copies
 or a different order across batches cannot hide an alternative. -/
@@ -330,56 +358,60 @@ public theorem unique {a : Attempt} {r : Evaluation.Result String String String 
   obtain rfl : result (o.scan a) = r := congrArg Prod.snd (Policy.exact_scan yes).1
   exact ⟨rfl, funext fun n => unique_witness m o ((((policy m o).accepts_iff ..).mp yes).2.2.2.2.1 n).2
     ((((policy m o).accepts_iff ..).mp (accepted m o a ok)).2.2.2.2.1 n).2⟩
+/-- Unlike `eligible`, keep each successful search, in selection order. -/
+private def collect (valid : Bool) (a : Attempt) : Option (List (Path × Receipt)) :=
+  if inventory m o valid a then (names m).mapM fun n => (choose m o a n).map (n, ·)
+  else none
+private theorem collect_eq (a : Attempt) (ok : eligible m o a) :
+    collect m o (context m o) a = some (rows m o (family m o a ok)) := by
+  rw [collect, ite_eq_left (Bool.and_eq_true_iff.mp ok).1, rows, List.mapM_eq_some_iff_forall₂]
+  conv => lhs; rw [← List.attach_map_subtype_val (names m)]
+  rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
+  exact fun n _ => congrArg (Option.map (n.val, ·)) (Option.some_get _).symm
 /-- Keep every complete family passing the joint check, including those
 below the greatest rank. An older acceptable revision can still be needed. -/
 public def candidates : List (Attempt × List (Path × Receipt)) :=
-  (attempts m).filterMap fun a =>
-    if ok : eligible m o a then
-      let receipts := rows m o (family m o a ok)
-      if check a receipts then some (a, receipts) else none
-    else none
+  let valid := checkedContext m o
+  (attempts m).filterMap fun a => ((collect m o valid.get a).map (a, ·)).filter (Function.uncurry check)
 /-- A candidate appears exactly when some family qualifies with these
 receipts. This checks existence over the full policy witness space. -/
 public theorem mem_candidates {a : Attempt} {receipts : List (Path × Receipt)} :
     (a, receipts) ∈ candidates m o check ↔
     ∃ r chosen, (constrained m o check).qualifies a r chosen ∧ rows m o chosen = receipts := by
-  rw [candidates, List.mem_filterMap]; constructor
-  · rintro ⟨b, _, eq⟩
-    by_cases ok : eligible m o b <;> simp [ok] at eq
-    by_cases pass : check b (rows m o (family m o b ok)) <;> simp [pass] at eq
-    obtain ⟨rfl, rfl⟩ := eq; obtain ⟨bound, scan, merged, _⟩ := accepted m o b ok
-    exact ⟨_, family m o b ok, ((constrained m o check).accepts_iff ..).mp ⟨bound, scan, merged, pass⟩, rfl⟩
-  · rintro ⟨r, chosen, yes, rfl⟩
-    obtain ⟨bound, scan, merged, pass⟩ := ((constrained m o check).accepts_iff ..).mpr yes
+  simp only [candidates, List.mem_filterMap, Option.filter_eq_some_iff, Option.map_eq_some_iff,
+    Prod.mk.injEq, exists_eq_right_right, ← Policy.accepts_iff]
+  constructor
+  · rintro ⟨a, _, ⟨got, rfl⟩, pass⟩
+    have ok : eligible m o a := by
+      rw [collect, Option.ite_none_right_eq_some] at got
+      simp only [eligible, eligibleAt, Bool.and_eq_true, List.all_eq_true]
+      exact ⟨got.1, by simpa only [List.isSome_mapM, Option.isSome_map] using Option.isSome_of_eq_some got.2⟩
+    obtain rfl := Option.some.inj ((collect_eq m o a ok).symm.trans got)
+    obtain ⟨bound, scan, merged, _⟩ := accepted m o a ok
+    exact ⟨_, family m o a ok, ⟨bound, scan, merged, pass⟩, rfl⟩
+  · rintro ⟨r, chosen, ⟨bound, scan, merged, pass⟩, rfl⟩
     have base : (policy m o).accepts a r chosen := ⟨bound, scan, merged, trivial⟩
     have ok := eligible_of_accepts m o base; obtain ⟨_, rfl⟩ := unique m o base ok
-    exact ⟨a, (completed_info m o a (Policy.exact_scan base).2.2).2.2.1,
-      by simp [ok, show check a (rows m o (family m o a ok)) = true from pass]⟩
+    exact ⟨a, (completed_info m o a (Policy.exact_scan base).2.2).2.2.1, ⟨collect_eq m o a ok, rfl⟩, pass⟩
 /-- Every qualifying result is the scan read under that attempt. -/
 public theorem observed {a : Attempt} {r : Evaluation.Result String String String Path Job Unit}
     {chosen} (yes : (constrained m o check).qualifies a r chosen) : r = result (o.scan a) :=
   (congrArg Prod.snd (Policy.exact_scan (((constrained m o check).accepts_iff ..).mpr yes)).1).symm
-private def rank (a : Attempt) := (expected m a).2
 /-- Return all greatest ties among the jointly acceptable families. -/
 public def validate : List (Attempt × List (Path × Receipt)) :=
-  let valid := candidates m o check
-  valid.filter fun entry => valid.all fun other => decide (rank m other.1 ≤ rank m entry.1)
+  greatest (rank m ·.1) (candidates m o check)
 /-- The complete result of the search is exactly the set of policy-current
 families projected to ordered receipts, including every tie. -/
 public theorem mem_validate {a : Attempt} {receipts : List (Path × Receipt)} :
     (a, receipts) ∈ validate m o check ↔
     ∃ r chosen, (constrained m o check).current a r chosen ∧ rows m o chosen = receipts := by
-  let p := constrained m o check
-  simp only [validate, List.mem_filter, List.all_eq_true, decide_eq_true_eq]
-  exact ⟨fun ⟨yes, best⟩ => let ⟨r, chosen, qualified, same⟩ := (mem_candidates m o check).mp yes
-      ⟨r, chosen, ⟨(p.accepts_iff ..).mpr qualified, fun b s other accepted =>
-        best (b, rows m o other) ((mem_candidates m o check).mpr ⟨s, other, (p.accepts_iff ..).mp accepted, rfl⟩)⟩, same⟩,
-    fun ⟨r, chosen, ⟨accepted, best⟩, same⟩ =>
-      ⟨(mem_candidates m o check).mpr ⟨r, chosen, (p.accepts_iff ..).mp accepted, same⟩, fun ⟨b, _⟩ mem =>
-        let ⟨s, other, qualified, _⟩ := (mem_candidates m o check).mp mem; best b s other ((p.accepts_iff ..).mpr qualified)⟩⟩
+  rw [validate, mem_greatest, Prod.forall]
+  simp only [mem_candidates, forall_exists_index, and_imp, ← Policy.accepts_iff]
+  exact ⟨fun ⟨⟨r, f, yes, same⟩, best⟩ => ⟨r, f, ⟨yes, fun b s g ok => best b _ s g ok rfl⟩, same⟩,
+    fun ⟨r, f, ⟨yes, best⟩, same⟩ => ⟨⟨r, f, yes, same⟩, fun b _ s g ok _ => best b s g ok⟩⟩
 /-- Ranking only removes candidates, preserving the complete receipt rows. -/
 public theorem validated {entry} (mem : entry ∈ validate m o check) : entry ∈ candidates m o check :=
-  List.mem_of_mem_filter mem
+  (mem_greatest.mp mem).1
 /-- Transfer every candidate artifact together to one receiving view. The
 provider must establish reference completeness and resolution agreement
 on the certificate, including dependencies beyond the selected roots. -/

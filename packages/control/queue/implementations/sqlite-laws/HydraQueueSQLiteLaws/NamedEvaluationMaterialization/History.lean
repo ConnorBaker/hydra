@@ -26,7 +26,7 @@ open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Controller.ReportMaterialization
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (ReportAt)
-open Hydra.Protocol.EvaluationPages (Accepts Cursor Message)
+open Hydra.Protocol.EvaluationPages (Cursor)
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.WP Std.WP
 
@@ -37,20 +37,10 @@ local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Pairs" => List (Item ByteArray × Key)
 local notation "Seal" => Option (Journal.Terminal IetsJournal.TerminalOutcome)
-local notation "ParentPairs" => List (Item ByteArray × Key)
-local notation "Registry" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
-local notation "Rows" => List (ReportAt (Iets.Report × String))
 
 variable {ε : Type} {s t : World} {endpoint : Endpoint ε} {grant : RecordedGrant}
     {work : Descriptor} {registry : Writer} {journal : SQLite.Journal}
     {limits : Array Limit} {rules : Array Rule} {limit : Nat} {page : Batch}
-
-private theorem poll_fresh_raw {reader : Journal.Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome}
-    {pos : Checkpoint.Position} (polled : Remote.pollFresh reader work.attempt work.source pos.next pos.terminal limit s = .ok (.ok page) t) :
-    0 < limit ∧ ∃ raw, reader.readPage work.attempt pos.next limit s = .ok (.page raw) t ∧
-      Accepts ⟨work.attempt, work.source, pos.next, pos.terminal⟩ limit raw ∧
-      page = {raw with terminal := (Cursor.advance ⟨work.attempt, work.source, pos.next, pos.terminal⟩ raw).terminal} :=
-  Remote.Poll.fresh (before := ⟨work.attempt, work.source, pos.next, pos.terminal⟩) polled
 
 private theorem due_selected (limits : Array Limit) (grant : RecordedGrant) (work : Descriptor)
     {names : List (List String)} {earlier rest : List Row} {job : Iets.Job} {rule : Rule} {path : Option String} {line ordinal}
@@ -64,11 +54,20 @@ private theorem due_selected (limits : Array Limit) (grant : RecordedGrant) (wor
   simp only [demand, fresh, ↓reduceIte]; exact List.mem_map.mpr ⟨rule.output, Array.mem_toList_iff.mpr selected, rfl⟩
 
 variable {prior rows : SQLite.Rows} {n : Nat} {cause : IO.Error}
-    {pairs : Pairs} {items : List Pending} {lost : Option (Item ByteArray)}
+    {pairs : Pairs} {lost : Option (Item ByteArray)}
 
 /-- Translate evidence to the actual parent registry's request type. -/
 @[expose] public def submit (grant : RecordedGrant) (item : Pending) : Option (Item ByteArray) :=
   item.evidence.toOption.map (rekey grant item)
+
+/-- On the actual parent replies the partial translation is total and
+recovers the original request at every position. -/
+public theorem submit_produced (producer : Journal.Attempt) (source : ∀ p ∈ pairs, p.1.origin.attempt = parent grant) :
+    (pairs.map (produced producer)).filterMap (submit grant) = pairs.map Prod.fst := by
+  rw [List.filterMap_map, List.filterMap_eq_map_iff_forall_eq_some]
+  intro p h
+  obtain ⟨_, built, eq⟩ := produced_request (producer := producer) (source p h) rfl
+  simp only [Function.comp_apply, submit, built, Except.toOption, Option.map_some, eq]
 
 /-- Operational projection of a registration loop. The optional last call
 has no reply. Local evidence rejection issues no such call. -/
@@ -76,33 +75,26 @@ public inductive Pass (registry : Writer) (limits : Array Limit) (rules : Array 
     (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : World) :
     Bool → Pairs → Option (Item ByteArray) → Prop where
   /-- Every classified occurrence received a positive parent response. -/
-  | returned {items : List Pending} {pairs : Pairs}
+  | returned {pairs : Pairs}
       (done : Registered registry limits rules grant work prior rows s t)
-      (classified : Classified limits rules grant work prior rows items)
-      (calls : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
-      (count : pairs.length = items.length)
-      (requests : pairs.map Prod.fst = items.filterMap (submit grant)) :
+      (calls : Confirmed registry grant s pairs t)
+      (classified : Classified limits rules grant work prior rows (pairs.map (produced work.attempt))) :
       Pass registry limits rules grant work prior rows s t true pairs none
   /-- Classification reached the failing item after a confirmed prefix. -/
-  | interrupted {first : List Row} {earlier : List Pending} {pairs : Pairs}
-      {item : Pending} {rest : List Pending} {u : World} {cause : IO.Error}
+  | interrupted {first : List Row} {pairs : Pairs} {item : Pending} {rest : List Pending} {u : World} {cause : IO.Error}
       (failed : ∃ ordinal, Interrupted registry limits rules grant work prior rows s t ordinal cause)
       (through : first <+: rows.toList)
-      (classified : Classified limits rules grant work prior first.toArray (earlier ++ item :: rest))
-      (calls : Runtime.Rounds registry (fun _ _ => pure ()) s pairs u)
-      (count : pairs.length = earlier.length)
-      (requests : pairs.map Prod.fst = earlier.filterMap (submit grant))
+      (classified : Classified limits rules grant work prior first.toArray (pairs.map (produced work.attempt) ++ item :: rest))
+      (calls : Confirmed registry grant s pairs u)
       (stop : (∃ reason, item.evidence = .error reason ∧ cause = IO.userError reason ∧ u = t) ∨
         ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .error cause t) :
       Pass registry limits rules grant work prior rows s t false pairs (submit grant item)
   /-- Refused calls and classification failures leave no unanswered parent request. -/
-  | rejected {first : List Row} {earlier rest : List Pending} {pairs : Pairs} {u : World} {reason : Error}
+  | rejected {first : List Row} {rest : List Pending} {pairs : Pairs} {u : World} {reason : Error}
       (failed : Rejected registry limits rules grant work prior rows s t reason)
       (through : first <+: rows.toList)
-      (classified : Classified limits rules grant work prior first.toArray (earlier ++ rest))
-      (calls : Runtime.Rounds registry (fun _ _ => pure ()) s pairs u)
-      (count : pairs.length = earlier.length)
-      (requests : pairs.map Prod.fst = earlier.filterMap (submit grant))
+      (classified : Classified limits rules grant work prior first.toArray (pairs.map (produced work.attempt) ++ rest))
+      (calls : Confirmed registry grant s pairs u)
       (stop : Rejection registry grant rows first rest u t reason) :
       Pass registry limits rules grant work prior rows s t false pairs none
 
@@ -111,34 +103,31 @@ classification. Only the separate IO case admits a hidden registration. -/
 public theorem Rejected.pass {reason : Error}
     (failed : Rejected registry limits rules grant work prior rows s t reason) :
     ∃ pairs, Pass registry limits rules grant work prior rows s t false pairs none := by
-  obtain ⟨first, earlier, rest, u, through, classified, confirmed, stop⟩ := failed.requests
-  obtain ⟨ps, rounds, count, same⟩ := confirmed.parentRounds
-  exact ⟨ps, .rejected failed through classified rounds count same stop⟩
+  obtain ⟨_, _, _, _, through, classified, confirmed, stop⟩ := failed.requests
+  exact ⟨_, .rejected failed through classified confirmed stop⟩
 
 /-- Every attributed lost call occurs immediately after the confirmed
 calls. A local evidence failure leaves no parent operation to attribute. -/
 public theorem Pass.calls {complete : Bool} (pass : Pass registry limits rules grant work prior rows s t complete pairs lost) :
     ∃ v, Runtime.Rounds registry (fun _ _ => pure ()) s pairs v ∧ ∀ item, lost = some item → ∃ cause, registry.ensure item v = .error cause t := by
   cases pass with
-  | returned _ _ calls _ _ | rejected _ _ _ calls _ _ _ => exact ⟨_, calls, by intros; contradiction⟩
-  | interrupted _ _ _ calls _ _ stop =>
-    refine ⟨_, calls, fun item eq => ?_⟩
+  | returned _ calls _ | rejected _ _ _ calls _ => exact ⟨_, calls.1, by intros; contradiction⟩
+  | interrupted _ _ _ calls stop =>
+    refine ⟨_, calls.1, fun item eq => ?_⟩
     rcases stop with ⟨_, _, _⟩ | ⟨_, _, failed⟩ <;> simp [submit, Except.toOption, *] at eq
     subst item; exact ⟨_, failed⟩
 
 /-- Extract the actual parent calls before the registration error. -/
 public theorem Interrupted.pass (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
     ∃ pairs lost, Pass registry limits rules grant work prior rows s t false pairs lost := by
-  obtain ⟨first, row, later, earlier, item, rest, u, split, _, _, classified, confirmed, failure⟩ := failed.classified
-  obtain ⟨ps, rounds, count, same⟩ := confirmed.parentRounds
-  exact ⟨ps, _, .interrupted (first := first ++ [row]) ⟨n, failed⟩ ⟨later, by simp [split]⟩ classified rounds count same failure⟩
+  obtain ⟨first, row, later, _, _, _, _, split, _, _, classified, confirmed, failure⟩ := failed.requests
+  exact ⟨_, _, .interrupted (first := first ++ [row]) ⟨n, failed⟩ ⟨later, by simp [split]⟩ classified confirmed failure⟩
 
 /-- Extract the actual parent calls before any checkpoint reply. -/
 public theorem Registered.pass (done : Registered registry limits rules grant work prior rows s t) :
     ∃ pairs, Pass registry limits rules grant work prior rows s t true pairs none := by
-  obtain ⟨after, pairs, loop⟩ := done; obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
-  obtain ⟨ps, calls, count, same⟩ := (positive rounds).parentRounds
-  exact ⟨ps, .returned ⟨after, pairs, loop⟩ ⟨after, fold⟩ calls count same⟩
+  obtain ⟨_, calls, classified⟩ := done.receipts
+  exact ⟨_, .returned done calls classified⟩
 
 /-- Linearization evidence for a list of actual parent calls. Other clients
 may act before, between and after these operations. -/
@@ -172,38 +161,30 @@ public inductive Hidden : Option (Item ByteArray) → Pairs → Prop where
 
 variable {hidden : Pairs} {complete commit : Bool} {xs stream : List Row}
 
-private theorem classified_split {first : List Row} {earlier rest : List Pending} {xs : List Row}
-    (through : first <+: rows.toList)
-    (classified : Classified limits rules grant work prior first.toArray (earlier ++ rest))
-    (agree : ∀ r ∈ rows.toList, r.report.1.name ∈ prior.toList.map (·.report.1.name) ↔
-      r.report.1.name ∈ xs.map (·.report.1.name)) :
-    ∃ tail, (due limits rules grant work (xs.map (·.report.1.name)) rows.toList).filterMap (submit grant) =
-      earlier.filterMap (submit grant) ++ rest.filterMap (submit grant) ++ tail := by
-  obtain ⟨tail, eq⟩ := through
-  rw [← due_congr (fun r mem _ => agree r mem)]
-  have order := classified.exact; rw [List.toList_toArray] at order
-  exact ⟨_, by rw [← eq, due_append, ← order, List.filterMap_append, List.filterMap_append]⟩
-
+/-- An incomplete visit can account for only a prefix. At completion
+even the producer requests *before* evidence extraction agree exactly. -/
 public theorem Pass.requests (pass : Pass registry limits rules grant work prior rows s t complete pairs lost)
     (effect : Hidden lost hidden)
     (agree : ∀ r ∈ rows.toList, r.report.1.name ∈ prior.toList.map (·.report.1.name) ↔
       r.report.1.name ∈ xs.map (·.report.1.name)) :
     let items := due limits rules grant work (xs.map (·.report.1.name)) rows.toList
     (pairs ++ hidden).map Prod.fst <+: items.filterMap (submit grant) ∧
-      (complete = true → hidden = [] ∧ pairs.length = items.length ∧
-        pairs.map Prod.fst = items.filterMap (submit grant)) := by
-  dsimp only
+      (complete = true → hidden = [] ∧ pairs.map (produced work.attempt) = items) := by
+  dsimp only; rw [← due_congr (fun r mem _ => agree r mem)]
   cases pass with
-  | returned _ classified _ count requests =>
-    rw [← due_congr (fun r mem _ => agree r mem)]; cases effect
-    rw [← classified.exact, List.append_nil, requests]; exact ⟨List.prefix_rfl, fun _ => ⟨rfl, count, rfl⟩⟩
-  | @rejected first earlier rest _ _ _ _ through classified _ _ requests _ =>
-    cases effect; obtain ⟨tail, eq⟩ := classified_split through classified agree
-    exact ⟨by rw [eq, ← requests]; simp, by simp⟩
-  | @interrupted first earlier _ item rest _ _ _ through classified _ _ requests _ =>
-    obtain ⟨tail, eq⟩ := classified_split through classified agree
-    rw [eq, ← requests, List.map_append, List.filterMap_cons]
-    refine ⟨?_, by simp⟩; generalize submit grant item = last at *; cases effect <;> simp
+  | returned _ calls classified =>
+    cases effect
+    rw [← classified.exact, List.append_nil, submit_produced _ calls.2]; exact ⟨List.prefix_rfl, fun _ => ⟨rfl, rfl⟩⟩
+  | rejected _ through classified calls _ | interrupted _ through classified calls _ =>
+    obtain ⟨tail, eq⟩ := through
+    have order := classified.exact; rw [List.toList_toArray] at order
+    rw [← eq, due_append, ← order, List.filterMap_append, List.filterMap_append, submit_produced _ calls.2]
+    refine ⟨?_, by simp⟩
+    first
+    | cases effect; simp
+    | rw [List.map_append, List.filterMap_cons]
+      generalize submit grant _ = last at effect ⊢
+      cases effect <;> simp
 
 /-- The checkpoint linearization is separate from its acknowledgement.
 An interrupted registration authorizes no append. A crash before submission
@@ -228,7 +209,7 @@ private theorem poll_continuity {pos : Checkpoint.Position}
         pos.next pos.terminal limit s = .ok (.ok page) t) :
     page.reports.toList.map (·.ordinal) = List.range' pos.next page.reports.size ∧
     ∀ m, pos.terminal = some m → page.terminal = some m := by
-  obtain ⟨_, raw, _, valid, rfl⟩ := poll_fresh_raw polled
+  obtain ⟨_, raw, _, valid, rfl⟩ := Remote.Poll.fresh (before := ⟨work.attempt, work.source, pos.next, pos.terminal⟩) polled
   exact ⟨List.ext_getElem (by simp) fun i bound _ => by simpa using valid.contiguous ⟨i, by simpa using bound⟩,
     fun m previous => by simp [Cursor.advance, previous]⟩
 
@@ -286,10 +267,9 @@ public structure Recovered (limits : Array Limit) (rules : Array Rule) (grant : 
   ordinals : xs.map (·.ordinal) = List.range pos.next
   /-- Any retained seal describes this producer's count and outcome. -/
   marker : ∀ m, pos.terminal = some m → m = ⟨stream.length, outcome⟩
-  /-- Committed pages have exactly the ordered parent requests of one scan. -/
-  exactRequests : saved.map Prod.fst = requests limits rules grant work xs
-  /-- No occurrence disappeared through failed evidence construction. -/
-  count : saved.length = (due limits rules grant work [] xs).length
+  /-- Every occurrence is accounted for, including its producer evidence.
+  In particular no failed evidence construction could be skipped. -/
+  exact : saved.map (produced work.attempt) = due limits rules grant work [] xs
   /-- Each receipt on a committed page also appears in the list across attempts. -/
   returned : ∀ p ∈ saved, p ∈ all
   /-- Each represented positive call remains bound and cites a producer request. -/
@@ -310,12 +290,28 @@ public theorem History.recovered
         obtain ⟨tail, eq⟩ := source; rw [← eq, requests_append, requests_append]
         exact ⟨new p fresh, List.mem_append_left _ (List.mem_append_right _ (included.subset (List.mem_map.mpr ⟨p, fresh, rfl⟩)))⟩
     cases commit
-    · exact ⟨ih.prefixRows, ih.frontier, ih.ordinals, ih.marker, ih.exactRequests, ih.count, fun p h => List.mem_append_left _ (ih.returned p h), retained⟩
-    · obtain ⟨_, count, exactCalls⟩ := full (by cases write <;> rfl); simp only [↓reduceIte]
+    · exact ⟨ih.prefixRows, ih.frontier, ih.ordinals, ih.marker, ih.exact, fun p h => List.mem_append_left _ (ih.returned p h), retained⟩
+    · obtain ⟨_, exactCalls⟩ := full (by cases write <;> rfl); simp only [↓reduceIte]
       refine ⟨source, by simp [ih.frontier], by rw [List.map_append, ih.ordinals, (poll_continuity polled).1]; simpa [List.range_eq_range'] using List.range'_append (s := 0) (m := pos.next) (n := page.reports.size) (step := 1),
         fun m seen => by cases prev : pos.terminal with | none => exact authentic prev m seen | some old => cases ((poll_continuity polled).2 old prev).symm.trans seen; exact ih.marker _ prev,
-        by rw [List.map_append, ih.exactRequests, exactCalls, requests_append], by simp [due_append, ih.count, count],
+        by rw [List.map_append, ih.exact, exactCalls, due_append, List.nil_append],
         fun p h => (List.mem_append.mp h).elim (fun old => List.mem_append_left _ (ih.returned p old)) (fun fresh => List.mem_append_right _ (List.mem_append_left _ fresh)), retained⟩
+
+/-- The saved pair is also retained; its parent identity comes from that same history. -/
+private theorem Recovered.parent (ok : Recovered limits rules grant work stream outcome xs pos state all saved)
+    (p) (mem : p ∈ saved) : p.1.origin.attempt = parent grant := by
+  obtain ⟨item, _, h⟩ := List.mem_filterMap.mp (ok.retained p (ok.returned p mem)).2
+  obtain ⟨bytes, _, eq⟩ := Option.map_eq_some_iff.mp h
+  rw [← eq]; rfl
+
+/-- Committed pages have exactly the parent requests of one scan. -/
+public theorem Recovered.exactRequests (ok : Recovered limits rules grant work stream outcome xs pos state all saved) :
+    saved.map Prod.fst = requests limits rules grant work xs := by
+  rw [requests, ← ok.exact, submit_produced _ ok.parent]
+
+/-- Evidence extraction did not drop even one selected occurrence. -/
+public theorem Recovered.count (ok : Recovered limits rules grant work stream outcome xs pos state all saved) :
+    saved.length = (due limits rules grant work [] xs).length := by rw [← ok.exact, List.length_map]
 
 /-- No two receipts for the same parent origin in this history can
 disagree on the absolute citation ordinal, evidence or key. -/
@@ -340,14 +336,6 @@ public theorem History.drained (history : History sqlite ledger scope limits rul
   obtain ⟨rfl, rfl⟩ := ok.unique (ok.returned _ mem) h (congrArg (·.origin) same)
   exact ⟨mem, fun upper => state.ensure_replay upper _ _ known⟩
 
-private theorem supplied (count : (items.filterMap (submit grant)).length = items.length)
-    {item : Pending} (mem : item ∈ items) : ∃ bytes, item.evidence = .ok bytes := by
-  obtain ⟨left, right, rfl⟩ := List.mem_iff_append.mp mem
-  cases built : item.evidence with | ok bytes => exact ⟨bytes, rfl⟩ | error =>
-    have := List.length_filterMap_le (f := submit grant) (l := left)
-    have := List.length_filterMap_le (f := submit grant) (l := right)
-    simp [submit, built, Except.toOption] at count; omega
-
 /-- A first positive answer supplying a selected output already has
 its exact parent binding at any committed frontier covering the answer.
 Earlier diagnostics also occupy names. A seal is unnecessary. -/
@@ -359,25 +347,14 @@ public theorem History.first (history : History sqlite ledger scope limits rules
       (⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩, key) ∈ saved ∧
       recorded state ⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩ key := by
   have ok := history.recovered
-  let item : Pending := ⟨⟨work.attempt, rule.name, rule.output⟩, ordinal, build limits rules grant
-      ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, ordinal, rule.name, job⟩ rule.output⟩
-  have dueNow : item ∈ due limits rules grant work [] xs :=
-    due_selected limits grant work (names := []) found.symm (by simpa using fresh) chosen output
-  obtain ⟨bytes, built⟩ := supplied (grant := grant) (by
-    change (requests limits rules grant work xs).length = _; rw [← ok.exactRequests, List.length_map, ok.count]) dueNow
-  have present : rekey grant item bytes ∈ requests limits rules grant work xs :=
-    List.mem_filterMap.mpr ⟨item, dueNow, by simp [submit, built, Except.toOption]⟩
-  rw [← ok.exactRequests] at present; obtain ⟨⟨i, k⟩, mem, same⟩ := List.mem_map.mp present
-  change i = rekey grant item bytes at same; subst i
-  exact ⟨bytes, k, built, mem, (ok.retained _ (ok.returned _ mem)).1⟩
-
-private theorem returned_call
-    (calls : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
-    {i : Item ByteArray} {k : Key} (mem : (i, k) ∈ pairs) :
-    ∃ a b, registry.ensure i a = .ok (.registered k) b := by
-  induction calls with
-  | nil => simp at mem
-  | push _ receipt _ ih => exact (List.mem_append.mp mem).elim ih fun h => by cases List.mem_singleton.mp h; exact ⟨_, _, receipt⟩
+  have dueNow := due_selected limits grant work (names := []) found.symm (by simpa using fresh) chosen output
+  rw [← ok.exact] at dueNow
+  obtain ⟨p, mem, same⟩ := List.mem_map.mp dueNow
+  obtain ⟨_, built, eq⟩ := produced_request (ok.parent p mem) same
+  refine ⟨_, p.2, built, ?_⟩
+  have savedPair : (p.1, p.2) ∈ saved := mem
+  rw [← eq] at savedPair
+  exact ⟨savedPair, (ok.retained _ (ok.returned _ savedPair)).1⟩
 
 /-- Every receipt on a committed page came from a positive IO return
 before the append, even if the checkpoint acknowledgement was lost. -/
@@ -396,9 +373,9 @@ public theorem History.receipt
     cases commit; · exact ih mem
     rcases List.mem_append.mp mem with old | new; · exact ih old
     obtain rfl : complete = true := by cases write <;> rfl
-    cases pass with | returned registered _ calls _ _ =>
-      obtain ⟨u, v, reply⟩ := returned_call calls new
-      exact ⟨journal, _, _, _, _, _, _, u, v, _, opened, pinned, registered, calls, new, reply, write⟩
+    cases pass with | returned registered calls _ =>
+      obtain ⟨u, v, _, reply, _⟩ := calls.1.returned _ new
+      exact ⟨journal, _, _, _, _, _, _, u, v, _, opened, pinned, registered, calls.1, new, reply, write⟩
 
 section Readback
 
@@ -508,16 +485,15 @@ covered by one parent inventory, unless both lists are empty. -/
 private theorem SubmittedAs.snapshot {evidence : SQLite.Coverage}
     (submitted : SubmittedAs sqlite registrations journal registry limits rules grant work prior before page s t (.ok () u) evidence)
     (opened : Opened sqlite ledger journal) :
-    ∃ parents retained v, ReportMaterialization.Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
-      (∀ p ∈ parents, p.1.origin.attempt = parent grant) ∧
-      (parents.map (producerPair work.attempt)).map Prod.fst = due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList ∧
+    ∃ parents retained v, Confirmed registry grant s parents t ∧
+      parents.map (produced work.attempt) = due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList ∧
       evidence.fresh = .ok (parents.map encodeReceipt).toArray ∧ Saved sqlite ledger journal.scope grant before retained t v ∧
       (retained ++ (parents.map encodeReceipt).toArray = #[] ∨ ∃ observed w,
         Inventory sqlite registrations grant observed v w ∧ ∀ r ∈ retained ++ (parents.map encodeReceipt).toArray, r ∈ observed) := by
-  obtain ⟨parents, calls, source, selected, wrote, encoded, inventory⟩ := submitted.encoded
+  obtain ⟨parents, calls, selected, wrote, encoded, inventory⟩ := submitted.encoded
   obtain ⟨retained, fresh, v, saved, built, seen⟩ := opened.coverage (page := page) wrote
   cases Except.ok.inj (built.symm.trans encoded)
-  exact ⟨_, _, _, calls, source, selected, encoded, saved,
+  exact ⟨_, _, _, calls, selected, encoded, saved,
     seen.imp_right fun ⟨observed, w, read, covered⟩ => ⟨observed, w, inventory _ _ _ read, covered⟩⟩
 
 end Readback
@@ -591,7 +567,7 @@ private theorem ReceiptOrigin.at_poll {intent : SelectedIntent} {prefixRows : Li
   have atRow : page.reports.toList[before.length]? = some row := by rw [sameRows, List.getElem?_append_right (Nat.le_refl _)]; simp
   have ord := congrArg (·[before.length]?) (poll_continuity polled).1
   rw [List.getElem?_map, atRow, List.getElem?_range' (by simpa using (List.getElem?_eq_some_iff.mp atRow).choose)] at ord
-  obtain ⟨_, raw, read, _, rfl⟩ := poll_fresh_raw polled
+  obtain ⟨_, raw, read, _, rfl⟩ := Remote.Poll.fresh (before := ⟨work.attempt, work.source, pos.next, pos.terminal⟩) polled
   obtain ⟨tail, covers⟩ := authentic raw read
   have split : stream = (prefixRows ++ before) ++ row :: (after ++ tail) := by
     rw [← covers, show raw.reports.toList = before ++ row :: after by simpa using sameRows]; simp [List.append_assoc]
@@ -641,7 +617,9 @@ public theorem History.polled_origin
       (of_projected ((pass.requests effect (lookup.agrees opened read bounds)).1.subset
         (List.mem_map.mpr ⟨(intent, key), current, rfl⟩))).at_poll
         polled previous.recovered.frontier (fun _ _ => Iff.rfl) fun raw result => by
-          obtain ⟨_, _, got, _, rfl⟩ := poll_fresh_raw polled; rw [result] at got; cases got; exact source
+          obtain ⟨_, _, got, _, rfl⟩ := Remote.Poll.fresh
+            (before := ⟨work.attempt, work.source, pos.next, pos.terminal⟩) polled
+          rw [result] at got; cases got; exact source
     exact ⟨ε, endpoint, journal, pos, limit, b, c, page, raw, row, index, polled, readPage, atRaw,
       atStream, ordinal, name, first, opened, pinned,
       ⟨registry, prior, s, t, complete, pairs, lost, _, read, pass, effect, current⟩, supplies⟩

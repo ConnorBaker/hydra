@@ -86,14 +86,11 @@ private theorem ready_cycle_accepts (state : S) (call : Call) (contact : Contact
     ∃ assignment, Accepted (cycle limit charge authorize eligible state contact) call assignment := by
   obtain ⟨admissible, assignment, assigned⟩ := ready
   have fits := (state.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mpr admissible
-  have compared : (state.authority.completion.grant call.key call.operation call.request).1 = .recorded (.granted assignment) := by
-    simpa [assigned] using congrArg Prod.fst (state.authority.completion.fresh_grant_refines call.key call.operation call.request fresh)
-  have record : (state.authority.completion.grant call.key call.operation call.request).2.records (call.key, call.operation) = some ⟨call.request, .granted assignment⟩ := by
-    simpa [assigned] using state.authority.completion.fresh_grant_record call.key call.operation call.request fresh
   have unrecorded : state.authority.completion.records (call.key, call.operation) = none := fresh
+  have record := state.authority.completion.fresh_grant_record call.key call.operation call.request fresh
   refine ⟨assignment, ?_⟩
   cases contact <;> first | contradiction | simp [cycle, pending, GrantProposal.State.retry, ReservedGrant.State.reserveGrant,
-    unrecorded, fits, compared, Accepted, State.record, record, GrantProposal.State.advance]
+    unrecorded, fits, assigned, Accepted, State.record, record, GrantProposal.State.advance]
 
 /-- Once recorded, the receipt survives retries even if capacity and current
 assignment have changed. -/

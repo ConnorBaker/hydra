@@ -57,11 +57,16 @@ public inductive Result where
 public abbrev Record (Claimant Descriptor : Type*) :=
   WithReceipts.Record (Request Claimant Descriptor) Receipt
 
+/-- Check the claimant first. With that equality in hand only expectation
+and descriptor remain to decide equality of the entire request. -/
 @[expose] public def Record.classify {Claimant Descriptor : Type*} [DecidableEq Claimant] [DecidableEq Descriptor]
     (record : Record Claimant Descriptor) (request : Request Claimant Descriptor) : Result :=
-  if request.claimant ≠ record.request.claimant then .claimantMismatch
-  else if request = record.request then .recorded record.receipt
-  else .conflict
+  if same : request.claimant = record.request.claimant then
+    letI : Decidable (request = record.request) := decidable_of_iff
+      (request.expected = record.request.expected ∧ request.descriptor = record.request.descriptor)
+      ((and_iff_right same).symm.trans (Request.mk.injEq ..).symm.to_iff)
+    if request = record.request then .recorded record.receipt else .conflict
+  else .claimantMismatch
 
 /-- The immutable information needed to submit an eligible assignment. -/
 public structure Dispatch (OperationId Claimant Descriptor : Type*) where
@@ -152,13 +157,8 @@ variable {Op Claimant Work Decision : Type*} {s : State Op Claimant Work Decisio
 
 public theorem currentRecord_eq_some {op : Op} {row : Record Claimant Work} :
     s.currentRecord k = some (op, row) ↔ s.latest k = some op ∧ s.records (k, op) = some row := by
-  constructor
-  · unfold currentRecord; split
-    · nofun
-    · rename_i id latest
-      cases stored : s.records (k, id) <;> simp
-      rintro rfl rfl; exact ⟨latest, stored⟩
-  · rintro ⟨latest, stored⟩; simp [currentRecord, latest, stored]
+  cases latest : s.latest k <;> simp [currentRecord, latest, Option.map_eq_some_iff]
+  grind
 
 /-- Dispatch eligibility identifies the current operation and its exact original terms. -/
 public theorem pending_iff_record :
@@ -250,11 +250,8 @@ public theorem record_of_lookup {state : State OperationId Claimant Descriptor O
     state.records (key, op) = some ⟨req, receipt⟩ := by
   obtain ⟨⟨_, _⟩, found, classified⟩ := Option.map_eq_some_iff.mp seen
   unfold Record.classify at classified
-  split at classified
-  · contradiction
-  · split at classified
-    · cases classified; exact ‹req = _› ▸ found
-    · contradiction
+  split_ifs at classified
+  cases classified; exact ‹req = _› ▸ found
 
 /-- A known operation has the same lookup and replay result. A replay of that
 operation leaves the state unchanged. -/
@@ -263,8 +260,8 @@ public theorem lookupGrantReceipt_agrees_with_replay
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) {result : Result}
     (observed : state.lookupGrantReceipt key operation request = some result) :
     state.grant key operation request = (result, state) := by
-  cases stored : state.records (key, operation) <;> simp [lookupGrantReceipt, stored] at observed
-  simp [grant, stored, observed]
+  obtain ⟨_, found, rfl⟩ := Option.map_eq_some_iff.mp observed
+  simp [grant, found]
 
 /-- On first use the receipt and authority state agree with compare-and-assign. -/
 public theorem fresh_grant_refines (state : State OperationId Claimant Descriptor Outcome)
@@ -274,6 +271,15 @@ public theorem fresh_grant_refines (state : State OperationId Claimant Descripto
     let granted := state.grant key operation request
     (granted.1, granted.2.authority) = (.recorded (assigned.1.elim .rejected .granted), assigned.2) := by
   simp [grant, fresh, remember]
+
+/-- Comparison or replay cannot change even an empty slot at another address. -/
+public theorem records_other (state : State OperationId Claimant Descriptor Outcome) (key : Key)
+    (operation : OperationId) (request : Request Claimant Descriptor) {other : Key × OperationId}
+    (distinct : other ≠ (key, operation)) :
+    (state.grant key operation request).2.records other = state.records other := by
+  unfold grant; split
+  · exact ite_eq_right distinct
+  · rfl
 
 /-- A fresh operation durably records the exact request and its first
 comparison result, including a refused comparison. -/
@@ -296,19 +302,15 @@ public theorem lookupGrantReceipt_new_grant
     committed.1 = .recorded (.granted assignment) ∧
       committed.2.lookupGrantReceipt key operation request = some (.recorded (.granted assignment)) := by
   have fresh := (state.lookupGrantReceipt_eq_none_iff key operation request).mp missing
-  have receipt := congrArg Prod.fst (state.fresh_grant_refines key operation request fresh)
-  have stored := state.fresh_grant_record key operation request fresh
-  simp only [assigned, Option.elim_some] at receipt stored
-  exact ⟨receipt,
-    (state.grant key operation request).2.lookupGrantReceipt_recorded key operation request
-      (.granted assignment) stored⟩
+  simp [grant, fresh, remember, assigned, lookupGrantReceipt, WithReceipts.updateKey, Record.classify]
 
 /-- The same claimant and request recover the original receipt without a transition. -/
 public theorem replay (state : State OperationId Claimant Descriptor Outcome) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
     (recorded : state.records (key, operation) = some ⟨request, receipt⟩) :
-    state.grant key operation request = (.recorded receipt, state) := by
-  simp [grant, recorded, Record.classify]
+    state.grant key operation request = (.recorded receipt, state) :=
+  state.lookupGrantReceipt_agrees_with_replay key operation request
+    (state.lookupGrantReceipt_recorded key operation request receipt recorded)
 
 /-- The owner cannot reuse an operation identity with a different expectation or descriptor. -/
 public theorem conflict (state : State OperationId Claimant Descriptor Outcome) (key : Key)

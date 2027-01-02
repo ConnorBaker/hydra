@@ -32,28 +32,29 @@ private structure Producer where
   suppliedSource : IO.Ref ByteArray
 
 private def resolver (authority : String) (producer : Producer) : DurableEvaluator.Resolver ByteArray where
-  available := fun receipt => receipt.scope == scope && receipt.binding.producer.authority == some authority
-  connect := fun receipt => do
-    let source := receipt.binding.producer.reportSource
-    let evaluator : DurableEvaluator Row Row Unit (Array String) ByteArray := {
-      source
-      reader := ⟨fun attempt start limit => do
-        unless (← producer.attempt.get) == some attempt do return .unknown
-        let owned := if ← producer.sealed.get then rows else rows.extract 0 1
-        let terminal := if ← producer.sealed.get then some ⟨rows.size, .failed "typed producer exited"⟩ else none
-        if owned.size < start then return .offsetAhead owned.size
-        return .page ⟨attempt, ← producer.suppliedSource.get, start,
-          (owned.extract start (start + limit)).mapIdx (fun offset row => ⟨start + offset, row⟩), terminal⟩⟩
-      interpret := fun row => (row.name, .ok row)
-      observeJob := Row.targets
-      outputs := Row.targets
-      evidence := fun report output =>
-        s!"{report.source.effectiveInputs}/{report.job.receipt}/{output}".toUTF8
-      start := do
-        producer.starts.modify (· + 1)
-        producer.attempt.set (some receipt.attempt)
-    }
-    return DurableEvaluator.session receipt evaluator
+  resolve receipt :=
+    let eligible := receipt.scope == scope && receipt.binding.producer.authority == some authority
+    (eligible, do
+      let source := receipt.binding.producer.reportSource
+      let evaluator : DurableEvaluator Row Row Unit (Array String) ByteArray := {
+        source
+        reader := ⟨fun attempt start limit => do
+          unless (← producer.attempt.get) == some attempt do return .unknown
+          let owned := if ← producer.sealed.get then rows else rows.extract 0 1
+          let terminal := if ← producer.sealed.get then some ⟨rows.size, .failed "typed producer exited"⟩ else none
+          if owned.size < start then return .offsetAhead owned.size
+          return .page ⟨attempt, ← producer.suppliedSource.get, start,
+            (owned.extract start (start + limit)).mapIdx (fun offset row => ⟨start + offset, row⟩), terminal⟩⟩
+        interpret := fun row => (row.name, .ok row)
+        observeJob := Row.targets
+        outputs := Row.targets
+        evidence := fun report output =>
+          s!"{report.source.effectiveInputs}/{report.job.receipt}/{output}".toUTF8
+        start := do
+          producer.starts.modify (· + 1)
+          producer.attempt.set (some receipt.attempt)
+      }
+      return DurableEvaluator.session receipt evaluator)
 
 -- The same diagnostic can follow an ordinary begin or an atomic prelaunch
 -- decision. The web observation is identical. Only the receipts differ.
@@ -189,7 +190,7 @@ def main (args : List String) : IO Unit := do
   unless (← resolved.get) == 1 && fresh.attempt != original.attempt &&
       fresh.binding.producer.authority == some "second" && fresh.binding.source == changed.source do
     throw (IO.userError "fresh registration failed to bind the updated provider")
-  let stale : DurableEvaluator.Resolver ByteArray := ⟨fun _ => true, fun _ => pure retry⟩
+  let stale : DurableEvaluator.Resolver ByteArray := ⟨fun _ => (true, pure retry)⟩
   if (← (stale.open fresh).toBaseIO).isOk then
     throw (IO.userError "a stale session supplied another attempt")
   -- A separate registry can assign the very same attempt and input

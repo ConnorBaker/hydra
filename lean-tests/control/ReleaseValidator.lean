@@ -251,6 +251,14 @@ def rewritten : Release.Seal :=
 #guard (Joint.validate single renumbered
   (Release.confirmed renumbered approved cut (fun _ => some rewritten))).map Prod.fst == [first]
 
+-- A first match on key alone can hide the right receipt later in a
+-- different batch. No invalid earlier match may replace that receipt.
+private def badReceipt : Receipt := {receipt lib 1 with artifact := "other"}
+private def earlier := {full with batches := ⟨"registry", [badReceipt]⟩ :: full.batches}
+#guard choose expected earlier first x == some (receipt lib 1)
+#guard (choose expected {earlier with batches := earlier.batches.take 1} first x).isNone
+#guard (choose expected {earlier with batches := []} first x).isNone
+
 -- A missing seal for the preferred candidate keeps the exact later
 -- request open and permits both earlier ties. Restoring that seal leaves
 -- the earlier revision discharged even though it loses the ranking.
@@ -291,6 +299,15 @@ def reversed : Release.Assembly := { assembly with
 #guard (replay { assembly with batches := [] }).isNone
 #guard replay assembly full (fun _ _ => false) == some []
 #guard replay assembly full (fun _ _ => true) == some [(later, [(x, 5), (y, 6)])]
+
+-- Even a losing candidate must have an answer if it passed the ordinary
+-- joint check. Skipped candidates need no citation. An adverse answer is
+-- a known negative, not an unavailable assembly.
+private def missingFirst : Release.Read := fun a => if a == first then none else original a
+#guard (replay reversed full (fun _ _ => true) missingFirst).isNone
+#guard replay reversed full (fun a _ => a != first) missingFirst == some [(later, [(x, 5), (y, 6)])]
+#guard replay reversed full (fun _ _ => false) (fun _ => none) == some []
+#guard replay {reversed with batches := reversed.batches ++ reversed.batches} == replay assembly
 
 -- Keep both ranks, every receipt and every address. Removing just the
 -- library edge leaves a locally closed receiver but breaks agreement.

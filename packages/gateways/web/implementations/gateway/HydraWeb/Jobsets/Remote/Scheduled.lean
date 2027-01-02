@@ -34,9 +34,23 @@ def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
 abbrev EvaluationRead := Except IO.Error
   (DurableEvaluator.Session ByteArray × Except Remote.Error DurableEvaluation)
 
+/-- Require one occurrence of the winner before asking that observer to
+check the retained authority and open the receipt. The expected source remains
+an independent check even when successor routing is disabled. -/
+@[expose] def RemoteEvaluator.openObserver (routes : Array RemoteEvaluator) (winner : String)
+    (run : DurableReceipt) (attempt : Option Journal.Attempt) (source : Option ByteArray)
+    (successor : Bool) (limit : Nat) (expectedSource : Option ByteArray) : IO (DurableEvaluator.Session ByteArray) :=
+  let claims := routes.filter (·.authority == winner)
+  if h : claims.size = 1 then
+    let route := claims[0]
+    let resolver := IetsDurableEvaluator.observer route.authority route.endpoint winner
+      (fun job _ => WorkEvidence.encode job.drvPath job.outputs) limit attempt source successor
+    resolver.openAt run expectedSource
+  else throw (IO.userError "The retained evaluator authority is unavailable")
+
 /-- A scheduled read that also resolves an optional successor attempt and source
 for assignment-positive grants without altering ordinary assignment-zero reads. -/
-@[expose] public def RemoteEvaluator.inspectAttemptWith (routes : Array RemoteEvaluator)
+@[expose] public def RemoteEvaluator.inspectAttempt (routes : Array RemoteEvaluator)
     (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
     (attempt : DurableReceipt → IO (Option Journal.Attempt))
     (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes)
@@ -46,26 +60,12 @@ for assignment-positive grants without altering ordinary assignment-zero reads. 
   let some (grant, rows) ← assignment run | return none
   let targetAttempt ← attempt run
   let targetSource ← producerSource run
-  let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
-    if !allowSuccessor || (targetAttempt.isNone && targetSource.isNone && grant.assignment == 0) then
-      IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
-        (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
-    else
-      IetsDurableEvaluator.observerAt route.authority route.endpoint grant.authority
-        targetAttempt targetSource (grant.assignment > 0)
-        (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
   let result ← (do
-    let session ← resolver.openAt run targetSource
+    let session ← RemoteEvaluator.openObserver routes grant.authority run
+      (if allowSuccessor then targetAttempt else none) (if allowSuccessor then targetSource else none)
+      (allowSuccessor && grant.assignment > 0) reconstructionBytes targetSource
     return (session, ← session.observe)).toBaseIO
   return some (grant, rows, result)
-
-@[expose] public def RemoteEvaluator.inspectAttempt (routes : Array RemoteEvaluator)
-    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
-    (attempt : DurableReceipt → IO (Option Journal.Attempt))
-    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes)
-    (producerSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none) :
-    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) :=
-  RemoteEvaluator.inspectAttemptWith routes assignment attempt run reconstructionBytes producerSource true
 
 /-- A scheduled read is a pull, never a start request. Resolve only after
 grant recovery and report citation checks have both succeeded. -/
@@ -73,7 +73,7 @@ grant recovery and report citation checks have both succeeded. -/
     (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
     (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
     IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) :=
-  RemoteEvaluator.inspectAttemptWith routes assignment (fun _ => pure none) run reconstructionBytes
+  RemoteEvaluator.inspectAttempt routes assignment (fun _ => pure none) run reconstructionBytes
     (allowSuccessor := false)
 
 @[expose] public def classifyEvaluation (result : EvaluationRead) :
@@ -146,28 +146,6 @@ publication supplies its own path independently of historical success. -/
       worker := previous.bind (·.worker)
       publication := checked.map Prod.fst }
 
-@[expose] public def RemoteService.readUnreserved (service : RemoteService) (observed : Option RunObservation)
-    (intent : SelectedIntent) (key : Key) : IO Build := do
-  let evidence ← WorkEvidence.decode intent
-  let localWork := observed.bind (fun run => run.builds[buildKey key]?)
-  let job : Iets.Job := ⟨evidence.derivationPath, evidence.outputs⟩
-  let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
-  let (history, source) ←
-    if let some worker := service.stores.worker then do
-      let (history, result, publication) ← worker.observePublication key job selection.output
-      pure (history, DirectResult.native result publication)
-    else if let some shared := service.stores.shared then do
-      let (_, store) ← service.dispatcher
-      let (history, winner) ← SharedResult.observe shared key (sharedWork store intent evidence)
-      pure (history, .shared winner)
-    else do
-      match service.stores.publication with
-      | some gateway =>
-        let (history, publication) ← gateway.read key
-        pure (history, .retained publication)
-      | none => pure (← service.stores.completion.read key, .ordinary)
-  return directBuild selection job history (localWork.any (·.active)) (localWork.bind (·.result)) source
-
 @[expose] public def scheduledBuild (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
     (started : Nat) (intent : SelectedIntent) (key : Key)
     (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) : IO NamedPublication.Pending := do
@@ -200,14 +178,6 @@ publication supplies its own path independently of historical success. -/
       else "The scheduler reports an assignment. Execution is unconfirmed.")
     return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath
       evidence.outputs (some diagnostic)) }
-
-@[expose] public def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
-    (intent : SelectedIntent) (key : Key) (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) :
-    IO NamedPublication.Pending := do
-  if let some scheduled := service.scheduled then
-    return ← scheduledBuild scheduled service.namedPublication started intent key context
-  let build ← service.readUnreserved observed intent key
-  return { finish := fun _ => pure build }
 
 @[expose] public def readNative (worker : NativeWorker.Observer) (observed : Option RunObservation)
     (row : SelectedIntent × Key) : IO NativeFamily.Row := do
@@ -248,7 +218,7 @@ publication supplies its own path independently of historical success. -/
     (evaluation : EvaluationStatus)
     (marker : Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray))
     (observed : Option RunObservation) (selected : Array (SelectedIntent × Key))
-    (pending : Array NamedPublication.Pending) (observer : Option NamedPublication.Observer) :
+    (display : EvaluationStatus → DurableEvaluator.Accounting → IO (DurableService.Displayed receipt)) :
     IO (DurableService.Displayed receipt) := do
   let sharded := receipt.binding.producer.shards.isSome
   let evaluation := if sharded && evaluation.status == .pending then
@@ -263,8 +233,7 @@ publication supplies its own path independently of historical success. -/
       | some (terminal, session), none =>
         readAccounting accounts recovery receipt grant session terminal selected
       | none, message => pure (.pending message)
-  let accounting ← calcAccounting
-  finalizePendingBuilds receipt evaluation accounting observed pending observer
+  display evaluation (← calcAccounting)
 
 @[expose, reducible] def finishAbandoned (receipt : DurableReceipt)
     (abandonedStatus : EvaluationStatus) (observed : Option RunObservation)
@@ -295,7 +264,8 @@ publication supplies its own path independently of historical success. -/
         return ← finalizePendingBuilds receipt settledStatus
           (.pending (some "Evaluator journal offline; terminal status read from evaluator ledger"))
           observed pending observer
-  finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+  finishRun accounts recovery receipt grant evaluation marker observed selected fun status accounting =>
+    finalizePendingBuilds receipt status accounting observed pending observer
 
 @[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
     (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
@@ -312,55 +282,67 @@ publication supplies its own path independently of historical success. -/
     IO (DurableService.Displayed receipt) :=
   readScheduledRunWith routes reconstructionBytes scheduled observer accounts recovery observed receipt true
 
-@[expose, reducible] def readUnscheduledPending (service : RemoteService)
-    (observed : Option RunObservation) (receipt : DurableReceipt)
-    (selected : Array (SelectedIntent × Key)) (started : Nat)
-    (grant : Option NamedQueue.EvaluationGrant) : IO (Array NamedPublication.Pending) :=
-  match service.stores.reservedPublication with
-  | none => match service.scheduled, service.stores.worker with
-    | none, some worker => do
-      let rows ← selected.mapM (readNative worker observed)
-      let withheld ← NativeFamily.unavailable worker.destination receipt.binding.selections rows
-      pure (rows.map fun row => { finish := fun _ => pure (NativeFamily.display withheld row.build) })
-    | _, _ => selected.mapM fun (intent, key) =>
-      service.readBuild observed started intent key (grant.map (receipt, ·))
-  | some reserved => do
-    let (_, store) ← service.dispatcher
-    let requests ← selected.mapM fun (intent, key) => do
-      let evidence ← WorkEvidence.decode intent
-      let localWork := observed.bind (fun run => run.builds[buildKey key]?)
-      return ({
-        key, work := sharedWork store intent evidence, outputs := evidence.outputs
-        active := localWork.any (·.active), cached := localWork.bind (·.result) } : Publication.Request)
-    let builds ← reserved.destination.readSelected reserved.pool receipt.binding.selections requests
-    pure (builds.map fun build => { finish := fun _ => pure build })
+/-- A scalar decision is complete when read. Select its authority once for
+all rows; decoding still precedes each request, including dispatch lookup. -/
+@[expose, inline] def readScalar (observed : Option RunObservation)
+    (read : SelectedIntent → Key → WorkEvidence → IO (Hydra.Completion.Observation × DirectResult))
+    (row : SelectedIntent × Key) : IO Build := do
+  let (intent, key) := row
+  let evidence ← WorkEvidence.decode intent
+  let localWork := observed.bind (fun run => run.builds[buildKey key]?)
+  let (history, source) ← read intent key evidence
+  return directBuild ⟨intent.origin.name, intent.origin.selection⟩ ⟨evidence.derivationPath, evidence.outputs⟩
+    history (localWork.any (·.active)) (localWork.bind (·.result)) source
 
-@[expose] public def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
-    IO (DurableService.Displayed receipt) := do
+@[expose] def Publication.requestFor (store : String) (observed : Option RunObservation)
+    (row : SelectedIntent × Key) : IO Publication.Request := do
+  let evidence ← WorkEvidence.decode row.1
+  let localWork := observed.bind (fun run => run.builds[buildKey row.2]?)
+  return { key := row.2, work := sharedWork store row.1 evidence, outputs := evidence.outputs
+           active := localWork.any (·.active), cached := localWork.bind (·.result) }
+
+@[expose] def readDirect (backend : RealizationBackend) (completion : Hydra.Completion.GuardedStore)
+    (dispatcher : IO (Runtime × String)) (observed : Option RunObservation)
+    (receipt : DurableReceipt) (selected : Array (SelectedIntent × Key)) : IO (Array Build) :=
+  match backend with
+  | .native worker _ => do
+    let rows ← selected.mapM (readNative worker observed)
+    let withheld ← NativeFamily.unavailable worker.destination receipt.binding.selections rows
+    return rows.map fun row => NativeFamily.display withheld row.build
+  | .reservedRetained reserved => do
+    let (_, store) ← dispatcher
+    let requests ← selected.mapM (Publication.requestFor store observed)
+    reserved.destination.readSelected reserved.pool receipt.binding.selections requests
+  | .ordinary => selected.mapM (readScalar observed fun _ key _ => do
+      return (← completion.read key, .ordinary))
+  | .shared pool => selected.mapM (readScalar observed fun intent key evidence => do
+      let (_, store) ← dispatcher
+      let (history, winner) ← SharedResult.observe pool key (sharedWork store intent evidence)
+      return (history, .shared winner))
+  | .retained gateway => selected.mapM (readScalar observed fun _ key _ => do
+      let (history, publication) ← gateway.read key
+      return (history, .retained publication))
+
+@[expose] public def RemoteService.readRun (service : RemoteService) (historical : Bool)
+    (receipt : DurableReceipt) : IO (DurableService.Displayed receipt) := do
   let observed ← service.observations.atomically do
     return ((← get)[receipt.scope]?).filter (·.attempt == receipt.attempt)
-  match service.scheduled, service.stores.reservedPublication with
-  | some scheduled, none =>
+  match service.reader with
+  | .scheduled scheduled publication =>
     let routes := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
-    readScheduledRun routes service.remote.reconstructionBytes scheduled service.namedPublication
+    readScheduledRun routes service.remote.reconstructionBytes scheduled (if historical then publication else none)
       service.accounting service.recovery observed receipt
-  | _, _ =>
-    let (grant, selected, evaluation, marker) ← match service.scheduled with
-      | none => do
-        let (evaluation, marker) ← service.evaluation receipt
-        let selected := (← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt)
-        pure (none, selected, evaluation, marker)
-      | some scheduled =>
-        let routes := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
-        let found ← RemoteEvaluator.inspect routes scheduled.evaluation receipt service.remote.reconstructionBytes
-        pure (classifyScheduled found)
-    let started ← IO.monoMsNow
-    let pending ← readUnscheduledPending service observed receipt selected started grant
-    if let some scheduled := service.scheduled then
-      if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
-        return ← finishAbandoned receipt abandonedStatus observed pending service.namedPublication
-    finishRun service.accounting service.recovery receipt grant evaluation marker observed selected
-      pending (service.scheduled.bind fun _ => service.namedPublication)
+  | .direct backend _ =>
+    let (evaluation, marker) ← service.evaluation receipt
+    let selected := (← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt)
+    -- Keep the observation cuts around the build and report reads. Direct
+    -- rows have no deferred diagnostics or receiving budget to spend.
+    let _ ← IO.monoMsNow
+    let builds ← readDirect backend service.stores.completion service.dispatcher observed receipt selected
+    finishRun service.accounting service.recovery receipt none
+        evaluation marker observed selected fun status accounting => do
+      let _ ← IO.monoMsNow
+      return displayRun receipt status builds accounting (observed.bind (·.message))
 
 -- A retained run link allows an explicit detail read without probing
 -- every worker or evaluator to serve the overview.
@@ -369,8 +351,8 @@ def RemoteService.steps (service : RemoteService) : IO (Array StepSummary) := do
   return (← service.list).map Summary.registrationSteps
 
 def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
-  -- Only the historical run route requests a receiver observation.
-  service.durable.readDetail service.targets service.withoutNamedPublication.readRun
+  -- Only the historical run route requests a named receiver observation.
+  service.durable.readDetail service.targets (service.readRun false)
 
 end Hydra.Web.Jobsets
 

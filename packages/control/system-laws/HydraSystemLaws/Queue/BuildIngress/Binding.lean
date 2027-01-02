@@ -274,21 +274,10 @@ public theorem Snapshot.confirmed {S : Storage} {allows : Key → Identity → S
 
 section Grant
 
-private theorem at_offer {g : Grant} {reads : List Output} {offers : Array Offer}
-    (aligned : reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1))
-    (hit : ((), g.operation, some (.recorded (.granted g.assignment))) ∈ reads) :
-    ∃ p ∈ offers, p.operation = g.operation ∧ ∃ i : Nat, offers[i]? = some p ∧
-      reads[i]? = some ((), g.operation, some (GrantRecovery.Result.recorded (.granted g.assignment))) := by
-  obtain ⟨i, hi, same⟩ := List.mem_iff_getElem.mp hit
-  have eq := congrArg (·[i]?) aligned; simp [List.getElem?_eq_getElem hi, same] at eq
-  cases ho : offers[i]? <;> simp [ho] at eq
-  exact ⟨_, Array.mem_of_getElem? ho, by simpa [requestFor] using eq, i, ho,
-    (List.getElem?_eq_getElem hi).trans (congrArg some same)⟩
-
 /-- The frozen placements and their complete decision page in one Observe call. -/
 public def DecisionPage (config : S.Config) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
-    (entry : Authorized.Entry) (g : Option Grant) (offers : Array Offer) (reads : List Output)
+    (entry : Authorized.Entry) (g : Option Grant) (offers : Array Offer) (reads : Receipts offers)
     (a b : World) : Prop :=
   ∃ db targets mid json,
     S.Configured config scope service db targets ∧
@@ -299,7 +288,7 @@ public def DecisionPage (config : S.Config) (scope : Scope) (service : Service)
 /-- The page including a winning grant. -/
 public def GrantPage (config : S.Config) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
-    (entry : Authorized.Entry) (g : Grant) (offers : Array Offer) (reads : List Output)
+    (entry : Authorized.Entry) (g : Grant) (offers : Array Offer) (reads : Receipts offers)
     (a b : World) : Prop :=
   DecisionPage S config scope service id build key bytes entry (some g) offers reads a b
 
@@ -308,24 +297,22 @@ invocation. -/
 public def Compared (config : S.Config) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
     (entry : Authorized.Entry) (g : Grant) (p : Offer) (a b : World) : Prop :=
-  ∃ offers reads, ∃ i : Nat,
+  ∃ (offers : Array Offer) (reads : Receipts offers) (i : Fin offers.size),
     GrantPage S config scope service id build key bytes entry g offers reads a b ∧
-    offers[i]? = some p ∧
-    reads[i]? = some ((), g.operation, some (GrantRecovery.Result.recorded (.granted g.assignment)))
+    offers[i] = p ∧ p.operation = g.operation ∧ reads[i] = some (.recorded (.granted g.assignment))
 
 /-- The winning row names the claimant of the very offer whose indexed
 receipt matched, even when a different claimant holds another assignment. -/
 public theorem Compared.claimant {S : Storage} {config : S.Config}
     {scope : Scope} {service : Service} {id : Identity} {build : Build} {key : Key}
     {bytes : ByteArray} {entry : Authorized.Entry} {g : Grant} {p : Offer} {a b : World}
-    (comparison : Compared S config scope service id build key bytes entry g p a b)
-    (operation : p.operation = g.operation) :
+    (comparison : Compared S config scope service id build key bytes entry g p a b) :
     ∃ offers reads, GrantPage S config scope service id build key bytes entry g offers reads a b ∧
       p ∈ offers ∧ S.WinnerRow offers key entry g p := by
-  obtain ⟨offers, reads, i, page, indexed, _⟩ := comparison
-  have mem := Array.mem_of_getElem? indexed
+  obtain ⟨offers, reads, i, page, indexed, operation, _⟩ := comparison
+  have mem := Array.mem_of_getElem indexed
   have ⟨_, _, _, _, _, _, _, _, ran⟩ := page
-  exact ⟨offers, reads, page, mem, (S.singleton_page_some ran).2.2 p mem operation⟩
+  exact ⟨offers, reads, page, mem, (S.singleton_page_some ran).2 p mem operation⟩
 
 /-- Every registered observation, including an unassigned one, reads the
 decision and all indexed comparisons in one decision-page transaction. -/
@@ -339,7 +326,8 @@ public theorem decision_read {config : S.Config} {scope : Scope} {service : Serv
       DecisionPage S config scope service id build key bytes entry g offers reads a b ∧
       entry.observe = decision ∧
       ∀ grant, g = some grant →
-        ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads := by
+        ∃ i : Fin offers.size, offers[i].operation = grant.operation ∧
+          reads[i] = some (.recorded (.granted grant.assignment)) := by
   obtain ⟨db, targets, opened⟩ := S.selected configured
   obtain ⟨mid, json, offers, entry, reads, hlook, hdec, hpage, hobs, hgrant⟩ :=
     (S.observe_ok opened invoked.2).2 key build decision g rfl
@@ -360,10 +348,9 @@ public theorem grant_read {config : S.Config} {scope : Scope} {service : Service
       p.operation = g.operation ∧ entry.assignment = some g.assignment ∧ entry.observe = decision := by
   obtain ⟨bytes, entry, offers, reads, page, decisionEq, hit⟩ := decision_read S configured invoked
   have ⟨db, targets, mid, json, opened, lookup, stored, _, ran⟩ := page
-  obtain ⟨assigned, aligned, _⟩ := S.singleton_page_some ran
-  obtain ⟨p, _, opSame, i, ip, ir⟩ := at_offer (offers := offers) aligned (hit g rfl)
-  exact ⟨bytes, entry, p, ⟨db, targets, mid, opened, json, lookup, stored⟩,
-    ⟨offers, reads, i, page, ip, ir⟩, opSame, assigned, decisionEq⟩
+  obtain ⟨i, opSame, ir⟩ := hit g rfl
+  exact ⟨bytes, entry, offers[i], ⟨db, targets, mid, opened, json, lookup, stored⟩,
+    ⟨offers, reads, i, page, rfl, opSame, ir⟩, opSame, (S.singleton_page_some ran).1, decisionEq⟩
 
 /-- The authority and all indexed receipt reads reflect one cut of one ledger. -/
 @[expose] public def Reflects (config : S.Config) (scope : Scope) (service : Service)
@@ -371,8 +358,8 @@ public theorem grant_read {config : S.Config} {scope : Scope} {service : Service
     (ledger : Ledger) (a b : World) : Prop :=
   ∀ entry g offers reads, GrantPage S config scope service id build key bytes entry g offers reads a b →
     ledger.authority key = entry ∧
-    reads = offers.toList.map fun p =>
-      ((), p.operation, ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩)
+    reads = offers.toVector.map fun p =>
+      ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩
 
 /-- One read transaction on a named grant authority. The held flag is
 a separate observation and can change after a successful resolution. -/
@@ -407,33 +394,31 @@ private theorem compare_record (record : GrantRecovery.Record UInt64 String) (p 
 public def PageRows (config : S.Config) (scope : Scope) (service : Service)
     (id : Identity) (key : Key) (cut : GrantCut) (b : World) : Prop :=
   ∀ db targets mid (offers : Array Offer) (entry : Authorized.Entry)
-      (g : Option Grant) (reads : List Output),
+      (g : Option Grant) (reads : Receipts offers),
     S.Configured config scope service db targets →
     S.RunDecisionPage db id key offers entry g reads mid b →
     cut.ledger.authority key = entry ∧
     (∀ grant, g = some grant → cut.held key grant.operation = grant.chargeHeld) ∧
-    ∀ (i : Nat) p op result, offers[i]? = some p → reads[i]? = some ((), op, result) →
-      result = (cut.ledger.records (key, op)).map (fun record => comparison record p)
+    ∀ i : Fin offers.size, reads[i] =
+      (cut.ledger.records (key, offers[i].operation)).map (fun record => comparison record offers[i])
 
 /-- Reassemble every scalar read into the complete reference page. -/
 public theorem DecisionPage.exact {S : Storage} {config : S.Config}
     {scope : Scope} {service : Service} {id : Identity} {key : Key}
     {build : Build} {bytes : ByteArray} {entry : Authorized.Entry} {g : Option Grant}
-    {offers : Array Offer} {reads : List Output} {a b : World} {cut : GrantCut}
+    {offers : Array Offer} {reads : Receipts offers} {a b : World} {cut : GrantCut}
     (page : DecisionPage S config scope service id build key bytes entry g offers reads a b)
     (rows : PageRows S config scope service id key cut b) :
     cut.ledger.authority key = entry ∧
     (∀ grant, g = some grant → cut.held key grant.operation = grant.chargeHeld) ∧
-    reads = offers.toList.map fun p =>
-      ((), p.operation, cut.ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩) := by
+    reads = offers.toVector.map fun p =>
+      cut.ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩ := by
   obtain ⟨db, targets, mid, _, opened, _, _, _, run⟩ := page
   obtain ⟨authority, charged, scalar⟩ := rows db targets mid offers entry g reads opened run
-  refine ⟨authority, charged, List.ext_getElem? fun i => ?_⟩
-  have eq := congrArg (·[i]?) (S.singleton_page_ops run)
-  simp only [List.getElem?_map, Array.getElem?_toList, Array.getElem?_map] at eq ⊢
-  cases p : offers[i]? <;> cases r : reads[i]? <;> simp only [p, r] at eq <;> try (first | rfl | contradiction)
-  rename_i row; obtain ⟨⟨⟩, op, result⟩ := row; cases Option.some.inj eq; rw [scalar i _ _ _ p r]
-  simp only [GrantRecovery.State.lookupGrantReceipt, compare_record, Option.map_some]
+  refine ⟨authority, charged, Vector.ext fun i hi => ?_⟩
+  rw [Vector.getElem_map]
+  simpa only [GrantRecovery.State.lookupGrantReceipt, compare_record, Fin.getElem_fin,
+    Array.toVector, Vector.getElem_mk] using scalar ⟨i, hi⟩
 
 public theorem PageRows.reflects {S : Storage} {config : S.Config}
     {scope : Scope} {service : Service} {id : Identity} {key : Key}
@@ -462,16 +447,18 @@ public theorem Compared.successful {S : Storage} {config : S.Config}
     {bytes : ByteArray} {entry : Authorized.Entry Outcome} {g : Grant} {offer : Offer} {a b : World}
     {ledger : Ledger}
     (comparison : Compared S config scope service id build key bytes entry g offer a b)
-    (operation : offer.operation = g.operation)
     (assigned : entry.assignment = some g.assignment)
     (success : entry.observe = .terminal .succeeded)
     (faithful : Reflects S config scope service id build key bytes ledger a b)
     (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty ledger) :
     SuccessfulOffer ledger key g offer := by
   unfold SuccessfulOffer; intro req d
-  obtain ⟨offers, reads, i, page, atOffer, atRead⟩ := comparison; obtain ⟨state, rows⟩ := faithful _ _ _ _ page
+  obtain ⟨offers, reads, i, page, atOffer, operation, atRead⟩ := comparison
+  obtain ⟨state, rows⟩ := faithful _ _ _ _ page
   have hit : ledger.lookupGrantReceipt key g.operation req = some (.recorded (.granted g.assignment)) := by
-    rw [rows, List.getElem?_map, Array.getElem?_toList, atOffer] at atRead; simpa [operation, req] using atRead
+    rw [rows, Fin.getElem_fin, Vector.getElem_map] at atRead
+    rw [Fin.getElem_fin] at atOffer
+    simpa only [Array.toVector, Vector.getElem_mk, atOffer, operation, req] using atRead
   have record := record_of_lookup hit; obtain ⟨earlier, prior, _, found, steps⟩ := issued_of_record reachable record
   have won : ledger.authority key = .terminal g.assignment .succeeded := by rw [state]; cases entry <;> cases success; cases assigned; rfl
   have latest := (issued_at found steps (by rw [won]; rfl)).1

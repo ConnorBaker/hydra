@@ -70,6 +70,13 @@ public theorem lift_easync_eq {α : Type} (x : IO α) (s : World) :
 public theorem maybeTask_pure_get {α : Type} (a : α) :
     (MaybeTask.pure a).get = a := by rfl
 
+/-- A successful lifted result retains the entire IO answer and its final state. -/
+public theorem get_lift_io {α : Type} {action : IO α} {x : α} {ctx : CancellationContext}
+    (ok : ((liftM (EAsync.lift action) : ContextAsync α) ctx s).val.get = .ok x) :
+    action s = .ok x ((liftM (EAsync.lift action) : ContextAsync α) ctx s).state := by
+  rw [show (liftM (EAsync.lift action) : ContextAsync α) ctx s = _ from lift_easync_eq action s] at ok ⊢
+  exact Hydra.WP.EIO.toBaseIO_ok ok rfl
+
 /-- Reduce a `ContextAsync` bind after `liftM (EAsync.lift action)` when `action` succeeds. -/
 public theorem bindIO {α β : Type} {action : IO α} {x : α}
     (done : action s = .ok x t) (f : α → ContextAsync β) (ctx : CancellationContext) :
